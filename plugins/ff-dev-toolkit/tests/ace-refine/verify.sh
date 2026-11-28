@@ -313,10 +313,10 @@ else
   ok "同梱テンプレート経路に npx --yes tsx 直書きが無い（ace-run-ts.sh 経由）"
 fi
 
-# 検証ゲート 5 本 + R1 の dry-run レポートすべてに、未導入プロジェクト向け fallback
+# 検証ゲート 6 本 + R1 の dry-run レポートすべてに、未導入プロジェクト向け fallback
 #（同梱テンプレートの絶対パス）が実在するスクリプトへ向いていることを固定する。
 for gate in ace-refine-report sync-playbook-frontmatter check-category-size \
-  check-archive-links check-refine-invariants check-entry-format; do
+  check-archive-links check-refine-invariants check-entry-format check-archive-verbatim; do
   contains "$REFINE_FILE" \
     "\"\${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/${gate}.ts\"" \
     "検証ゲート ${gate} の未導入 fallback パス"
@@ -432,6 +432,27 @@ section_contains "$REFINE_OPERATIONS_FILE" "$R3C_HEADING" \
 section_contains "$REFINE_FILE" "$R3E_HEADING" \
   "見出しが**ちょうど 1 件**（存在ではなく一意）" \
   "R3-e: 一括検証が一意性で書かれている"
+section_contains "$REFINE_FILE" "### Phase R2: 承認ゲート" \
+  "統合の行は道具の出力を転記して作る" \
+  "R2: 統合の行は道具の出力を転記する"
+section_contains "$REFINE_FILE" "### Phase R2: 承認ゲート" \
+  "残す側は提示の前に" \
+  "R2: 残す側は提示の前に決める"
+section_contains "$REFINE_FILE" "### Phase R2: 承認ゲート" \
+  "旧版は通常レポートを返すため使わない" \
+  "R2: 旧版 scripts/ace を使わず同梱版または更新済み版を使う"
+section_contains "$REFINE_FILE" "$R3E_HEADING" \
+  "check-archive-verbatim.ts" \
+  "R3-e: 原文照合のスクリプトを名指しする"
+section_contains "$REFINE_FILE" "$R3E_HEADING" \
+  "provenance 行" \
+  "R3-e: 許す差分に provenance 行を含む"
+section_contains "$REFINE_FILE" "$R3E_HEADING" \
+  "ブロック境界の空行" \
+  "R3-e: 許す差分にブロック境界の空行を含む"
+section_contains "$REFINE_OPERATIONS_FILE" "$R3C_HEADING" \
+  "適用の段で選び直さない" \
+  "R3-c: 残す側は適用の段で選び直さない"
 section_contains "$REFINE_FILE" "$HARD_RULES_HEADING" \
   "archive へ追記する前に既存出現数を数え、保全済み ID には原文を再コピーしない" \
   "ハードルール: 保全済み ID への再コピー禁止"

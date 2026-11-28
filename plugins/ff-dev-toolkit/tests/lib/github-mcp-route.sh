@@ -2,11 +2,11 @@
 #
 # GitHub MCP ツール呼び出しを PreToolUse ガードへ振り分ける共有ヘルパ。
 #
-# Bash 経路のガード（guard-effort-actual / guard-issue-labels / guard-pr-followup /
-# guard-sub-issue-id）は `gh pr merge` などのコマンド文字列を見て発火する。同じ操作を
-# GitHub MCP のツールで行うとコマンド文字列が存在しないので、hooks.json は MCP の
-# ツール名を matcher に持つエントリをガードごとに 1 本ずつ別に登録し、各ガードは
-# 本ヘルパの ff_github_mcp_route_input で MCP 経路へ分岐する。
+# Bash 経路のガード（guard-effort-actual / guard-merge-wrapper / guard-issue-labels /
+# guard-pr-followup / guard-sub-issue-id）は `gh pr merge` などのコマンド文字列を見て発火する。
+# 同じ操作を GitHub MCP のツールで行うとコマンド文字列が存在しないので、hooks.json は MCP の
+# ツール名を matcher に持つエントリを登録し（merge_pull_request は工数実績とマージラッパーが共有）、
+# 各ガードは本ヘルパの ff_github_mcp_route_input で MCP 経路へ分岐する。
 #
 # tool_name の形は Claude Code の hooks 仕様（"Match MCP tools"）に従う:
 #   mcp__<server>__<tool>                 利用者が server キー github で設定したサーバー

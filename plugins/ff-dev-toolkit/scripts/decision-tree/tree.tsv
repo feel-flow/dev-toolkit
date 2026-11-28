@@ -16,7 +16,7 @@
 #   rule    <node-id>   <キー>   <値>
 #     choice ノードの機械判定規則。root の 4 キーは route.sh のヘッダが意味を持つ
 #
-# 制約（--check が固定する）: 深さ（root から葉までの辺数）≤ 4、葉 ≤ 61、
+# 制約（--check が固定する）: 深さ（root から葉までの辺数）≤ 4、葉 ≤ 62、
 # 実在しない葉 / 到達不能なノード / 木に載っていないスキル・hook / 同じ (node, key) の rule の重複 /
 # 未知の rule キーはいずれも赤。葉の上限は「27 スキル + 起票時の 16 hook + 熟慮へ + アーカイブ候補
 # = 45」から、Wave 0 が hook を 2 本足したぶんを含めて 50 へ置いた。28 本目のスキル（gh-auth-doctor）で
@@ -24,6 +24,7 @@
 # 29 本目のスキル（observation-refine）で「29 スキル + 26 hook + 熟慮へ = 56」になったので、同じ導出で
 # 上限を 60 へ補正した（深さの上限は据え置き。hook は 22 本から 26 本へ増えており、55 は 28 スキルの時点で埋まっていた）。
 # verify-gate の追加時は実在する葉が 61 本になったため上限を 1 本増やした。
+# guard-merge-wrapper の追加時は実在する葉が 62 本になったため上限を 1 本増やした。
 
 # ---- 根: 経路分岐（fast / full / none）------------------------------------------------
 # 規則の評価順（route.sh）: contract-path に当たる path が 1 つでもあれば full →
@@ -138,6 +139,7 @@ answer	bash-guard	background-cwd	hook:guard-background-cwd
 answer	bash-guard	long-gate-background	hook:guard-long-gate-background
 answer	bash-guard	effort-actual	hook:guard-effort-actual
 answer	bash-guard	merge-closing-keyword	hook:guard-merge-closing-keyword
+answer	bash-guard	merge-wrapper	hook:guard-merge-wrapper
 answer	bash-guard	issue-labels	hook:guard-issue-labels
 answer	bash-guard	sub-issue-id	hook:guard-sub-issue-id
 answer	bash-guard	exit-code	hook:guard-exit-code

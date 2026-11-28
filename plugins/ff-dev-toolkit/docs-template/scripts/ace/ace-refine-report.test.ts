@@ -7,6 +7,8 @@ import {
   collectMergeTargets,
   collectDomainEntries,
   collectRawEntryBlocks,
+  compareAceIdAge,
+  decideMergeKeepSide,
   findOverBudgetEntries,
   findPromotionCandidates,
   findRefineArchiveCandidates,
@@ -2182,5 +2184,184 @@ describe("フェンス内の正準形見出しの認識一致（Issue #342）", 
     if (analyzed.kind === "ok") {
       expect(analyzed.totalEntries).toBe(1);
     }
+  });
+});
+
+describe("merge-pair（残す側）", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function compact(id: string, body: string): string {
+    return [
+      `<a id="ace-${id.slice("ACE-".length).toLowerCase()}"></a>`,
+      "",
+      `### ${id}: title`,
+      "",
+      "| Category | coding | Origin | local |",
+      "| Date | 2026-01-01 |",
+      "| Helpful | 0 | Harmful | 0 |",
+      "| Status | active |",
+      "",
+      body,
+      "",
+      "---",
+      "",
+    ].join("\n");
+  }
+
+  function playbookWith(live: string, archive = ""): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ace-merge-pair-"));
+    tempDirs.push(root);
+    const knowledge = path.join(root, "docs", "08-knowledge");
+    fs.mkdirSync(path.join(knowledge, "playbook", "archive"), { recursive: true });
+    const playbookPath = path.join(knowledge, "PLAYBOOK.md");
+    fs.writeFileSync(playbookPath, "# ACE Playbook\n\n## エントリ一覧\n", "utf8");
+    fs.writeFileSync(path.join(knowledge, "playbook", "coding.md"), `# coding\n\n${live}`, "utf8");
+    if (archive !== "") {
+      fs.writeFileSync(path.join(knowledge, "playbook", "archive", "coding.md"), `# archive\n\n${archive}`, "utf8");
+    }
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    trackPlaybookDir(playbookPath);
+    return playbookPath;
+  }
+
+  function run(args: readonly string[], commits: readonly { date: string; subject: string; body: string }[] = []) {
+    const logs: string[] = [];
+    const errors: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => { logs.push(parts.map(String).join(" ")); });
+    vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => { errors.push(parts.map(String).join(" ")); });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const code = main(args, {
+      readLog: () => ({ commits, malformedCount: 0 }),
+      now: () => NOW,
+    });
+    return { code, stdout: logs.join("\n"), stderr: errors.join("\n") };
+  }
+
+  it("総参照が多い側を残す（左右どちらが多くても）。同数なら古い ID と書き、数値段同値でも引数順非依存", () => {
+    expect(compareAceIdAge("ACE-1901-2", "ACE-2707-2")).toBeLessThan(0);
+    expect(compareAceIdAge("ACE-1-1", "ACE-1-1-1")).toBeLessThan(0);
+    expect(compareAceIdAge("ACE-425-1", "ACE-425-1")).toBe(0);
+    // 数値段が同値の別 ID でも、引数順によらず決定的な順序になる（可換性）
+    expect(compareAceIdAge("ACE-425-1", "ACE-i425-1")).toBeLessThan(0);
+    expect(compareAceIdAge("ACE-i425-1", "ACE-425-1")).toBeGreaterThan(0);
+
+    const tied = decideMergeKeepSide(
+      { id: "ACE-1901-2", gitRefCount: 1, crossRefCount: 1 },
+      { id: "ACE-2707-2", gitRefCount: 2, crossRefCount: 0 },
+    );
+    expect(tied.keepId).toBe("ACE-1901-2");
+    expect(tied.tied).toBe(true);
+
+    // 数値段同値（ACE-i425-1 と ACE-425-1）を逆順で渡しても同じ側を残す
+    const equalAgeForward = decideMergeKeepSide(
+      { id: "ACE-i425-1", gitRefCount: 1, crossRefCount: 0 },
+      { id: "ACE-425-1", gitRefCount: 1, crossRefCount: 0 },
+    );
+    const equalAgeReverse = decideMergeKeepSide(
+      { id: "ACE-425-1", gitRefCount: 1, crossRefCount: 0 },
+      { id: "ACE-i425-1", gitRefCount: 1, crossRefCount: 0 },
+    );
+    expect(equalAgeForward.keepId).toBe(equalAgeReverse.keepId);
+    expect(equalAgeForward.keepId).toBe("ACE-425-1");
+    expect(equalAgeForward.tied).toBe(true);
+
+    // rightTotal > leftTotal（新しい ID が参照多い）
+    const rightHigher = decideMergeKeepSide(
+      { id: "ACE-1901-2", gitRefCount: 0, crossRefCount: 0 },
+      { id: "ACE-2707-2", gitRefCount: 3, crossRefCount: 0 },
+    );
+    expect(rightHigher.keepId).toBe("ACE-2707-2");
+    expect(rightHigher.tied).toBe(false);
+
+    // leftTotal > rightTotal（left が新しい ID でも総参照が多いので left を残す。rightTotal !== leftTotal 変異を検出）
+    const leftHigher = decideMergeKeepSide(
+      { id: "ACE-2707-2", gitRefCount: 2, crossRefCount: 1 },
+      { id: "ACE-1901-2", gitRefCount: 1, crossRefCount: 0 },
+    );
+    expect(leftHigher.keepId).toBe("ACE-2707-2");
+    expect(leftHigher.dropId).toBe("ACE-1901-2");
+    expect(leftHigher.tied).toBe(false);
+  });
+
+  it("CLI は内訳と同数を出し、参照の多い側を残す（leftTotal > rightTotal も含む）", () => {
+    const playbookPath = playbookWith(`${compact("ACE-10-1", "古い知見。")}\n${compact("ACE-20-1", "新しい知見。ACE-10-1 を参照する。")}`);
+    const tied = run([playbookPath, "--merge-pair", "ACE-20-1", "ACE-10-1"], [
+      { date: "2026-07-01", subject: "touch ACE-20-1", body: "" },
+    ]);
+    expect(tied.code).toBe(0);
+    expect(tied.stdout).toContain("- 残す側: ACE-10-1");
+    expect(tied.stdout).toContain("- 統合される側: ACE-20-1");
+    expect(tied.stdout).toContain("- 同数: はい（総参照数が同数のため古い ID を残す）");
+    expect(tied.stdout).toContain("| ACE-20-1 | 1 | 0 | 1 |");
+    expect(tied.stdout).toContain("| ACE-10-1 | 0 | 1 | 1 |");
+    const rightHigher = run(["--merge-pair", "ACE-10-1", "ACE-20-1", playbookPath], [
+      { date: "2026-07-01", subject: "touch ACE-20-1", body: "" },
+      { date: "2026-07-02", subject: "again ACE-20-1", body: "ACE-20-1" },
+    ]);
+    expect(rightHigher.code).toBe(0);
+    expect(rightHigher.stdout).toContain("- 残す側: ACE-20-1");
+    expect(rightHigher.stdout).toContain("- 同数: いいえ");
+
+    // left（ACE-20-1）の総参照が多いケース
+    const leftHigher = run([playbookPath, "--merge-pair", "ACE-20-1", "ACE-10-1"], [
+      { date: "2026-07-01", subject: "touch ACE-20-1", body: "" },
+      { date: "2026-07-02", subject: "again ACE-20-1", body: "" },
+    ]);
+    expect(leftHigher.code).toBe(0);
+    expect(leftHigher.stdout).toContain("- 残す側: ACE-20-1");
+    expect(leftHigher.stdout).toContain("- 統合される側: ACE-10-1");
+    expect(leftHigher.stdout).toContain("- 同数: いいえ");
+  });
+
+  it("knowledge: コミットは git 参照に数えない", () => {
+    const playbookPath = playbookWith(`${compact("ACE-10-1", "本文。")}\n${compact("ACE-20-1", "本文。")}`);
+    const result = run([playbookPath, "--merge-pair", "ACE-10-1", "ACE-20-1"], [
+      { date: "2026-07-01", subject: "knowledge: add ACE-20-1", body: "ACE-20-1" },
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("| ACE-20-1 | 0 | 0 | 0 |");
+    expect(result.stdout).toContain("- 残す側: ACE-10-1");
+  });
+
+  it("live に無い ID は残す側を出さず非 0。フェンス内の見出しは archive に数えず、_archive 配下は archive 済みとして報告する", () => {
+    const fence = "```";
+    const playbookPath = playbookWith(
+      compact("ACE-10-1", "live。"),
+      [
+        "# archive",
+        "",
+        fence,
+        "### ACE-30-1: 例示",
+        fence,
+        "",
+        compact("ACE-40-1", "保全済み。"),
+      ].join("\n"),
+    );
+    const legacyDir = path.join(path.dirname(playbookPath), "playbook", "_archive");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "coding.md"), `# legacy archive\n\n${compact("ACE-50-1", "旧退避。")}`, "utf8");
+
+    const missing = run([playbookPath, "--merge-pair", "ACE-30-1", "ACE-40-1"], []);
+    expect(missing.code).toBe(1);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr).toContain("ACE-30-1 は live に無い（存在しない）。残す側は出さない");
+    expect(missing.stderr).toContain("ACE-40-1 は live に無い（archive 済み）。残す側は出さない");
+    expect(missing.stderr).not.toContain("残す側:");
+
+    const legacyMissing = run([playbookPath, "--merge-pair", "ACE-10-1", "ACE-50-1"], []);
+    expect(legacyMissing.code).toBe(1);
+    expect(legacyMissing.stdout).toBe("");
+    expect(legacyMissing.stderr).toContain("ACE-50-1 は live に無い（archive 済み）。残す側は出さない");
+  });
+
+  it("同じ ID と形状違いと余分な引数は使用方法エラー", () => {
+    expect(run(["--merge-pair", "ACE-10-1", "ACE-10-1", "playbook.md"]).code).toBe(2);
+    expect(run(["--merge-pair", "ACE-1", "ACE-10-1", "playbook.md"]).code).toBe(2);
+    expect(run(["playbook.md", "extra"]).code).toBe(2);
   });
 });

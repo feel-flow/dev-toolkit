@@ -53,6 +53,7 @@ for file in \
   "$ACE_SCRIPTS/check-refine-invariants-evaluate.ts" \
   "$ACE_SCRIPTS/ace-reuse-report.ts" \
   "$ACE_SCRIPTS/ace-live-references.ts" \
+  "$ACE_SCRIPTS/ace-merge-pair.ts" \
   "$ACE_SCRIPTS/ace-refine-report.ts"; do
   if [[ ! -s "$file" ]]; then
     echo "✗ live ACE ゲートの検査対象が存在しないか空です: $file" >&2
@@ -116,8 +117,9 @@ transpile_shared "$ACE_SCRIPTS/changelog-layout.ts"
 transpile_shared "$ACE_SCRIPTS/knowledge-read-boundary.ts"
 transpile_shared "$ACE_SCRIPTS/ace-domain.ts"
 transpile_shared "$ACE_SCRIPTS/ace-reuse-report.ts"
-# ace-refine-report は ./ace-live-references を拡張子なしで読む（Issue `#2708`）。
+# ace-refine-report は ./ace-live-references と ./ace-merge-pair を拡張子なしで読む。
 transpile_shared "$ACE_SCRIPTS/ace-live-references.ts"
+transpile_shared "$ACE_SCRIPTS/ace-merge-pair.ts"
 transpile_shared "$ACE_SCRIPTS/ace-refine-report.ts"
 transpile_shared "$ACE_SCRIPTS/check-archive-links.ts"
 "$ESBUILD_BIN" "$ACE_SCRIPTS/check-entry-format.ts" \

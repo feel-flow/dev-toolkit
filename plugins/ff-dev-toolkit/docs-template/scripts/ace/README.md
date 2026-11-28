@@ -18,10 +18,12 @@ Issue [#367](https://github.com/feel-flow/ai-spec-driven-development/issues/367)
 | `ace-reuse-report.ts`                         | ACE 知見の再利用計測レポート（git 参照・相互参照・Archive 候補。読み取り専用）            |
 | `ace-refine-report.ts`                        | `/ace-refine` 用の候補算出レポート（Archive 候補・行数バジェット超過・PATTERNS 昇格候補。読み取り専用の dry-run） |
 | `ace-live-references.ts`                      | `ace-refine-report.ts` が使う live 参照の走査（Archive 候補の ID を `git grep` で引き、参照に数えない言及を除いて参照元を返す） |
+| `ace-merge-pair.ts`                           | `ace-refine-report.ts --merge-pair` が使う統合の残す側判定（総参照数と優先規則、live 不在時の理由判定） |
 | `ace-abstraction-report.ts`                   | ACE エントリの抽象度レポート（固有名シグナルによる候補提示 + 統合候補の組。読み取り専用の dry-run。**終了コードは常に 0** でゲートではない。ADR-047） |
 | `sync-playbook-frontmatter.ts`                | PLAYBOOK frontmatter（`ace_entry_count` / version↔Changelog / `changeImpact`）の同期・検証ゲート。`## Changelog` は本体を優先し、無いか誘導スタブ（版見出しが無く、空行とリンク単独行だけ、または節内のリンクが `CHANGELOG.md` / `playbook/CHANGELOG.md` を指す説明文）なら分割側を探索する。分割側は `## Changelog` を持たず `### [x.y.z] - YYYY-MM-DD` から始まる形も読む。どちらにも無い場合はドリフト扱い（版の一致を検証できないため）。frontmatter の読み書きは**トップレベルのキーのみ**を対象とし、`metadata:` 配下等へネストされた同名キーは記録として認めず、書き換えもしない。トップレベルの同名キー重複は usage error |
 | `check-archive-links.ts`                      | `playbook/archive/` の保全本文内に `./` 相対リンクがある場合、冒頭 Parent ブロック内の注記を強制し、同一ファイル内の `<a id>` 重複を拒否するゲート（違反で非ゼロ終了） |
 | `check-refine-invariants.ts`                  | `/ace-refine` の結果不変条件（compact 保全・merge 状態遷移・archive 撤去・PATTERNS 収載）を検証するゲート（違反で非ゼロ終了） |
+| `check-archive-verbatim.ts`                   | 移動・統合したエントリの本文を base の原文と照合する（許す差以外は ID と差分で非ゼロ終了） |
 | `check-entry-format.ts`                       | 新規エントリが旧テーブル形式でないこと + ID 形状が妥当（§エントリID規則）であること + ID が一意であること + 見出しが正準形へ一致すること + live アンカーの健全性（横断重複・見出し不一致・非正準形）を検証するゲート（allowlist 外の旧形式・不正 ID・重複 ID・認識されない `### ACE-` 行・アンカー違反で非ゼロ終了）。非domainでは正準構造の存在（anchor / メタ4行 / 終端）は要求しません。新規domainは4メタ行とEvidence / Verification / Distill-Toの配置・値を検証します（Related補助行は別表として許容） |
 | `docs-template/.claude/agents/ace-capture.md` | Subagent 用プロンプト（コピー先は `.claude/agents/`）                                     |
 
@@ -116,6 +118,22 @@ npx --yes tsx scripts/ace/check-refine-invariants.ts docs/08-knowledge/PLAYBOOK.
 - **promote**: Changelog の `Promoted:` ID が PATTERNS.md の「実証済みパターン（ACE 昇格）」節に **パターン本文 + 出典リンク** の組として載っている。Changelog 内の ID 言及だけでは収載と見なさない
 - Changelog に対象行が無いプロジェクトは正常終了する
 
+## check-archive-verbatim.ts の実行
+
+`/ace-refine` の R3-e で、移動・統合したエントリの本文を base の原文と照合します。見出しが一意であることだけでは、本文の欠落や書き換えは分かりません。承認前（作業ツリーが base と同じ）は照合 0 件で終了します。
+
+```bash
+npx --yes tsx scripts/ace/check-archive-verbatim.ts docs/08-knowledge/PLAYBOOK.md --base origin/develop
+```
+
+- 比べる塊は見出し行からブロック終端までです。見出しより前のアンカー行と、末尾に連なる次エントリのアンカー行（`<a id="ace-..."></a>`）は含みません。アンカーの重複は `check-archive-links` が見ます
+- 対象は、base の live から消えた ID、archive へ新しく追加された ID、および base の archive にあって本文が変わったか消えた ID です。live に新しく増えただけの ID、live に残ったままの更新（通常統合の残す側のカウンター合算・1 文追記や、R3-a / R3-c 手順 5 のリンク張り替え）、base と作業ツリーで同じ過去の archive は対象にしません
+- base の archive に同じ ID があるときは、今の archive をその archive と比べます（保全済みの再アーカイブ。既存の provenance 行を保持した追記だけ許容し、削除・改変は不一致。ただし統合先が実際に archive へ移ったときに、R3-a 手順 5 で `> Merged into:` を着地先の archive ファイルへ張り替える変更だけは許容）。無いときは base の live 原文と比べます
+- 許す差は次だけです。見出し直後の provenance 行（`> Archived:` / `> Merged into:` / `> Compacted:`）、統合元で見出し直後に `> Merged into:` があり先頭メタ表の Status が merged のときの先頭メタ表 Status セル、ブロック境界の空行（見出し直後、終端 `---` の直前、前後の空行）。本文（コードフェンス含む）の途中にある空行や類似行の欠落・改変は不一致です
+- それ以外の不一致、見出しが 1 件でない、archive に見出しが無い、base に原文が無い、既存 provenance 行の削除・変更は ID と差分を stdout に出して終了コード 1 です。使い方の誤りは 2、git の失敗は 1 で stderr です
+- base の既定は `refs/remotes/origin/HEAD` です。解決できない、または `origin/` で始まらないときは推測せず止まります。`--base` には ref 名または適用直前に確認したコミット SHA を渡せます（ref 名も実行開始時に単一のコミット SHA へ解決・固定して一覧と blob を読みます）
+- 読み取りは PLAYBOOK があるリポジトリに対して行い、`GIT_` で始まる環境変数は外します。作業ツリーの Markdown は読取り境界（4MiB）を通します。base の blob も同じ上限を超えたら止まります
+
 ## check-entry-format.ts の実行
 
 新規エントリに**旧テーブル形式が混ざっていないこと**を検証します。旧テーブル形式（`| フィールド | 値 |` ヘッダ + Insight/Context/Action ブロック）は読み取り互換として共存させますが、新規追記には使いません:
@@ -180,6 +198,12 @@ npx --yes tsx scripts/ace/ace-refine-report.ts docs/08-knowledge/PLAYBOOK.md
 live 参照の走査は `git grep`（固定文字列・大文字小文字無視・単語境界）で行い、追跡されたファイルの作業ツリーの内容だけを読みます（未追跡のファイルは読まず、symlink は辿りません）。Changelog 節の判定には、一致した行を含む Markdown の本文を読み、フェンスと HTML コメントの中の見出しを節の始まりにしません。閉じていないフェンスか `<!--` がある Markdown では節の境界を信用できないので、そのファイルの Changelog 節の除外をやめて全部数えます。どのファイルでも、行頭の `### ACE-…:` と `<a id="ace-…">`（ID の定義行）は参照に数えません。レポートに出すのはパスと行番号だけです。テストの fixture や評価データが ID を例に使っているだけの言及（定義行以外）は参照に数えるので、除外枠の参照元を開いて判断してください（過剰採用は除外枠に 1 件余計に出るだけで、採用漏れは使われている知見の archive を生むため、安全側は過剰採用）。アーカイブすると決めたなら、参照元の書き換えまで同じ refine で行います。
 
 **保証の範囲**: 未閉フェンスの判定は本スクリプトと `check-category-size.ts` が**同じ合成走査**を通します（ファイル全体走査と、ヘッダ + 各エントリのセグメント単位走査の OR）。したがって**未閉フェンスを理由とする拒否については両者の入力集合が一致します**（check は Category 行の不備など他の理由でも拒否します）。セグメント単位を足しているのは、ヘッダで開いたフェンスがエントリ本文の裸の ``` と対になる形をファイル全体走査が「閉じている」と見るためで、この非対称はかつて本スクリプトだけが素通ししていました（Issue #353 で解消）。エントリ見出しのタイトルに ``` を含むだけのファイルは、どちらも拒否しません（Issue #357 で解消。分割がセグメントに見出し行を残すようになったため、`###` 始まりの行はどちらの走査でもフェンス開始になりません）。停止時はどちらもフェンス開始行を名指しします（本スクリプトは `path:line`、`check-category-size.ts` はメッセージ内の「N 行目」）。
+
+統合で残す側は、承認を求める前に同じスクリプトへ `--merge-pair <ID> <ID>` を足して確定します（PLAYBOOK の位置は引数のどこでもよい）。残す側は総参照数（git 参照 + 相互参照。集計は `ace-reuse-report.ts` の `computeReuseStats`）の多い方で、同数なら古い ID です。古い ID は `ACE-` の各段を左から整数で比べ、先頭段の `i` は外し、段が足りない側を古いとみなします（数値段まで同値の別 ID はコードポイント順で決定し、引数順に依存しません）。stdout は残す側、統合される側、同数かどうか、ID ごとの内訳です。live に無い ID（archive / `_archive` 済みを含む）は終了コード 1 で理由だけを出し、残す側は出しません。ID の形が不正、または同じ ID を 2 回渡したときは終了コード 2 です。
+
+```bash
+npx --yes tsx scripts/ace/ace-refine-report.ts docs/08-knowledge/PLAYBOOK.md --merge-pair ACE-1901-2 ACE-2707-2
+```
 
 ### post-merge 用の環境変数ファイル
 

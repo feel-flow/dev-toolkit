@@ -16,11 +16,13 @@
  * 必要なため本スクリプトでは扱わず、/ace-refine スキルの手順（LLM 判断）に委ねる。
  * 適用（アーカイブ・圧縮・統合・昇格）も /ace-refine の承認ゲートを経て行う。
  * 実行例: npx --yes tsx docs-template/scripts/ace/ace-refine-report.ts docs/08-knowledge/PLAYBOOK.md
+ * 統合で残す側: 同じコマンドに `--merge-pair <ID> <ID>` を足す（承認前。参照数は ace-reuse-report の集計）。
  */
 import * as fs from "node:fs";
 import { KnowledgeReadBoundary, knowledgeReaderForSelection, knowledgeInputExists } from "./knowledge-read-boundary";
 import * as path from "node:path";
 import {
+  ACE_ENTRY_ID_SHAPE,
   ACE_ENTRY_ID_SOURCE,
   BUDGET_EXCEPTION_MARKER,
   DEFAULT_MAX_ENTRY_LINES,
@@ -63,6 +65,28 @@ import {
   type GitRunner,
   type LiveReferenceSource,
 } from "./ace-live-references";
+import {
+  buildMergePairReport,
+  collectArchiveHeadingIds,
+  compareAceIdAge,
+  decideMergeKeepSide,
+  discoverAllArchiveFiles,
+  explainMergePairNotLive,
+  formatMergePairReport,
+  type MergeKeepDecision,
+  type MergeSideCounts,
+} from "./ace-merge-pair";
+
+export {
+  buildMergePairReport,
+  collectArchiveHeadingIds,
+  compareAceIdAge,
+  decideMergeKeepSide,
+  explainMergePairNotLive,
+  formatMergePairReport,
+  type MergeKeepDecision,
+  type MergeSideCounts,
+};
 
 const EXIT_OK = 0;
 const EXIT_RUNTIME_ERROR = 1;
@@ -841,6 +865,49 @@ function readFileOrThrow(filePath: string, reader: KnowledgeReadBoundary): strin
   }
 }
 
+const REFINE_USAGE =
+  "Usage: npx --yes tsx docs-template/scripts/ace/ace-refine-report.ts <path/to/PLAYBOOK.md> [--merge-pair <ID> <ID>]";
+
+export type RefineArgs =
+  | { readonly kind: "report"; readonly playbookPath: string }
+  | { readonly kind: "merge-pair"; readonly playbookPath: string; readonly leftId: string; readonly rightId: string }
+  | { readonly kind: "usage" };
+
+/**
+ * PLAYBOOK の位置は引数のどこでもよい。`--merge-pair` は ID を 2 つだけ取る。
+ * 未知のフラグ、余分な位置引数、同じ ID、形状に合わない ID は使用方法エラー。
+ */
+export function parseRefineArgs(argv: readonly string[]): RefineArgs {
+  const positionals: string[] = [];
+  let pair: readonly [string, string] | null = null;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === undefined) return { kind: "usage" };
+    if (arg === "--merge-pair") {
+      const left = argv[index + 1];
+      const right = argv[index + 2];
+      if (left === undefined || right === undefined || left.startsWith("-") || right.startsWith("-")) {
+        return { kind: "usage" };
+      }
+      if (pair !== null) return { kind: "usage" };
+      pair = [left, right];
+      index += 2;
+      continue;
+    }
+    if (arg.startsWith("-")) return { kind: "usage" };
+    positionals.push(arg);
+  }
+  if (positionals.length !== 1) return { kind: "usage" };
+  const playbookPath = positionals[0];
+  if (playbookPath === undefined) return { kind: "usage" };
+  if (pair === null) return { kind: "report", playbookPath };
+  const [leftId, rightId] = pair;
+  if (!ACE_ENTRY_ID_SHAPE.test(leftId) || !ACE_ENTRY_ID_SHAPE.test(rightId) || leftId === rightId) {
+    return { kind: "usage" };
+  }
+  return { kind: "merge-pair", playbookPath, leftId, rightId };
+}
+
 export type MainDeps = Readonly<{
   readonly readLog: (repoDir: string) => GitLogParseResult;
   readonly now: () => Date;
@@ -856,19 +923,18 @@ const DEFAULT_DEPS: MainDeps = {
 
 /**
  * CLI エントリポイント。
- * 引数: argv[0] = PLAYBOOK.md へのパス（必須）
+ * 引数: PLAYBOOK.md へのパス（必須）。`--merge-pair <ID> <ID>` を足すと残す側だけを出す。
  * 出力: stdout に Markdown レポート、警告は stderr
  * 終了コード: 0 = 成功 / 1 = 実行時エラー / 2 = 使用方法エラー
  * deps はテスト用の注入ポイント（既定は実 git log と現在時刻）。
  */
 export function main(argv: readonly string[] = process.argv.slice(2), deps: MainDeps = DEFAULT_DEPS): number {
-  const playbookPath = argv[0];
-  if (!playbookPath) {
-    console.error(
-      "Usage: npx --yes tsx docs-template/scripts/ace/ace-refine-report.ts <path/to/PLAYBOOK.md>",
-    );
+  const parsed = parseRefineArgs(argv);
+  if (parsed.kind === "usage") {
+    console.error(REFINE_USAGE);
     return EXIT_USAGE_ERROR;
   }
+  const playbookPath = parsed.playbookPath;
   if (!fs.existsSync(playbookPath) || !fs.statSync(playbookPath).isFile()) {
     console.error(`ERROR: PLAYBOOK ファイルが見つかりません: ${playbookPath}`);
     return EXIT_USAGE_ERROR;
@@ -975,6 +1041,26 @@ export function main(argv: readonly string[] = process.argv.slice(2), deps: Main
     const entries = parsePlaybookEntries(combinedContent);
     const rawEntries = collectRawEntryBlocks([...contentsByFile.values()]);
     const domainEntries = collectDomainEntries(entries, rawEntries);
+    // merge-pair の「live に無い」だけは git より先に返す。両 ID が live にある正常経路では
+    // 不要な archive 読込みを行わず、欠けがあるときだけ archive（_archive 含む）を走査して理由を出す。
+    if (parsed.kind === "merge-pair") {
+      const liveIds = new Set(entries.map((entry) => entry.id));
+      if (!liveIds.has(parsed.leftId) || !liveIds.has(parsed.rightId)) {
+        const archiveContents = discoverAllArchiveFiles(playbookPath, reader).map((file) =>
+          readFileOrThrow(file, reader),
+        );
+        const notLive = explainMergePairNotLive(
+          parsed.leftId,
+          parsed.rightId,
+          liveIds,
+          collectArchiveHeadingIds(archiveContents),
+        );
+        if (notLive !== null) {
+          console.error(notLive);
+          return EXIT_RUNTIME_ERROR;
+        }
+      }
+    }
     if (entries.length === 0) {
       // check-category-size と同様に 0 件は fail-loud にする。誤パスの空レポートを
       // 「整理対象なし」と読み違えて refine を完了扱いする事故を防ぐ。
@@ -993,16 +1079,6 @@ export function main(argv: readonly string[] = process.argv.slice(2), deps: Main
     const stats = computeReuseStats(entries, logResult.commits, combinedContent);
     const now = deps.now();
 
-    // 統合先の除外（Issue #917）。archive が無いプロジェクトでは discoverArchiveFiles が
-    // 空配列を返すので、除外 0 件で従来どおりの候補一覧になる。
-    const archiveContents = discoverArchiveFiles(playbookPath, reader).map(file => readFileOrThrow(file, reader));
-    const mergeTargets = collectMergeTargets(archiveContents);
-    const { kept: notMergeTargets, excluded: mergeTargetExclusions } =
-      partitionArchiveCandidates(
-        findRefineArchiveCandidates(entries, stats, now, staleDays, rawEntries),
-        mergeTargets,
-      );
-
     // エントリ照合（fail-loud）: パースされた全 ID が行数計測にも現れることを保証する。
     // ここが欠けると、コメント走査の意味論が乖離したときに over-budget 一覧だけが
     // 静かに欠落し、「超過 0 件」の正常風レポートで肥大化を見逃す。
@@ -1019,6 +1095,28 @@ export function main(argv: readonly string[] = process.argv.slice(2), deps: Main
       );
       return EXIT_RUNTIME_ERROR;
     }
+
+    if (parsed.kind === "merge-pair") {
+      const report = buildMergePairReport({
+        leftId: parsed.leftId,
+        rightId: parsed.rightId,
+        stats,
+      });
+      if (report.stderr !== "") console.error(report.stderr);
+      if (report.stdout !== "") console.log(report.stdout);
+      return report.code;
+    }
+
+    // 統合先の除外。archive が無いプロジェクトでは discoverArchiveFiles が
+    // 空配列を返すので、除外 0 件で従来どおりの候補一覧になる。
+    const mergeTargets = collectMergeTargets(
+      discoverArchiveFiles(playbookPath, reader).map((file) => readFileOrThrow(file, reader)),
+    );
+    const { kept: notMergeTargets, excluded: mergeTargetExclusions } =
+      partitionArchiveCandidates(
+        findRefineArchiveCandidates(entries, stats, now, staleDays, rawEntries),
+        mergeTargets,
+      );
 
     const overBudget = findOverBudgetEntries(measurementsByFile, maxEntryLines);
 

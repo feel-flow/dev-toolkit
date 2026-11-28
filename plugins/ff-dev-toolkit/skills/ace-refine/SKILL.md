@@ -7,9 +7,7 @@ description: ACE Playbook を定期整理する（stale エントリのアーカ
 
 ## ASDD 2.0 設定がある場合
 
-最初に[共通設定契約](../asdd-init/references/configuration.md)を読み、`scripts/asdd/config.mjs` の `loadConfig(root)` で対象プロジェクトの `.asdd/config.json` を検証する。以下の従来手順より、合意済みの文書構成・機能スイッチ・ワークフローを優先する。設定なしは従来互換、不正設定は自動処理を止めて診断する。
-
-`features.ace=false` のとき、ワークフローからの自動実行・Playbook作成・収集・整理を行わない。ユーザーがACEを明示依頼した場合は依頼範囲で実行するが、永続設定を勝手に変更しない。完了後の振り返りも `features.retrospective` が有効な場合だけ自動実行する。
+最初に[共通設定契約](../asdd-init/references/configuration.md)を読み、`scripts/asdd/config.mjs` の `loadConfig(root)` で `.asdd/config.json` を検証する（設定なしは従来互換、不正設定は停止）。`features.ace=false` では自動の整理をしない（明示依頼は永続設定を変えず実行。振り返りは `features.retrospective` が有効なときだけ）。
 
 `/ace-curate`（grow）に対する refine を担う（既存本文の書き換えはこのスキルだけに許す）。
 
@@ -64,9 +62,9 @@ fi
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/ace-refine-report.ts" docs/08-knowledge/PLAYBOOK.md
    ```
 
-   - **(2) の除外枠は R3-a の対象にしない**（統合先なので、外すと統合元の着地が切れ、`check-refine-invariants` が拒否する）
-   - **(3)「live から参照あり」の除外枠も既定では R3-a の対象にしない**。参照元（`パス:行`）を開き、ID を例に使っているだけ（テストの fixture・評価データ）と判断して archive する場合は、参照元の書き換えまで同じ refine で行う
-   - **非 0 終了は候補 0 件ではなく「まだ何も測れていない」**。stderr の対象を直して再実行し、R2 へ進まない
+   - **(2) の除外枠は R3-a の対象にしない**
+   - **(3)「live から参照あり」の除外枠も既定では R3-a の対象にしない**。例示だけの参照を archive するなら、参照元の書き換えも同じ refine で行う
+   - **非 0 終了は候補 0 件ではなく「まだ何も測れていない」**。stderr を直して再実行し、R2 へ進まない
 
 1b. 抽象度レポート（ADR-047。1 行のみ）:
 
@@ -75,7 +73,7 @@ fi
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/ace-abstraction-report.ts" docs/08-knowledge/PLAYBOOK.md
    ```
 
-   **(4)「組にできなかった候補対」は 0 が正常**（0 以外はレポートのバグとして報告。冒頭に「不完全」があれば計算予算か保持の上限で打ち切った分なので 0 以外でもバグではなく、組を全件と扱わない）。legacy（旧テーブル形式）の候補は R3-b へ回す。日本語のみの共通組は機械検出されないため手順 2 を省かない。
+   **(4)「組にできなかった候補対」は 0 が正常**（0 以外はバグ。冒頭の「不完全」は打ち切りなので全件と扱わない）。legacy は R3-b。日本語のみの組は手順 2 を省かない。
 
 2. **近似重複・抽象度統合の抽出（LLM 判断）**: 1b の組を優先し、`inline` は索引タイトル、`omit` は live 本文検索で補う。**本文まで読んで**「アクションが同一か」「抽象度を 1 段上げれば同一か」で判定し、上げた主張から元のアクションを再導出できなければ棄却する（[PLAYBOOK.md](../../docs-template/08-knowledge/PLAYBOOK.md)「抽象度の下限と棄却基準（ff-dev-toolkit ADR-047）」）。
 3. カテゴリ指定があれば候補を絞る。
@@ -83,6 +81,8 @@ fi
 ### Phase R2: 承認ゲート
 
 dry-run レポート全文と抽出結果を操作種別（アーカイブ / 圧縮 / 統合 / 昇格）ごとに件数と ID を添えて提示し、**ユーザーの承認を得る**（種別・エントリ単位で取捨できる）。
+
+統合の行は道具の出力を転記して作る。残す側は提示の前に、R1 の同梱版（`ace-run-ts.sh`）か更新済み `scripts/ace/` へ `--merge-pair <ID> <ID>` を足して決める（旧版は通常レポートを返すため使わない。適用の段で選び直さない）。非 0 は残す側を出さない。
 
 **dry-run レポートの提示とユーザー承認より前に、いかなるファイルも書き換えない。**
 
@@ -149,7 +149,7 @@ R3-a / b / c は live のブロックを `playbook/archive/<category>.md` へ運
 
 `.version-claims` contract があれば、**直 push / PR のどちらでも**変更した文書ごとの `.version-claims/<文書 path>.claim` を同じ最終 commit に含める。
 
-1. **エントリ保全の一括検証（必須）**: live から削除・書き換えした**全 ID** について、`playbook/archive/` 配下に `### <ID>:` 見出しが**ちょうど 1 件**（存在ではなく一意）あることを `grep -c` で確認する。0 件なら git から復元してやり直し、2 件以上なら 1 ブロックに畳む。
+1. **エントリ保全の一括検証（必須）**: live から削除・書き換えした**全 ID** について、`playbook/archive/` 配下に `### <ID>:` 見出しが**ちょうど 1 件**（存在ではなく一意）あることを `grep -c` で確認する。0 件なら git から復元してやり直し、2 件以上なら 1 ブロックに畳む。続けて `check-archive-verbatim.ts` で移した本文を base の原文と照合する。許す差は provenance 行、統合元の Status: merged、ブロック境界の空行だけ。保全済み ID は既存 archive との差分（provenance 行の追加だけ）。それ以外は ID と差分で止まる。
 2. アーカイブ・統合で撤去した ID の残存を live 本文と既存索引で確認する（[索引方式別の扱い](references/operations.md#既存索引の扱い)）。
 3. Frontmatter を [ace-cycle.md](../../docs-template/05-operations/deployment/ace-cycle.md)「3. Frontmatter の更新」に従って更新する（`ace_entry_count` は live 実数、refine は `version` minor +1・`changeImpact: medium`）。
 4. `## Changelog` 先頭へ整理ブロックを追記する。ID 列の書式は `check-refine-invariants` が検査する（規則の正本は [scripts/ace/README.md](../../docs-template/scripts/ace/README.md)「check-refine-invariants.ts の実行」）。**統合が 0 組なら `- Merged:` の行ごと書かない**（`- Merged: なし` は解析できず exit 1。「なし」を書けるのは他の 3 ラベルだけ）:
@@ -172,7 +172,7 @@ R3-a / b / c は live のブロックを `playbook/archive/<category>.md` へ運
    npm run ace:check-playbook-frontmatter
    npx --yes tsx scripts/ace/sync-playbook-frontmatter.ts docs/08-knowledge/PLAYBOOK.md --check
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/sync-playbook-frontmatter.ts" docs/08-knowledge/PLAYBOOK.md --check
-   # 以下 4 ゲートは各 導入済み / 未導入 の 1 本だけ
+   # 以下のゲートは各 導入済み / 未導入 の 1 本だけ
    npx --yes tsx scripts/ace/check-category-size.ts docs/08-knowledge/PLAYBOOK.md
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/check-category-size.ts" docs/08-knowledge/PLAYBOOK.md
    npx --yes tsx scripts/ace/check-archive-links.ts docs/08-knowledge/PLAYBOOK.md
@@ -181,6 +181,8 @@ R3-a / b / c は live のブロックを `playbook/archive/<category>.md` へ運
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/check-refine-invariants.ts" docs/08-knowledge/PLAYBOOK.md
    npx --yes tsx scripts/ace/check-entry-format.ts docs/08-knowledge/PLAYBOOK.md
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/check-entry-format.ts" docs/08-knowledge/PLAYBOOK.md
+   npx --yes tsx scripts/ace/check-archive-verbatim.ts docs/08-knowledge/PLAYBOOK.md
+   FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/check-archive-verbatim.ts" docs/08-knowledge/PLAYBOOK.md
    ```
 
 6. **正準化後の allowlist 操作は変種で分岐する**（`check-entry-format` の旧形式判定は 3 マーカーの OR）:

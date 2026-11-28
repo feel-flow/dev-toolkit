@@ -43,6 +43,7 @@ issue-label	skip	hooks/guard-issue-labels.sh	-	-	-	-
 literal-write	skip	hooks/guard-literal-write.sh	-	-	-	-
 long-gate-background	skip	hooks/guard-long-gate-background.sh	-	-	-	-
 merge-closing	skip	hooks/guard-merge-closing-keyword.sh	-	-	-	-
+merge-wrapper	skip	hooks/guard-merge-wrapper.sh	-	-	-	-
 pr-followup	skip	hooks/guard-pr-followup.sh	pr-draft	-	-	-
 review-in-flight	skip	hooks/guard-review-in-flight.sh	review-lock,review-round	-	-	-
 review-roster-check	skip	hooks/check-review-roster-drift.sh	-	-	-	-
@@ -66,6 +67,7 @@ issue-label	ack	hooks/guard-issue-labels.sh	-	-	-	-
 literal-write	ack	hooks/guard-literal-write.sh	-	-	-	-
 long-gate-background	ack	hooks/guard-long-gate-background.sh	-	-	-	-
 merge-closing	ack	hooks/guard-merge-closing-keyword.sh	-	-	-	-
+merge-wrapper	ack	hooks/guard-merge-wrapper.sh	-	-	-	-
 pr-draft	ack	hooks/guard-pr-followup.sh	-	-	-	-
 review-lock	ack	hooks/guard-review-in-flight.sh	-	-	-	-
 review-round	ack	hooks/guard-review-in-flight.sh,tests/lib/review-round-counter.sh,scripts/multi-agent.sh,scripts/multi-review.sh	-	-	-	-

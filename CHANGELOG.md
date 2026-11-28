@@ -20,6 +20,17 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-28
+
+### 追加
+
+- リポジトリの既定ブランチ宣言（`.github/ff-merge-wrapper.json`）またはユーザーローカル台帳（`${FF_DEV_TOOLKIT_STATE_DIR}/merge-wrappers.json`）に基づき、リポジトリ外のセッションを含む直接 `gh pr merge` および GitHub MCP `merge_pull_request` を実行前に止めてラッパー利用を案内する PreToolUse ガード（`hooks/guard-merge-wrapper.sh`・`tests/lib/merge-wrapper-scan.sh`・L4 鍵 `merge-wrapper` / `FF_MERGE_WRAPPER_ACK`）を追加
+
+### 修正
+
+- `/ace-refine` の適用後、アーカイブへ移したエントリの本文を移動前の原文と照合する。許す差は provenance 行、統合元の状態を merged にした行、ブロック境界の空行だけで、それ以外の不一致は ID と差分で止まる。
+- `/ace-refine` の統合案は、承認を求める前に参照数（git 参照と相互参照）と既定の優先規則で残す側を確定する。同数のときは古い ID を残し、live に無い ID は残す側を出さずに止まる。
+
 ## [2.3.0] - 2026-11-28
 
 ### 追加

@@ -1046,6 +1046,9 @@ else
     "$SCRIPT_DIR/guard-issue-collision/verify.sh"
     # 未アサインの open Issue に対するブランチ作成（git switch -c / checkout -b / worktree add -b）を止める。
     "$SCRIPT_DIR/guard-issue-assign/verify.sh"
+    # リポジトリ宣言（.github/ff-merge-wrapper.json）またはユーザー台帳に基づき、
+    # 直接 gh pr merge / GitHub MCP merge_pull_request を実行前に止めてラッパー利用を案内する。
+    "$SCRIPT_DIR/guard-merge-wrapper/verify.sh"
     # PreToolUse（Edit/Write/MultiEdit/NotebookEdit/Bash）の全件ゲート走行中ガード
     # （hooks/guard-gate-in-flight.sh）。共有ライブマーカー判定・死んだ PID/再利用 PID 回収・
     # 作業ツリー内書き込み遮断・ツリー外/.review-results/gitignore/別worktree 通過・抜け道を固定する。
@@ -1186,7 +1189,7 @@ else
     "$SCRIPT_DIR/assess-impact/verify.sh"
     # 決定木 v0（scripts/decision-tree/tree.tsv + route.sh / hooks/decision-tree.sh /
     # effort-report.sh --unreached-leaves）の到達性と契約。実 tree の静的検査（葉の実在・
-    # 到達性・深さ ≤ 4・葉 ≤ 60・木に載っていないスキル / hook）を route.sh --check で通し、
+    # 到達性・深さ ≤ 4・葉 ≤ 62・木に載っていないスキル / hook）を route.sh --check で通し、
     # 合成 plugin root への変異注入で --check の検出力を毎回測る。根の規則（off / 未設定で
     # バイト同一・jev-decide を呼ばない）と FF_JEV_MODE=on の二段構え（偽 jev-decide の
     # exit 0 / 10 / 11 / 12 / 2）、hook の記録と fail-soft、読み手の (unmeasured) /

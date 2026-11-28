@@ -1070,6 +1070,7 @@ mutation($body: String!) {
 - 固定手順（対象 Issue の検出・closing keyword 抵触検査・工数の実測・checks の有無分岐・返信の無いレビュースレッドの列挙・鮮度照合・merge コマンド生成）は同梱の `scripts/finish.sh precheck <PR番号>` が実行し、`MERGE_COMMAND_BEGIN` 〜 `MERGE_COMMAND_END` に出す merge コマンドは gh 経路では書き写さずそのまま実行する（MCP は下の6引数への直接対応）。前提崩れ（PR 不在・`gh` 不通・ゲート実測の記録不在）は非 0 で判定不能を名指しし、復帰手段を出す
 - マージ直前に「リモート先端 == ゲート実測対象」を機械照合する（下の鮮度ゲート）。`--match-head-commit` とは守る窓が違う
 - プラグイン未導入の環境では同等の手順を `gh` コマンドで手動実施する
+- リポジトリが独自のマージラッパー（review state 検証等）を必須とする場合は、既定ブランチ直下へ `.github/ff-merge-wrapper.json`（`{"version":1,"wrapper":"<相対パス>","worktree_required":true,"usage":"...","doc":"..."}`）を置く。ff-dev-toolkit の hook が有効なホストでは、`PreToolUse` の `hooks/guard-merge-wrapper.sh` がリポジトリ外のセッションを含む直接 `gh pr merge`（Claude Code / grok CLI / Google Antigravity の同期済み Bash 経路）および GitHub MCP `merge_pull_request`（Claude Code 経路。Codex / grok / Antigravity の MCP 経路は未実測・対象外で Bash 経路で保護）を実行前に止めてラッパー利用を案内する（Bash の 1 回免除は対象区間先頭の `FF_MERGE_WRAPPER_ACK=1`、MCP は hook プロセス環境の `FF_MERGE_WRAPPER_ACK=1`、全体無効化は `FF_DEV_TOOLKIT_SKIP=merge-wrapper`）
 
 #### マージ前のゲート: PR トリガーの CI がある場合（既定）
 

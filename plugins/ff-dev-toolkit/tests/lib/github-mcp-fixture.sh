@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# GitHub MCP 経路のガード suite（guard-effort-actual / guard-issue-labels / guard-pr-followup /
-# guard-sub-issue-id）が共有する fixture と、hooks.json の MCP matcher の静的照合。
+# GitHub MCP 経路のガード suite（guard-effort-actual / guard-merge-wrapper / guard-issue-labels /
+# guard-pr-followup / guard-sub-issue-id）が共有する fixture と、hooks.json の MCP matcher の静的照合。
 #
 # 公開関数:
 #   ff_mcp_payload <tool_name> <tool_input の JSON> [cwd]
