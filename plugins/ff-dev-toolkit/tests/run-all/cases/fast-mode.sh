@@ -247,7 +247,7 @@ run_tree() {
   # コマンド引数として扱うため、代入を先頭に置くと以降の -u が env へ届かない。
   # FF_RELEASE_GATE_HEAD も落とす: 公開同期の gate 段の中でこの suite が回ると外側から継承され、
   # 全件モードの用途の注意（26-B）を黙らせてしまう。黙る側は 26-B2 が代入で明示する。
-  if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_ALLOW_SKIP -u FF_RELEASE_GATE_HEAD "$@" FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_JOBS=1 \
+  if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_ALLOW_SKIP -u FF_RELEASE_GATE_HEAD "$@" FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 \
     bash "$_fast_fx/run-all.sh" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
 }
 # 「全件が走った」「既定（高速モード）ぶんだけ走った」のサマリー行は 26-B 以降で繰り返し使う。

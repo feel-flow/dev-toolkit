@@ -70,7 +70,8 @@ PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-ignore-unset.log" 2>&1
 EXIT_IGNORE_UNSET=$?
 set -e
 if [ "$EXIT_IGNORE_UNSET" -eq 1 ] \
-  && grep -q "未コミットの変更があります" "$TMP/run-ignore-unset.log"; then
+  && grep -q "未コミットの変更があります" "$TMP/run-ignore-unset.log" \
+  && ! grep -q "未追跡の計画書（.claude/plans/\*.md）だけです" "$TMP/run-ignore-unset.log"; then
   ok "FF_MERGE_CLEANUP_IGNORE_PATHS 未設定なら現行どおり dirty で中断する"
 else
   bad "未設定時の挙動が変わっている (exit=$EXIT_IGNORE_UNSET)"
@@ -386,6 +387,303 @@ if [ "$(git -C "$CALLER" branch --show-current)" = "develop" ] \
 else
   bad "32.8 の前提が崩れている — 以降の判定は信用しないこと"
 fi
+
+# 32.13 未追跡の計画書（.claude/plans/*.md）だけで止まるときの分岐と案内（Issue `#3034`）
+echo ""
+echo "== 未追跡の計画書（.claude/plans/*.md）のみの未コミット変更ガード案内 =="
+
+# 32.13a 計画書 1 件のみ・FF_MERGE_CLEANUP_IGNORE_PATHS 未設定 → 中断したうえで版管理方針と 2 択（検出パス限定）を名指し
+mkdir -p "$CALLER/.claude/plans"
+printf '# other session plan\n' > "$CALLER/.claude/plans/other-session.md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-only.log" 2>&1
+EXIT_PLANS_ONLY=$?
+set -e
+if [ "$EXIT_PLANS_ONLY" -eq 1 ] \
+  && grep -q "未コミットの変更があります。cleanup を中断します。" "$TMP/run-plans-only.log" \
+  && grep -q "\.claude/plans/other-session\.md" "$TMP/run-plans-only.log" \
+  && grep -q "未追跡の計画書（.claude/plans/\*.md）だけです" "$TMP/run-plans-only.log" \
+  && grep -q "計画書はリポジトリの方針で版管理の対象であり、.gitignore へは追加しません" "$TMP/run-plans-only.log" \
+  && grep -q "(1) この作業の計画書なら、commit に含めてから再実行する" "$TMP/run-plans-only.log" \
+  && grep -q "(2) 別の作業の計画書なら触れずに、環境変数 FF_MERGE_CLEANUP_IGNORE_PATHS で除外して再実行する" "$TMP/run-plans-only.log" \
+  && grep -qF "FF_MERGE_CLEANUP_IGNORE_PATHS=.claude/plans/other-session.md" "$TMP/run-plans-only.log" \
+  && ! grep -q "FF_MERGE_CLEANUP_IGNORE_PATHS='.claude/plans/\*\*'" "$TMP/run-plans-only.log" \
+  && ! grep -q "ツール / 設定（.claude/, scripts/ 等） → chore PR or .gitignore 追記" "$TMP/run-plans-only.log"; then
+  ok "32.13a: 未追跡の計画書のみで中断し、版管理方針と検出パス限定の 2 択（FF_MERGE_CLEANUP_IGNORE_PATHS）を名指しする"
+else
+  bad "32.13a: 未追跡の計画書のみの案内が不十分 (exit=$EXIT_PLANS_ONLY)"
+fi
+
+# 32.13a2 空白・非 ASCII（日本語）ファイル名 + core.quotePath=true + status.showUntrackedFiles=no でも
+#         2 択とシェル引用済みの検出パス除外例が出る
+git -C "$CALLER" config --local core.quotePath true
+git -C "$CALLER" config --local status.showUntrackedFiles no
+printf '# spaced plan\n' > "$CALLER/.claude/plans/review notes.md"
+printf '# jp plan\n' > "$CALLER/.claude/plans/計画メモ.md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-space-jp.log" 2>&1
+EXIT_PLANS_SPACE_JP=$?
+set -e
+rm -f "$CALLER/.claude/plans/review notes.md" "$CALLER/.claude/plans/計画メモ.md"
+git -C "$CALLER" config --local --unset core.quotePath >/dev/null 2>&1 || true
+git -C "$CALLER" config --local --unset status.showUntrackedFiles >/dev/null 2>&1 || true
+if [ "$EXIT_PLANS_SPACE_JP" -eq 1 ] \
+  && grep -qF ".claude/plans/review notes.md" "$TMP/run-plans-space-jp.log" \
+  && grep -qF ".claude/plans/計画メモ.md" "$TMP/run-plans-space-jp.log" \
+  && grep -qF "FF_MERGE_CLEANUP_IGNORE_PATHS='.claude/plans/other-session.md:.claude/plans/review notes.md:.claude/plans/計画メモ.md'" "$TMP/run-plans-space-jp.log"; then
+  ok "32.13a2: 空白・日本語計画書と core.quotePath=true / status.showUntrackedFiles=no でも 2 択と引用済み除外例を出す"
+else
+  bad "32.13a2: 空白・日本語計画書または git 設定下の案内が不十分 (exit=$EXIT_PLANS_SPACE_JP)"
+fi
+
+# 32.13b 案内どおりの検出パス指定で Step 1 を通過して計画書を保全し、別 worktree（Step 3）の別計画書は誤除外しない
+git -C "$CALLER" switch -q --detach
+git -C "$BASE_OWNER" switch -q develop
+mkdir -p "$BASE_OWNER/.claude/plans"
+printf '# shared plan in base owner\n' > "$BASE_OWNER/.claude/plans/shared-other.md"
+set +e
+FF_MERGE_CLEANUP_IGNORE_PATHS='.claude/plans/other-session.md' \
+  PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-narrow-step3.log" 2>&1
+EXIT_PLANS_NARROW_STEP3=$?
+set -e
+rm -rf "$BASE_OWNER/.claude"
+git -C "$BASE_OWNER" switch -q --detach
+git -C "$CALLER" switch -q develop
+if [ "$EXIT_PLANS_NARROW_STEP3" -eq 1 ] \
+  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-plans-narrow-step3.log" \
+  && grep -qF ".claude/plans/shared-other.md" "$TMP/run-plans-narrow-step3.log"; then
+  ok "32.13b-1: Step 1 の検出パス限定除外で再実行しても、Step 3 別 worktree の別計画書は誤除外せず保護する"
+else
+  bad "32.13b-1: 検出パス限定除外が別 worktree の計画書を保護できていない (exit=$EXIT_PLANS_NARROW_STEP3)"
+fi
+
+set +e
+FF_MERGE_CLEANUP_IGNORE_PATHS='.claude/plans/other-session.md' \
+  PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-ignored.log" 2>&1
+EXIT_PLANS_IGNORED=$?
+set -e
+if exit_is_complete "$EXIT_PLANS_IGNORED" \
+  && grep -q "マージ後 Cleanup 結果" "$TMP/run-plans-ignored.log" \
+  && [ -f "$CALLER/.claude/plans/other-session.md" ]; then
+  ok "32.13b-2: 案内の FF_MERGE_CLEANUP_IGNORE_PATHS='.claude/plans/other-session.md' で計画書を保全したまま完走する"
+else
+  bad "32.13b-2: 案内の除外指定で完走しない、または計画書が失われた (exit=$EXIT_PLANS_IGNORED)"
+fi
+
+# 32.13c 既存の FF_MERGE_CLEANUP_IGNORE_PATHS で別パスを除外し、残余が計画書だけの場合も 2 択＋追記例を出す（' 含む値も安全引用）
+make_ignorable_dirt "$CALLER"
+set +e
+FF_MERGE_CLEANUP_IGNORE_PATHS="$IGNORE_BOTH" \
+  PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-with-existing-ignore.log" 2>&1
+EXIT_PLANS_EXISTING=$?
+set -e
+if [ "$EXIT_PLANS_EXISTING" -eq 1 ] \
+  && grep -q "未追跡の計画書（.claude/plans/\*.md）だけです" "$TMP/run-plans-with-existing-ignore.log" \
+  && grep -qF "FF_MERGE_CLEANUP_IGNORE_PATHS='videos/**:.cache/**:.claude/plans/other-session.md'" "$TMP/run-plans-with-existing-ignore.log" \
+  && grep -q "上の変更はこの指定に一致していません" "$TMP/run-plans-with-existing-ignore.log"; then
+  ok "32.13c-1: 既存の除外指定ありでも残余が計画書だけなら既存値へ検出パスを追加する案内を出す"
+else
+  bad "32.13c-1: 既存除外指定との併用案内が期待どおりでない (exit=$EXIT_PLANS_EXISTING)"
+fi
+clear_ignorable_dirt "$CALLER"
+
+set +e
+FF_MERGE_CLEANUP_IGNORE_PATHS="user's/**" \
+  PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-quote-ignore.log" 2>&1
+EXIT_PLANS_QUOTE=$?
+set -e
+if [ "$EXIT_PLANS_QUOTE" -eq 1 ] \
+  && grep -qF "FF_MERGE_CLEANUP_IGNORE_PATHS='user'\\''s/**:.claude/plans/other-session.md'" "$TMP/run-plans-quote-ignore.log"; then
+  ok "32.13c-2: 既存 FF_MERGE_CLEANUP_IGNORE_PATHS に単引用符が含まれても ff_shell_quote で安全に引用する"
+else
+  bad "32.13c-2: 単引用符を含む FF_MERGE_CLEANUP_IGNORE_PATHS の引用が壊れている (exit=$EXIT_PLANS_QUOTE)"
+fi
+
+# 32.13c-3 計画書名に glob メタ文字（[ ] 等）を含む場合は広域 .claude/plans/** を案内せず例示だけ省く
+printf '# glob plan\n' > "$CALLER/.claude/plans/plan[1].md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-glob-meta.log" 2>&1
+EXIT_PLANS_GLOB_META=$?
+set -e
+rm -f "$CALLER/.claude/plans/plan[1].md"
+if [ "$EXIT_PLANS_GLOB_META" -eq 1 ] \
+  && grep -q "(2) 別の作業の計画書なら触れずに、環境変数 FF_MERGE_CLEANUP_IGNORE_PATHS で除外して再実行する" "$TMP/run-plans-glob-meta.log" \
+  && ! grep -qF ".claude/plans/**" "$TMP/run-plans-glob-meta.log"; then
+  ok "32.13c-3: glob メタ文字を含む計画書名では広域 .claude/plans/** を案内せず FF_MERGE_CLEANUP_IGNORE_PATHS のみ名指しする"
+else
+  bad "32.13c-3: glob メタ文字を含む計画書名で広域 glob が漏れたか案内が欠けた (exit=$EXIT_PLANS_GLOB_META)"
+fi
+
+# 32.13d .claude/plans/ の外にも未追跡があるときは従来案内のみ（AC3: 計画書に限った 2 択を出さない）
+printf 'outside\n' > "$CALLER/outside.txt"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-mixed.log" 2>&1
+EXIT_PLANS_MIXED=$?
+set -e
+if [ "$EXIT_PLANS_MIXED" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-mixed.log" \
+  && ! grep -q "未追跡の計画書（.claude/plans/\*.md）だけです" "$TMP/run-plans-mixed.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-mixed.log"; then
+  ok "32.13d: .claude/plans/ 外の未追跡が混在するときは従来案内のみ（2 択を出さない・AC3）"
+else
+  bad "32.13d: 混在時の案内が誤っている (exit=$EXIT_PLANS_MIXED)"
+fi
+rm -f "$CALLER/outside.txt"
+
+# 32.13e .claude/plans/ 内の非 .md・サブディレクトリ・.md 単体・stage 済みはいずれも従来案内のみ
+printf 'memo\n' > "$CALLER/.claude/plans/note.txt"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-nonmd.log" 2>&1
+EXIT_PLANS_NONMD=$?
+set -e
+rm -f "$CALLER/.claude/plans/note.txt"
+if [ "$EXIT_PLANS_NONMD" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-nonmd.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-nonmd.log"; then
+  ok "32.13e-1: .claude/plans/ 内の非 .md 混在では従来案内のみ（計画書 2 択を出さない）"
+else
+  bad "32.13e-1: 非 .md 混在で計画書 2 択が漏れたか従来案内が欠けた (exit=$EXIT_PLANS_NONMD)"
+fi
+
+mkdir -p "$CALLER/.claude/plans/sub"
+printf '# nested\n' > "$CALLER/.claude/plans/sub/nested.md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-sub.log" 2>&1
+EXIT_PLANS_SUB=$?
+set -e
+rm -rf "$CALLER/.claude/plans/sub"
+if [ "$EXIT_PLANS_SUB" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-sub.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-sub.log"; then
+  ok "32.13e-2: .claude/plans/ サブディレクトリ配下の混在では従来案内のみ（計画書 2 択を出さない）"
+else
+  bad "32.13e-2: サブディレクトリ混在で計画書 2 択が漏れたか従来案内が欠けた (exit=$EXIT_PLANS_SUB)"
+fi
+
+printf '# dotmd\n' > "$CALLER/.claude/plans/.md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-dotmd.log" 2>&1
+EXIT_PLANS_DOTMD=$?
+set -e
+rm -f "$CALLER/.claude/plans/.md"
+if [ "$EXIT_PLANS_DOTMD" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-dotmd.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-dotmd.log"; then
+  ok "32.13e-3: .claude/plans/.md（ベース名空）では従来案内のみ（計画書 2 択を出さない）"
+else
+  bad "32.13e-3: .md 単体で計画書 2 択が漏れたか従来案内が欠けた (exit=$EXIT_PLANS_DOTMD)"
+fi
+
+git -C "$CALLER" add .claude/plans/other-session.md
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-staged.log" 2>&1
+EXIT_PLANS_STAGED=$?
+set -e
+git -C "$CALLER" reset -q -- .claude/plans/other-session.md
+if [ "$EXIT_PLANS_STAGED" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-staged.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-staged.log"; then
+  ok "32.13e-4: stage 済みの計画書は未追跡でないため従来案内のみ（計画書 2 択を出さない）"
+else
+  bad "32.13e-4: stage 済み計画書で計画書 2 択が漏れたか従来案内が欠けた (exit=$EXIT_PLANS_STAGED)"
+fi
+
+MC_ESC=$'\033'
+printf '# esc\n' > "$CALLER/.claude/plans/bad${MC_ESC}[2J.md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-esc.log" 2>&1
+EXIT_PLANS_ESC=$?
+set -e
+rm -f "$CALLER/.claude/plans/bad${MC_ESC}[2J.md"
+if [ "$EXIT_PLANS_ESC" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-esc.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-esc.log" \
+  && ! LC_ALL=C grep -q "$MC_ESC" "$TMP/run-plans-esc.log"; then
+  ok "32.13e-5: 端末制御文字（ESC）を含む計画書名では従来案内へ倒し生 ESC を出力しない"
+else
+  bad "32.13e-5: 制御文字（ESC）を含む計画書名の扱いが不正 (exit=$EXIT_PLANS_ESC)"
+fi
+
+# 32.13g Step 1 の git status が stderr 警告を出した回（走査不完全）は計画書のみと断定せず従来案内へ倒す（fail-closed）
+: > "$TMP/statuswarn-basewt.enabled"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-warn-step1.log" 2>&1
+EXIT_PLANS_WARN_STEP1=$?
+set -e
+rm -f "$TMP/statuswarn-basewt.enabled"
+if [ "$EXIT_PLANS_WARN_STEP1" -eq 1 ] \
+  && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-warn-step1.log" \
+  && ! grep -q "未追跡の計画書（.claude/plans/\*.md）だけです" "$TMP/run-plans-warn-step1.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-warn-step1.log"; then
+  ok "32.13g: Step 1 の git status に stderr 警告がある回は計画書のみと断定せず従来案内へ倒す（fail-closed）"
+else
+  bad "32.13g: stderr 警告があるのに計画書のみと断定した (exit=$EXIT_PLANS_WARN_STEP1)"
+fi
+
+# 32.13h 変異対照: guarded_status_untracked_plans_only を常時偽にした写しでは 32.13a の 2 択が消える
+MUT_PLANS_DIR="$TMP/mut-plans-off"
+rm -rf "$MUT_PLANS_DIR"
+mkdir -p "$MUT_PLANS_DIR/lib"
+cp "$TARGET" "$MUT_PLANS_DIR/merge-cleanup.sh"
+cp "$PLUGIN_ROOT/scripts/lib/"*.sh "$MUT_PLANS_DIR/lib/"
+awk '
+  /^guarded_status_untracked_plans_only\(\)/ { print; print "  return 1"; next }
+  { print }
+' "$PLUGIN_ROOT/scripts/lib/merge-cleanup-pre.sh" > "$MUT_PLANS_DIR/lib/merge-cleanup-pre.sh"
+if cmp -s "$PLUGIN_ROOT/scripts/lib/merge-cleanup-pre.sh" "$MUT_PLANS_DIR/lib/merge-cleanup-pre.sh"; then
+  bad "32.13h: 変異注入が空振りした（guarded_status_untracked_plans_only が見つからない）"
+else
+  set +e
+  env -u FF_DEV_TOOLKIT_ROOT -u CLAUDE_PLUGIN_ROOT -u GROK_PLUGIN_ROOT \
+    PATH="$MOCK:$PATH" bash "$MUT_PLANS_DIR/merge-cleanup.sh" 12 > "$TMP/run-plans-mut.log" 2>&1
+  EXIT_PLANS_MUT=$?
+  set -e
+  if [ "$EXIT_PLANS_MUT" -eq 1 ] \
+    && grep -q "対応方針（ユーザーが分類して判断）:" "$TMP/run-plans-mut.log" \
+    && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-mut.log"; then
+    ok "32.13h: 計画書判定を無効化した変異写しでは 2 択が消える（32.13a の検出力確認）"
+  else
+    bad "32.13h: 変異写しでも 2 択が残っているか停止していない (exit=$EXIT_PLANS_MUT)"
+  fi
+fi
+rm -rf "$MUT_PLANS_DIR"
+rm -rf "$CALLER/.claude"
+
+# 32.13f Step 3（base 所有別 worktree）でも計画書のみなら 2 択が出て、混在時は従来案内のみ
+git -C "$CALLER" switch -q --detach
+git -C "$BASE_OWNER" switch -q develop
+mkdir -p "$BASE_OWNER/.claude/plans"
+printf '# base owner plan\n' > "$BASE_OWNER/.claude/plans/base-plan.md"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-basewt-only.log" 2>&1
+EXIT_PLANS_BASEWT_ONLY=$?
+set -e
+if [ "$EXIT_PLANS_BASEWT_ONLY" -eq 1 ] \
+  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-plans-basewt-only.log" \
+  && grep -q "\.claude/plans/base-plan\.md" "$TMP/run-plans-basewt-only.log" \
+  && grep -qF "FF_MERGE_CLEANUP_IGNORE_PATHS=.claude/plans/base-plan.md" "$TMP/run-plans-basewt-only.log" \
+  && grep -q "別の作業の計画書なら触れずに、環境変数 FF_MERGE_CLEANUP_IGNORE_PATHS で除外して再実行する" "$TMP/run-plans-basewt-only.log"; then
+  ok "32.13f-1: Step 3（base 所有別 worktree）の未追跡計画書のみでも版管理方針と 2 択を名指しする"
+else
+  bad "32.13f-1: Step 3 計画書のみの案内が不十分 (exit=$EXIT_PLANS_BASEWT_ONLY)"
+fi
+printf 'outside\n' > "$BASE_OWNER/outside.txt"
+set +e
+PATH="$MOCK:$PATH" bash "$TARGET" 12 > "$TMP/run-plans-basewt-mixed.log" 2>&1
+EXIT_PLANS_BASEWT_MIXED=$?
+set -e
+rm -f "$BASE_OWNER/outside.txt"
+rm -rf "$BASE_OWNER/.claude"
+if [ "$EXIT_PLANS_BASEWT_MIXED" -eq 1 ] \
+  && grep -q "base ブランチの退避と cleanup を中断" "$TMP/run-plans-basewt-mixed.log" \
+  && ! grep -q "別の作業の計画書なら触れずに" "$TMP/run-plans-basewt-mixed.log"; then
+  ok "32.13f-2: Step 3（base 所有別 worktree）の混在時は計画書 2 択を出さない"
+else
+  bad "32.13f-2: Step 3 混在時で計画書 2 択が漏れた (exit=$EXIT_PLANS_BASEWT_MIXED)"
+fi
+# 32.8 の前提（CALLER=develop, BASE_OWNER=detached）へ復元する
+git -C "$BASE_OWNER" switch -q --detach
+git -C "$CALLER" switch -q develop
 
 # 32.8 worktree 削除（Step 5）は除外指定の対象外。削除はファイルを実際に失うため、
 #      同じ環境変数で緩めない

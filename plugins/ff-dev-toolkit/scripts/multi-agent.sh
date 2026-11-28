@@ -57,7 +57,11 @@
 #                           evidence run from those bytes, so a plugin update that deletes
 #                           the start root while CLIs run cannot break the finish
 #   --require-prior-review <json>  Verify prior review before execution
-#   --continue-review <json>  Explicit partial revalidation of a successful review
+#   --continue-review <json>  Explicit partial revalidation of a successful review.
+#                           Without --cli or explicit --mode pair/cross-model,
+#                           inherits per-perspective CLIs from the evidence lineage
+#                           and exits 2 when plan-time availability checks find an
+#                           assigned CLI unavailable.
 #   --output-dir <dir>      Output directory (auto-detected by task type). Without it and
 #                           without a project-config output_dir, a built-in default dir left
 #                           unmarked by a pre-boundary version is moved unread into the new
@@ -723,6 +727,7 @@ MULTI_AGENT_PARTS=(
   "${SCRIPT_DIR}/lib/multi-agent-options.sh"
   "${SCRIPT_DIR}/lib/multi-agent-review-ac.sh"
   "${SCRIPT_DIR}/lib/multi-agent-plan.sh"
+  "${SCRIPT_DIR}/lib/multi-agent-continue-plan.sh"
   "${SCRIPT_DIR}/lib/multi-agent-boundary.sh"
   "${SCRIPT_DIR}/lib/multi-agent-prepare.sh"
   "${SCRIPT_DIR}/lib/multi-agent-outputs.sh"
@@ -917,30 +922,7 @@ main() {
     fi
   fi
 
-  # --cli は分散モード用のフィルタ（所有レジストリを絞る）で、pair モードには
-  # 対応する概念が無い。review の既定が pair になったことで、従来 --cli で回して
-  # いた指定が**黙って無視される**状態になっていた（効かないつまみ）。
-  # 明示的に --mode pair を要求されている場合だけ矛盾としてエラーにし、それ以外は
-  # 分散モードへ落として通知する（従来の使い方をそのまま通す）。
-  if [[ "$MODE" == "pair" && -n "$CLI_FILTER" ]]; then
-    if [[ "$MODE_EXPLICIT" == "true" ]]; then
-      echo "ERROR: --cli cannot be combined with --mode pair." >&2
-      echo "       In pair mode the reviewers are the main/sub pair, not a filter." >&2
-      echo "       Override them for one run with MULTI_AGENT_REVIEW_MAIN / _SUB." >&2
-      exit 1
-    fi
-    echo "ℹ️  --cli given — using the distributed plan (it is a distributed-mode filter)." >&2
-    echo "   To pick reviewers for one run instead: MULTI_AGENT_REVIEW_MAIN=<cli> MULTI_AGENT_REVIEW_SUB=<cli>" >&2
-    MODE="distributed"
-  fi
-
-  # review で主が決まっていない場合の縮退。CI を止めないため、対話は試みず
-  # 従来の分散プランへ落とす（今日までと同じ挙動）。
-  if [[ "$MODE" == "pair" && -z "$REVIEW_MAIN" ]]; then
-    echo "ℹ️  No reviewers configured — falling back to the distributed plan." >&2
-    echo "   Set them once with: bash $(shell_quote "${SCRIPT_DIR}/multi-agent.sh") --task review --set-reviewers main=<cli>,sub=<cli>" >&2
-    MODE="distributed"
-  fi
+  prepare_execution_mode_before_plan
 
   emoji="$(get_task_emoji "$TASK_TYPE")"
 
@@ -960,13 +942,7 @@ main() {
   echo "" >&2
   echo "📊 Building execution plan..." >&2
 
-  if [[ "$MODE" == "cross-model" ]]; then
-    build_cross_model_plan
-  elif [[ "$MODE" == "pair" ]]; then
-    build_pair_plan || exit 1
-  else
-    build_distributed_plan
-  fi
+  dispatch_execution_plan
 
   show_plan
 

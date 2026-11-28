@@ -394,7 +394,7 @@ PROBE
   else
     _lj_run() { # <ランナー>
       if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP \
-        -u FF_RUN_ALL_ELAPSED_RECORD -u FF_RUN_ALL_PROBE_LOG FF_RUN_ALL_JOBS=2 FF_GATE_RECORD_FILE="$_lj_fx/gate-record" \
+        -u FF_RUN_ALL_ELAPSED_RECORD -u FF_RUN_ALL_PROBE_LOG FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=2 FF_GATE_RECORD_FILE="$_lj_fx/gate-record" \
         bash "$1" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
     }
     _lj_rec="$_lj_common/ff-dev-toolkit/run-all-elapsed.tsv"
@@ -572,7 +572,7 @@ PROBE
     bad "51-K: 必須 skip + stale の複製リポジトリを用意できず実測できない（空振り）"
   else
     if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP \
-      -u FF_RUN_ALL_ELAPSED_RECORD -u FF_RUN_ALL_PROBE_LOG FF_RUN_ALL_FULL=1 FF_RUN_ALL_JOBS=1 \
+      -u FF_RUN_ALL_ELAPSED_RECORD -u FF_RUN_ALL_PROBE_LOG FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_FULL=1 FF_RUN_ALL_JOBS=1 \
       FF_GATE_RECORD_FILE="$_sr_fx/gate-record" bash "$_sr_fx/repo/tests/run-all.sh" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
     expect_rc nz "51-K: 必須 skip + stale の既定実行が非 0"
     expect_has '^✗ 環境都合で消してはいけない suite が skip しました: so-required-probe$' "51-K: 必須 skip が記録される"

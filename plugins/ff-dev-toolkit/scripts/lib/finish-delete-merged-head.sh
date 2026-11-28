@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# finish.sh が生成する MERGE_COMMAND へ本文を埋め込む。実行時は plugin の配置に依存しない。
+# MCP merge 後のリモート head 削除を直接実行する helper、および precheck が source する保護ブランチ判定。
 # 引数は consumer の物理 root、PR head の名前、照合済み head OID。bash 3.2 互換。
 #
-# source された回は保護判定の関数だけを定義する。直接実行と bash -c 埋め込みは削除を行う。
-# bash -c では BASH_SOURCE[0] が未設定になる。set -u の下では ${BASH_SOURCE[0]-} を使う。
+# source された回は保護判定の関数だけを定義する。直接実行は削除を行う。
+# set -u の下では ${BASH_SOURCE[0]-} を使う。
 # 保護のハードコードと既定の追加パターンは merge-cleanup.sh / merge-cleanup-pre.sh と同じ文字列に固定する。
 
 ff_is_hardcoded_protected_branch() {
@@ -38,7 +38,7 @@ ff_is_protected_branch() {
 ff_protect_branch_prepare() {
   local raw="${FF_MERGE_CLEANUP_PROTECT_BRANCHES:-}" item="" rest=""
   local pattern_count=0
-  # 埋め込まれた本文を git 書き込みガードが走査できるよう、配列の compound assignment を使わない。
+  # bash 3.2 互換のため、配列の compound assignment を使わない。
   unset ff_protect_extra_patterns
   if [ -z "$raw" ]; then
     ff_protect_extra_patterns[0]='release/*'
@@ -159,7 +159,7 @@ ff_delete_merged_head_main() {
 }
 
 # source は呼び出し元がパス付き（`. <dir>/finish-delete-merged-head.sh`）で行う前提。末尾一致まで見るのは、
-# 別名の script から本文を source した回や bash -c 埋め込み（BASH_SOURCE が空）を main の側へ倒すため。
+# 別名の script から本文を source した回や直接実行（BASH_SOURCE が空 / $0 一致）を main の側へ倒すため。
 # スラッシュの無い `. finish-delete-merged-head.sh`（PATH 経由）では main が走り、呼び出し元が exit する。
 _ff_dmh_src="${BASH_SOURCE[0]-}"
 if [[ -n "$_ff_dmh_src" && "$_ff_dmh_src" != "$0" && "$_ff_dmh_src" == */finish-delete-merged-head.sh ]]; then

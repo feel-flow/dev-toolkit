@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 未アサインの open Issue に対するブランチ作成を実行前に止める。gh は stub で、ネットワークへ出ない。
-# 空振り検出: 登録確認は rc=0。hooks.json から guard-issue-assign.sh を外す変異（rc=4）と、issue-assign-scan.sh の ff_issue_assign_judge を allow 固定にする変異（rc=4）のどちらも赤になる（2026-11-21 macOS 実測）。
+# 空振り検出: 登録確認は rc=0。hooks.json から guard-issue-assign.sh を外す変異（rc=4）、issue-assign-scan.sh の ff_issue_assign_judge を allow 固定にする変異（rc=4）、ff_ia_parse_self_var_rhs を return 1 固定にする変異（AC 1 が deny へ転じる）のいずれも赤になる（2026-11-21 / 2026-11-27 macOS 実測）。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -496,6 +496,211 @@ export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":["tester"],"url":"https:/
 note_expected assignees-string-element "git switch -c 'feature/${h}9-new'"
 export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://github.com/o/r/issues/9"}'
 
+# ---- 6d. @self variable tracking (VAR=$(gh api ... user --jq '.login')) -----------------
+# Hook E2E (AC 1〜3)
+allow_expected var-hook-ac1-edit "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+allow_expected var-hook-ac2-api "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees --field \"assignees[]=\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+deny_expected var-hook-ac3-untracked "gh issue edit 9 --add-assignee \"\$UNKNOWN_USER\" && git checkout -b 'fix/${h}9-example'"
+deny_expected var-hook-ac3-other "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee other && git checkout -b 'fix/${h}9-example'"
+deny_expected var-hook-ac3-or "false || GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+
+# ff_issue_assign_judge 直接評価による構文・上書き・分岐・引用・GHES マトリクス
+. "$ROOT/tests/lib/review-shell-lex.sh"
+. "$ROOT/tests/lib/shell-cwd-track.sh"
+. "$ROOT/scripts/lib/branch-issue.sh"
+. "$ROOT/tests/lib/issue-assign-scan.sh"
+
+judge_expect() { # <allow|deny> <label> <cmd> [<cwd>]
+  local want="$1" label="$2" cmd="$3" cwd_arg="${4-$repo}" out first
+  out="$(ff_issue_assign_judge "$cmd" "$cwd_arg")"
+  first="${out%%$'\n'*}"
+  if [ "$first" != "$want" ]; then
+    echo "judge expected ${want} for ${label}, got: ${out}" >&2
+    exit 1
+  fi
+  PASS=$((PASS + 1))
+  printf 'ok judge %s %s\n' "$want" "$label"
+}
+
+judge_expect allow var-ac1-edit "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-ac2-api "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees --field \"assignees[]=\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-dq-cmdsub "GH_USER=\"\$(gh api user --jq \".login\")\" && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-jq-eq "GH_USER=\$(gh api user --jq=.login) && gh issue edit 9 --add-assignee=\"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-jq-eq-sq "GH_USER=\$(gh api user --jq='.login') && gh issue edit 9 --add-assignee \"\${GH_USER}\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-short-q "GH_USER=\$(gh api user -q .login) && gh issue edit 9 --add-assignee \$GH_USER && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-short-q-attached "GH_USER=\$(gh api user -q'.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-hostname-github "GH_USER=\$(gh api --hostname github.com user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-export "export GH_USER=\"\$(gh api user --jq '.login')\" && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-readonly "readonly GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-stderr-redirect "GH_USER=\$(gh api user --jq '.login' 2>/dev/null) && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-slash-user "GH_USER=\$(gh api /user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-edit-comma "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"other,\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-copy "GH_USER=\$(gh api user --jq '.login') && LOGIN=\"\$GH_USER\" && gh issue edit 9 --add-assignee \"\$LOGIN\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-api-braces "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees -f \"assignees[]=\${GH_USER}\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-api-sqkey-dqvar "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees --field 'assignees[]='\"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-api-field-eq "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees --field=\"assignees[]=\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-subshell-inside "(GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example')"
+judge_expect allow var-newline-then-chain "echo hi${nl}GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+
+# GHES ホスト一致 / 不一致
+export STUB_GH_USER_RC=1
+export STUB_GH_HOST_USER_RC=0
+export STUB_GH_HOST_USER_OUT='ghes-user'
+export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://ghe.example.com/org/proj/issues/9"}'
+judge_expect allow var-ghes-api-right-host "GH_USER=\$(gh api --hostname ghe.example.com user --jq '.login') && gh api --hostname ghe.example.com --method POST repos/org/proj/issues/9/assignees --field \"assignees[]=\$GH_USER\" && git checkout -b 'fix/${h}9-ghes'"
+judge_expect allow var-ghes-edit-right-host "GH_USER=\$(gh api --hostname=ghe.example.com user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-ghes'"
+judge_expect deny var-ghes-api-default-host "GH_USER=\$(gh api user --jq '.login') && gh api --hostname ghe.example.com --method POST repos/org/proj/issues/9/assignees --field \"assignees[]=\$GH_USER\" && git checkout -b 'fix/${h}9-ghes'"
+judge_expect deny var-ghes-edit-wrong-host "GH_USER=\$(gh api --hostname github.com user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-ghes'"
+export STUB_GH_USER_RC=0
+export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://github.com/o/r/issues/9"}'
+
+# 未追跡変数・別値上書き・分岐/否定/サブシェル・引用・不正 RHS（すべて deny）
+judge_expect deny var-untracked-api "gh api --method POST repos/o/r/issues/9/assignees --field \"assignees[]=\$UNKNOWN_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-overwrite-next "GH_USER=\$(gh api user --jq '.login') && GH_USER=other && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-overwrite-subscript "GH_USER=\$(gh api user --jq '.login') && GH_USER[0]=other && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-overwrite-array "GH_USER=\$(gh api user --jq '.login') && GH_USER=(other) && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-or-after "GH_USER=\$(gh api user --jq '.login') || true && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-negated "! GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-if-outside "if false; then GH_USER=\$(gh api user --jq '.login'); fi && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-if-inside "if true; then GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'; fi"
+judge_expect deny var-semi "GH_USER=\$(gh api user --jq '.login'); gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-newline "GH_USER=\$(gh api user --jq '.login')${nl}gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-subshell-leak "(GH_USER=\$(gh api user --jq '.login')) && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-subshell-nested-leak "( (GH_USER=\$(gh api user --jq '.login') && true)) && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-prefix-assign "GH_USER=\$(gh api user --jq '.login') gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-pipe "GH_USER=\$(gh api user --jq '.login') | cat && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-singlequote-edit "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee '\$GH_USER' && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-singlequote-api "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees --field 'assignees[]=\$GH_USER' && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-escaped-dollar "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\\\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-suffix-concat "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER-bot\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-param-default "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\${GH_USER:-other}\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-api-comma "GH_USER=\$(gh api user --jq '.login') && gh api --method POST repos/o/r/issues/9/assignees --field \"assignees[]=other,\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-rhs-wrong-endpoint "GH_USER=\$(gh api users/other --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-rhs-inner-or "GH_USER=\$(gh api user --jq '.login' || echo other) && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-scw-var-spoof "EP=users/other; if false; then EP=user; fi && GH_USER=\$(gh api \"\$EP\" --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-export-gh-host-taint "export GH_HOST=ghe.example.com && GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-export-same-stmt-order "export GH_USER=\$(gh api user --jq '.login') LOGIN=\"\$GH_USER\" && gh issue edit 9 --add-assignee \"\$LOGIN\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-ifs-read-overwrite "GH_USER=\$(gh api user --jq '.login') && IFS= read -r GH_USER <<< other && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-or-skipped-subshell "true || (true && GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\") && git checkout -b 'fix/${h}9-example'"
+judge_expect deny var-negated-subshell "! (false && GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\") && git checkout -b 'fix/${h}9-example'"
+judge_expect allow var-comma-expanded-list "ASSIGNEES=other,tester && gh issue edit 9 --add-assignee \"\$ASSIGNEES,third\" && git checkout -b 'fix/${h}9-example'"
+
+# GHES URL 偽装（* の / ? 跨ぎ）と export GH_HOST 後の明示 --hostname 許可
+export STUB_GH_USER_RC=1
+export STUB_GH_HOST_USER_RC=0
+export STUB_GH_HOST_USER_OUT='ghes-user'
+export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://ghe.example.com/org/proj/issues/9"}'
+judge_expect deny var-ghes-url-query-spoof "GH_USER=\$(gh api 'https://ghe.example.com/api/v3/users/other?x=/api/v3/user' --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-ghes'"
+judge_expect allow var-ghes-export-host-explicit-opt "export GH_HOST=other.example.com && GH_USER=\$(gh api --hostname ghe.example.com user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-ghes'"
+export STUB_GH_USER_RC=0
+export STUB_GH_ISSUE_BODY='{"state":"OPEN","assignees":[],"url":"https://github.com/o/r/issues/9"}'
+
+# 高速ユニット検査（gh stub を起動せずに変数追跡・無効化・RHS 拒否境界を網羅検証）
+track_self_expect() { # <absent|host> <var> <label> <cmd>
+  local want="$1" vname="$2" label="$3" cmd="$4" code segs rest piece conn
+  ff_cwd_init "$repo" "$cmd"
+  code="$(ff_lex_code "$cmd")"
+  segs="$(ff_lex_segments "$code")"
+  ff_ia_self_state_reset
+  rest="${segs}"$'\001'
+  while [ -n "$rest" ]; do
+    piece="${rest%%$'\001'*}"
+    rest="${rest#*$'\001'}"
+    [ -n "$piece" ] || continue
+    conn="${piece:0:1}"
+    piece="${piece:1}"
+    case "$conn" in
+      N|S|B|O|P) ff_ia_self_chain_reset ;;
+    esac
+    ff_ia_load_tokens "$piece"
+    ff_ia_cond_open
+    ff_ia_self_sub_push "$conn"
+    ff_ia_command_index
+    ff_ia_track_self_vars "$conn"
+    ff_ia_cond_close
+    ff_ia_self_sub_pop
+    ff_cwd_track "$piece"
+  done
+  if [ "$want" = absent ]; then
+    if ff_ia_self_var_get "$vname"; then
+      echo "expected ${vname} absent for ${label}, got host: ${IA_SELF_VAR_HOST}" >&2
+      exit 1
+    fi
+  else
+    if ! ff_ia_self_var_get "$vname" || [ "$IA_SELF_VAR_HOST" != "$want" ]; then
+      echo "expected ${vname}=${want} for ${label}, got: ${IA_SELF_VAR_HOST:-absent}" >&2
+      exit 1
+    fi
+  fi
+  PASS=$((PASS + 1))
+  printf 'ok track %s %s\n' "$want" "$label"
+}
+
+track_self_expect absent GH_USER var-overwrite-same "GH_USER=\$(gh api user --jq '.login') GH_USER=other"
+track_self_expect absent GH_USER var-overwrite-append "GH_USER=\$(gh api user --jq '.login') && GH_USER+=x"
+track_self_expect absent GH_USER var-unset "GH_USER=\$(gh api user --jq '.login') && unset GH_USER"
+track_self_expect absent GH_USER var-unset-prefix "GH_USER=\$(gh api user --jq '.login') && FOO=1 unset GH_USER"
+track_self_expect absent GH_USER var-unset-dynamic "GH_USER=\$(gh api user --jq '.login') && unset \"\$V\""
+track_self_expect absent GH_USER var-read-overwrite "GH_USER=\$(gh api user --jq '.login') && read -r GH_USER <<< other"
+track_self_expect absent GH_USER var-read-redir-2to1 "GH_USER=\$(gh api user --jq '.login') && read -r 2>&1 GH_USER <<< other"
+track_self_expect absent GH_USER var-read-leading-redir "GH_USER=\$(gh api user --jq '.login') && <<< other read -r GH_USER"
+track_self_expect absent GH_USER var-read-attached-a "GH_USER=\$(gh api user --jq '.login') && read -aGH_USER <<< other"
+track_self_expect absent GH_USER var-read-time "GH_USER=\$(gh api user --jq '.login') && time read -r GH_USER <<< other"
+track_self_expect absent REPLY var-read-default-reply "REPLY=\$(gh api user --jq '.login') && read -r <<< other"
+track_self_expect absent GH_USER var-printf-v-overwrite "GH_USER=\$(gh api user --jq '.login') && printf -v GH_USER '%s' other"
+track_self_expect absent GH_USER var-printf-v-prefix "GH_USER=\$(gh api user --jq '.login') && FOO=1 printf -v GH_USER '%s' other"
+track_self_expect absent GH_USER var-printf-v-dynamic "GH_USER=\$(gh api user --jq '.login') && printf -v \"\$V\" '%s' other"
+track_self_expect absent GH_USER var-eval-invalidate "GH_USER=\$(gh api user --jq '.login') && eval 'GH_USER=other'"
+track_self_expect absent GH_USER var-eval-prefix "GH_USER=\$(gh api user --jq '.login') && FOO=1 eval 'GH_USER=other'"
+track_self_expect absent GH_USER var-arith-overwrite "GH_USER=\$(gh api user --jq '.login') && (( GH_USER = 1 ))"
+track_self_expect absent GH_USER var-let-overwrite "GH_USER=\$(gh api user --jq '.login') && let 'GH_USER=1'"
+track_self_expect absent GH_USER var-declare-int "declare -i GH_USER=\$(gh api user --jq '.login')"
+track_self_expect absent GH_USER var-declare-int-prior "declare -i GH_USER && GH_USER=\$(gh api user --jq '.login')"
+track_self_expect absent GH_USER var-declare-array "GH_USER=\$(gh api user --jq '.login') && declare -a GH_USER=(other)"
+track_self_expect absent GH_USER var-export-dynamic "GH_USER=\$(gh api user --jq '.login') && SPEC='GH_USER=other' && export \"\$SPEC\""
+track_self_expect absent GH_USER var-leading-redir-assign "GH_USER=\$(gh api user --jq '.login') && >/dev/null GH_USER=other"
+track_self_expect absent GH_USER var-mid-redir-assign "GH_USER=\$(gh api user --jq '.login') && FOO=1 >/dev/null GH_USER=other"
+track_self_expect absent GH_USER var-gh-token-taint "export GH_TOKEN=other && GH_USER=\$(gh api user --jq '.login')"
+track_self_expect github.com GH_USER var-subshell-array-contained "GH_USER=\$(gh api user --jq '.login') && (GH_USER=(other))"
+track_self_expect absent GH_USER var-read-combined-ra "GH_USER=\$(gh api user --jq '.login') && read -raGH_USER <<< other"
+track_self_expect absent GH_USER var-ifs-builtin-read "GH_USER=\$(gh api user --jq '.login') && IFS= builtin read -r GH_USER <<< other"
+track_self_expect absent GH_USER var-command-p-read "GH_USER=\$(gh api user --jq '.login') && command -p read -r GH_USER <<< other"
+track_self_expect absent GH_USER var-builtin-dd-unset "GH_USER=\$(gh api user --jq '.login') && builtin -- unset GH_USER"
+track_self_expect absent GH_USER var-partial-quote-export "GH_USER=\$(gh api user --jq '.login') && export 'GH_USER'=other"
+track_self_expect absent GH_USER var-partial-quote-host "export 'GH_HOST'=ghe.example.com && GH_USER=\$(gh api user --jq '.login')"
+track_self_expect absent GH_USER var-partial-quote-unset "GH_USER=\$(gh api user --jq '.login') && unset 'GH_'USER"
+track_self_expect absent GH_USER var-partial-quote-read "GH_USER=\$(gh api user --jq '.login') && read -r 'GH_'USER <<< other"
+track_self_expect absent GH_USER var-subscript-eq "GH_USER=\$(gh api user --jq '.login') && GH_USER[i=0]=other"
+track_self_expect absent GH_USER var-time-subshell-leak "time (true && GH_USER=\$(gh api user --jq '.login'))"
+track_self_expect absent GH_USER var-arith-nested-paren "GH_USER=\$(gh api user --jq '.login') && (GH_USER=other && (( (1) ))"
+track_self_expect absent GH_USER var-or-brace-group "true || { true && GH_USER=\$(gh api user --jq '.login'); }"
+track_self_expect github.com GH_USER var-or-nested-group-recovery "true || ( { true && GH_USER=\$(gh api user --jq '.login'); } ) && GH_USER=\$(gh api user --jq '.login')"
+
+rhs_reject_expect() { # <label> <rhs>
+  local label="$1" rhs="$2"
+  ff_ia_self_state_reset
+  if ff_ia_parse_self_var_rhs "$rhs"; then
+    echo "expected rhs reject for ${label}, got host: ${IA_SELF_PARSED_HOST}" >&2
+    exit 1
+  fi
+  PASS=$((PASS + 1))
+  printf 'ok rhs-reject %s\n' "$label"
+}
+
+rhs_reject_expect var-rhs-wrong-jq "\$(gh api user --jq '.name')"
+rhs_reject_expect var-rhs-no-jq "\$(gh api user)"
+rhs_reject_expect var-rhs-include-headers "\$(gh api user --jq '.login' -i)"
+rhs_reject_expect var-rhs-auth-header "\$(gh api user --jq '.login' -H 'Authorization: token x')"
+rhs_reject_expect var-rhs-gh-token "\$(GH_TOKEN=fake gh api user --jq '.login')"
+rhs_reject_expect var-rhs-trailing-concat "\$(gh api user --jq '.login')\$(printf other)"
+rhs_reject_expect var-rhs-inner-pipe "\$(gh api user --jq '.login' | tr a b)"
+rhs_reject_expect var-rhs-post "\$(gh api -X POST user --jq '.login')"
+rhs_reject_expect var-rhs-cache-var "\$(gh api user --jq '.login' --cache \$X)"
+rhs_reject_expect var-rhs-cache-eq-var "\$(gh api user --jq '.login' --cache=\$X)"
+rhs_reject_expect var-rhs-ghes-url-path-spoof "\$(gh api 'https://ghe.example.com/api/v3/repos/o/r/contents/api/v3/user' --jq '.login')"
+rhs_reject_expect var-rhs-ghes-url-userinfo "\$(gh api 'https://u:p@ghe.example.com/api/v3/user' --jq '.login')"
+rhs_reject_expect var-rhs-ghes-url-frag "\$(gh api 'https://ghe.example.com/api/v3/users/other#/api/v3/user' --jq '.login')"
+
 # ---- 7. Drain probe ---------------------------------------------------------------------
 . "$SCRIPT_DIR/../lib/asdd-gate-drain.sh"
 big="$(ff_asdd_big_payload "$(jq -nc --arg c "git status" --arg d "$repo" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}')")"
@@ -533,6 +738,17 @@ fi
 [ -z "$OUT" ]
 PASS=$((PASS + 1))
 printf 'ok mutation\n'
+
+# @self 変数追跡を無効化する変異で AC 1 のコマンドが deny へ転じることを確認
+mkdir -p "$tmp/plugin-novar/hooks" "$tmp/plugin-novar/tests/lib" "$tmp/plugin-novar/scripts/lib"
+cp "$TARGET" "$ROOT/hooks/asdd-hook-gate.sh" "$tmp/plugin-novar/hooks/"
+cp "$ROOT/tests/lib/review-shell-lex.sh" "$ROOT/tests/lib/shell-cwd-track.sh" "$ROOT/tests/lib/issue-assign-scan.sh" "$tmp/plugin-novar/tests/lib/"
+cp "$ROOT/scripts/lib/branch-issue.sh" "$ROOT/scripts/lib/l4-declarations.sh" "$ROOT/scripts/lib/l4-declarations.tsv" "$ROOT/scripts/lib/stop-block.sh" "$tmp/plugin-novar/scripts/lib/"
+printf '\nff_ia_parse_self_var_rhs() { return 1; }\n' >> "$tmp/plugin-novar/tests/lib/issue-assign-scan.sh"
+run "GH_USER=\$(gh api user --jq '.login') && gh issue edit 9 --add-assignee \"\$GH_USER\" && git checkout -b 'fix/${h}9-example'" "$tmp/plugin-novar/hooks/guard-issue-assign.sh"
+printf '%s' "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
+PASS=$((PASS + 1))
+printf 'ok self-var mutation\n'
 
 echo "issue-assign: all $PASS checks passed"
 REACHED_END=1

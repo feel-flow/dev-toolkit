@@ -3,6 +3,7 @@
 # 空振り検出: 旧経路の承認参照/完成本文/保留marker/例外禁止/closeを外す5変異と旧経路文書の不在・空の2変異は各rc=1、正常対照244件pass（2026-10-29 macOS実測）。
 # 空振り検出: 外部公開の正本不在・空・見出し変更と、metadata失敗/host-private条件/コメント等全書込み/完成本文/既承認/包括指示/env境界の各欠落は全10変異がrc=1（2026-10-29 macOS実測）。正常対照は240件pass。
 # 空振り検出: 新チェーン表記の旧表記復元（SKILL/workflow-principles/README）と規則追加時の消す規則/強制仕組み義務の削除（promotion/filing/SKILL）の全6変異を mutation-harness.sh で実測し全件 detected（rc=1）、無変異対照は286件pass（2026-11-23 macOS実測）。
+# 空振り検出: 振り返り起票 AC 境界（writing.md の行削除・post-merge 拒否削除・完了照合担当変更・仕組み変更例外削除・/retrospective ブロック改名・経路ごとの適用見出し改名・* 箇条書き配下への移動・/retrospective ブロック重複・コードフェンス包囲、filing.md の writing 参照削除・台帳書き戻し除外句削除、promotion.md の対策所在併記行削除）の赤12変異を mutation-harness.sh で実測し全件 detected（rc=1）、無害改変1変異は green-ok（rc=0）、無変異対照は295件pass（2026-11-26 macOS実測）。
 #
 # /retrospective の規定と、ワークフローチェーン記載の相互整合を静的検査する（Issue #540）。
 #
@@ -102,6 +103,7 @@ REF_AUTOTRIGGER="$SKILL_REFS/auto-trigger.md"
 REF_LEDGER="$SKILL_REFS/ledger.md"
 ACE_CURATE="$PLUGIN_ROOT/skills/ace-curate/SKILL.md"
 KNOWLEDGE_LOOKUP="$PLUGIN_ROOT/skills/knowledge-lookup/SKILL.md"
+CREATE_ISSUE_WRITING="$PLUGIN_ROOT/skills/create-issue/references/writing.md"
 GIT_WORKFLOW="$PLUGIN_ROOT/docs-template/05-operations/deployment/git-workflow.md"
 WORKFLOW_PRINCIPLES="$PLUGIN_ROOT/docs-template/05-operations/deployment/workflow-principles.md"
 DEPLOYMENT="$PLUGIN_ROOT/docs-template/05-operations/DEPLOYMENT.md"
@@ -183,7 +185,7 @@ preflight_contains() {
 
 echo "== retrospective 契約検査 =="
 
-REQUIRED_FILES=("$SKILL" "$REF_FILING" "$REF_PROMOTION" "$REF_LEGACY" "$REF_AUTOTRIGGER" "$REF_EFFORT" "$REF_LEDGER" "$ACE_CURATE" "$KNOWLEDGE_LOOKUP" "$GIT_WORKFLOW" "$WORKFLOW_PRINCIPLES" "$DEPLOYMENT" "$OSS_README")
+REQUIRED_FILES=("$SKILL" "$REF_FILING" "$REF_PROMOTION" "$REF_LEGACY" "$REF_AUTOTRIGGER" "$REF_EFFORT" "$REF_LEDGER" "$ACE_CURATE" "$KNOWLEDGE_LOOKUP" "$CREATE_ISSUE_WRITING" "$GIT_WORKFLOW" "$WORKFLOW_PRINCIPLES" "$DEPLOYMENT" "$OSS_README")
 if [[ "$IS_MONOREPO" -eq 1 ]]; then
   REQUIRED_FILES+=("$ROOT_README")
 fi
@@ -556,6 +558,42 @@ contains "$REF_LEDGER" "方針側の変更提案として明示して提示し�
 contains "$REF_LEDGER" "重い検証を省けた・軽い代替手段で同等の確度を得られた成功" "引き算・代替ファースト: Keep に引き算・代替の成功を含める"
 section_contains "$REF_FILING" "$REF_OUTPUT_FORMAT_HEADING" "守る品質・許容するリスク・後段の安全網（または削る対象）のトレードオフを 1 行添える" "引き算・代替ファースト: 出力形式の期待効果欄にトレードオフ記載を求める"
 contains "$REF_FILING" "代わりに \`Status\` を \`mitigated\`、\`Issue\` を対策の所在へ更新する" "承認と起票: 見送りは mitigated へ書き戻す"
+# 振り返り起票の受け入れ条件に観測台帳の書き戻しを重ねない（書き戻しは promotion.md の完了照合が
+# 単独で受け持ち、PR マージで Closes 運用を閉じられるようにする）。正本（writing.md の「経路ごとの適用」
+# 内 `/retrospective` ブロック）と起票手順（filing.md「承認と起票」）の双方を固定する。
+WRITING_ROUTE_HEADING='## 経路ごとの適用'
+if ! WRITING_ROUTE_SECTION="$(section_scope_extract_prose "$CREATE_ISSUE_WRITING" "$WRITING_ROUTE_HEADING")"; then
+  bad "振り返り起票の AC 境界: writing.md から「経路ごとの適用」節を切り出せる（不足: ${WRITING_ROUTE_SECTION}）"
+else
+  WRITING_RETRO_HITS="$(awk '{ sub(/\r$/, "") } /^[-*+] \*\*`\/retrospective`\*\*:/ { c++ } END { print c + 0 }' <<<"$WRITING_ROUTE_SECTION")"
+  if [[ "$WRITING_RETRO_HITS" -ne 1 ]]; then
+    bad "振り返り起票の AC 境界: writing.md「経路ごとの適用」に /retrospective ブロックがちょうど 1 本ある（検出: ${WRITING_RETRO_HITS} 本）"
+  else
+    ok "振り返り起票の AC 境界: writing.md「経路ごとの適用」に /retrospective ブロックがちょうど 1 本ある"
+    WRITING_RETRO_BLOCK="$(awk '
+      { sub(/\r$/, "") }
+      /^[-*+] \*\*`\/retrospective`\*\*:/ { in_b = 1; print; next }
+      in_b && /^[^[:space:]]/ { in_b = 0 }
+      in_b { print }
+    ' <<<"$WRITING_ROUTE_SECTION")"
+    for w_entry in \
+      '受け入れ条件に、観測台帳（`OBSERVATIONS.md`）へ対策の所在や状態（`mitigated` 等）を書き戻す項目を入れない|writing.md: 観測台帳の書き戻しを受け入れ条件に入れない' \
+      '`post-merge:` の印を付けて残す形にもしない|writing.md: post-merge 印を付けて残す形にもしない' \
+      '書き戻しはマージ後の振り返りの完了照合（`/retrospective` の [references/promotion.md](../../retrospective/references/promotion.md#発行済み-issue-の対策完了と旧台帳の移行)）が受け持つ|writing.md: 書き戻しは完了照合（promotion.md）が受け持つ' \
+      'この Issue が台帳や完了照合の仕組み自体を変更する場合の振る舞い要件は除く|writing.md: 台帳や完了照合の仕組み自体を変更する要件は除外'; do
+      w_needle="${w_entry%%|*}"
+      w_label="${w_entry#*|}"
+      w_n="$(FF_NEEDLE="$w_needle" awk 'index($0, ENVIRON["FF_NEEDLE"]) { c++ } END { print c + 0 }' <<<"$WRITING_RETRO_BLOCK")"
+      once_verdict "$w_n" "$w_needle" "振り返り起票の AC 境界: ${w_label}"
+    done
+  fi
+fi
+section_contains "$REF_FILING" "### 承認と起票" \
+  '`create-issue` の [references/writing.md](../../create-issue/references/writing.md) に従う' \
+  "振り返り起票の AC 境界: filing.md「承認と起票」が writing.md を正本として参照する"
+section_contains "$REF_FILING" "### 承認と起票" \
+  '観測台帳への書き戻しを受け入れ条件に入れないこと（書き戻しは [promotion.md](promotion.md#発行済み-issue-の対策完了と旧台帳の移行) の完了照合が受け持つ）' \
+  "振り返り起票の AC 境界: filing.md「承認と起票」が台帳書き戻しを AC に入れない旨と完了照合の担当を明示する"
 # ── 台帳直 push の base 先行ガード（Issue `#1570`） ─────────────────────────────
 # 台帳はデフォルト統合ブランチの共有文書で、`/retrospective` はそこへ直接 push する。
 # 照合が無いと、同一性判定・`Count` +1・OBS ID 採番が古い台帳から決まり、push の

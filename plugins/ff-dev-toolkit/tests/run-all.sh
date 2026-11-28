@@ -43,7 +43,8 @@
 #     「suite の時間予算」。Issue `#3005`）。FF_RUN_ALL_TIME_BUDGET=off で判定を外した回は
 #     終了コードを変えないが、鮮度記録を partial にする（マージ前の照合の証拠にしない）
 #     起動ガードで suite を 1 件も実行せずに終わる回は、dirty tree 検査は 1、root handoff
-#     の混入・MCP 依存不足は 3 を返す（サマリー行は出ない。未実行を合格と読まないこと）
+#     の混入・一時領域配下リポジトリルート・MCP 依存不足は 3 を返す（サマリー行は出ない。
+#     未実行を合格と読まないこと）
 #
 # 引数に suite のパスを渡すと、既定の一覧ではなくその一覧だけを実行する。
 # tests/run-all/verify.sh が疑似 suite を渡して本ランナー自身の挙動を検証するための
@@ -1128,6 +1129,12 @@ else
     # bare origin への直 push と保護ルールの拒否を実測する。マージ直前の窓の契約なので
     # effort-contract の隣に置く。git・jq・一時領域を要する。
     "$SCRIPT_DIR/finish/verify.sh"
+    # clean な detached worktree でゲートを実行し gate-record と後始末コマンドを返す 1 コマンド入口
+    # （scripts/finish.sh clean-gate / scripts/lib/finish-clean-gate.sh、Issue `#3074`）。
+    # 未追跡計画書を残した状態での正常完走・freshness 照合・effort_gate_minutes 帰属・worktree 先行削除耐性と、
+    # $TMPDIR / /tmp / symlink / リポジトリ内拒否・worktree add 失敗・npm ci 失敗・ゲート失敗終了コード伝搬を
+    # 隔離 fixture と stub npm で実測する。
+    "$SCRIPT_DIR/clean-gate/verify.sh"
     # Git Workflow の tier 判定（scripts/workflow-tier.sh）の振る舞いと、段の単一正本の
     # 契約（Issue #801）。判定は path 一覧を受ける入口を持つので git の状態を捏造せずに
     # 全ケースを回せる。段数・tier 件数・分布の手書きが無いことは否定の主張なので、
@@ -1937,7 +1944,6 @@ MISS_PROBE_BASELINE=(
   adapter-base-ref-freshness
   adapter-prompt-utf8
   agent-config-doc-sync
-  auto-update-hook
   background-child-reclaim-contract
   changelog-contract-selftest
   changelog-contract
@@ -1968,7 +1974,6 @@ MISS_PROBE_BASELINE=(
   multi-agent-skip-poisoned-cli
   no-hardcoded-model
   plugin-description-enumeration-selftest
-  plugin-description-enumeration
   plugin-root-contract
   plugin-version-check
   public-dependabot-health
@@ -2329,6 +2334,193 @@ if [[ -n "${FF_DEV_TOOLKIT_ROOT:-}" ]]; then
 fi
 # <<< root-handoff-preflight
 
+# ── 起動ガード: リポジトリルートが一時領域配下の回は即停止する（Issue `#3070` / OBS-507）─
+# システム一時領域（TMPDIR / /tmp / /private/tmp / /var/tmp / /private/var/tmp）配下に作った
+# worktree から既定一覧（FF_RUN_ALL_CHANGED を含む通常起動）を回すと、13〜25 分走行した末に
+# サンドボックス境界や隔離 fixture を検査する suite（adapter-sandbox-contract / adapter-argv-limit 等）が
+# 一斉に失敗し、ゲート 1 周を浪費する。起動直後（suite 実行前・dirty ガード前）に物理パス解決後の
+# リポジトリルートを検査し、該当時は rc=3 で即停止して一時領域外への作成手順を案内する。
+# 明示引数の実行と検査専用モード（宣言ダンプ・登録照合・試算モード FF_RUN_ALL_SELECT_ONLY=1）は対象外。
+# 隔離テスト（tests/run-all/verify.sh 等の fixture）や意図した実行は FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 で
+# 明示オプトアウトする（1 のみ有効。0 / 空は quiet で無効、それ以外は 1 行警告のうえガード有効）。
+ALLOW_TMPDIR_ROOT=0
+case "${FF_RUN_ALL_ALLOW_TMPDIR_ROOT:-}" in
+  1) ALLOW_TMPDIR_ROOT=1 ;;
+  ""|0) ;;
+  *)
+    echo "⚠️  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=\"${FF_RUN_ALL_ALLOW_TMPDIR_ROOT}\" は解釈できない値です（オプトアウトになるのは 1 のときだけ）。fail-closed 側のガード有効で続行します" >&2
+    ;;
+esac
+
+ff_tmpdir_is_msys() {
+  declare -F ff_host_is_msys >/dev/null 2>&1 && ff_host_is_msys "${OSTYPE:-}"
+}
+
+# $1（物理パス）が $2 と同一または配下なら 0（末尾 / 正規化・MSYS 小文字化・-ef 祖先同一性を含む）。
+ff_tmpdir_path_is_same_or_under() { # <phys_path> <base>
+  local p="$1" b="$2" p_cmp="" b_cmp="" probe=""
+  [[ -n "$p" && -n "$b" ]] || return 1
+  while [[ "$b" != "/" && "${b%/}" != "$b" ]]; do
+    b="${b%/}"
+  done
+  p_cmp="$p"
+  b_cmp="$b"
+  if ff_tmpdir_is_msys; then
+    p_cmp="$(printf '%s' "$p_cmp" | tr '[:upper:]' '[:lower:]')"
+    b_cmp="$(printf '%s' "$b_cmp" | tr '[:upper:]' '[:lower:]')"
+  fi
+  if [[ "$b_cmp" == "/" ]]; then
+    case "$p_cmp" in /*) return 0 ;; esac
+    return 1
+  fi
+  [[ "$p_cmp" == "$b_cmp" ]] && return 0
+  case "$p_cmp" in
+    "${b_cmp}/"*) return 0 ;;
+  esac
+  # macOS APFS の大文字小文字非区別パス（/PRIVATE/TMP 等）や bind mount を device/inode 同一性で検出する
+  if [[ -e "$b" ]]; then
+    probe="$p"
+    while [[ -n "$probe" ]]; do
+      if [[ -e "$probe" && "$probe" -ef "$b" ]]; then
+        return 0
+      fi
+      case "$probe" in
+        /|//|?:|?:/) break ;;
+        */*)
+          probe="${probe%/*}"
+          [[ -n "$probe" ]] || probe="/"
+          ;;
+        *) break ;;
+      esac
+    done
+  fi
+  return 1
+}
+
+# リポジトリルート（未所属時は ${SCRIPT_DIR}）の物理パスが一時領域配下なら 0 を返し、
+# _tmpdir_guard_root / _tmpdir_guard_match / _tmpdir_guard_err を設定する。
+# 物理パス解決に失敗した場合は fail-closed として 0 を返し _tmpdir_guard_err へ理由を書く。
+_tmpdir_guard_root=""
+_tmpdir_guard_match=""
+_tmpdir_guard_err=""
+ff_tmpdir_root_check() { # <script_dir>
+  local sdir="$1" repo_top="" target="" phys_root="" cand="" ban="" phys_cand=""
+  local -a candidates=("/tmp" "/private/tmp" "/var/tmp" "/private/var/tmp")
+  _tmpdir_guard_root=""
+  _tmpdir_guard_match=""
+  _tmpdir_guard_err=""
+
+  # 継承した GIT_* で別リポジトリを誤認させない
+  repo_top="$(env \
+    -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX \
+    git -C "$sdir" rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -n "$repo_top" ]]; then
+    target="$repo_top"
+  else
+    target="$sdir"
+  fi
+  if ! phys_root="$(CDPATH='' cd -P -- "$target" 2>/dev/null && pwd -P)" || [[ -z "$phys_root" ]]; then
+    _tmpdir_guard_root="$target"
+    _tmpdir_guard_err="リポジトリルートを物理パスへ解決できません: ${target}"
+    return 0
+  fi
+  _tmpdir_guard_root="$phys_root"
+
+  if [[ -n "${TMPDIR:-}" ]]; then
+    candidates+=("${TMPDIR}")
+  fi
+  if ff_tmpdir_is_msys; then
+    [[ -n "${TEMP:-}" ]] && candidates+=("${TEMP}")
+    [[ -n "${TMP:-}" ]] && candidates+=("${TMP}")
+  fi
+
+  for cand in "${candidates[@]}"; do
+    [[ -n "$cand" ]] || continue
+    ban="$cand"
+    if ff_tmpdir_is_msys; then
+      case "$ban" in
+        *\\*|[A-Za-z]:/*)
+          if command -v cygpath >/dev/null 2>&1; then
+            ban="$(cygpath -u -- "$ban" 2>/dev/null || printf '%s' "$ban")"
+          else
+            ban="${ban//\\//}"
+          fi
+          ;;
+      esac
+    fi
+    if ff_tmpdir_path_is_same_or_under "$phys_root" "$ban"; then
+      _tmpdir_guard_match="$cand"
+      return 0
+    fi
+    if [[ -d "$ban" ]] && phys_cand="$(CDPATH='' cd -P -- "$ban" 2>/dev/null && pwd -P)" && [[ -n "$phys_cand" ]]; then
+      if ff_tmpdir_path_is_same_or_under "$phys_root" "$phys_cand"; then
+        if [[ "$phys_cand" == "$cand" ]]; then
+          _tmpdir_guard_match="$cand"
+        else
+          _tmpdir_guard_match="${cand} -> ${phys_cand}"
+        fi
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$ALLOW_TMPDIR_ROOT" != "1" && "${FF_RUN_ALL_SELECT_ONLY:-0}" != "1" ]]; then
+  if ff_tmpdir_root_check "$SCRIPT_DIR"; then
+    _tg_sdir_phys="$(CDPATH='' cd -P -- "$SCRIPT_DIR" 2>/dev/null && pwd -P || true)"
+    _tg_plugin_phys=""
+    if [[ -n "$_tg_sdir_phys" ]]; then
+      _tg_plugin_phys="$(CDPATH='' cd -P -- "${_tg_sdir_phys}/.." 2>/dev/null && pwd -P || true)"
+    fi
+    _tg_plugin_rel="plugins/ff-dev-toolkit/"
+    if [[ -n "$_tg_plugin_phys" && -n "$_tmpdir_guard_root" && -z "$_tmpdir_guard_err" ]]; then
+      if [[ "$_tg_plugin_phys" == "$_tmpdir_guard_root" ]]; then
+        _tg_plugin_rel=""
+      elif [[ "$_tg_plugin_phys" == "${_tmpdir_guard_root}/"* ]]; then
+        _tg_plugin_rel="${_tg_plugin_phys#"${_tmpdir_guard_root}/"}/"
+      elif [[ -f "${_tg_plugin_phys}/scripts/finish.sh" && ! -d "${_tmpdir_guard_root}/plugins/ff-dev-toolkit" ]]; then
+        _tg_plugin_rel=""
+      fi
+    elif [[ -n "$_tg_plugin_phys" && -f "${_tg_plugin_phys}/scripts/finish.sh" \
+      && ! -f "${_tmpdir_guard_root}/plugins/ff-dev-toolkit/scripts/finish.sh" ]]; then
+      _tg_plugin_rel=""
+    fi
+    _tg_finish_rel="${_tg_plugin_rel}scripts/finish.sh"
+    _tg_mcp_rel="${_tg_plugin_rel}mcp"
+    _tg_runner_rel="${_tg_plugin_rel}tests/run-all.sh"
+
+    _tg_mode_prefix=""
+    if [[ "${FF_RUN_ALL_FULL:-0}" == "1" ]]; then
+      _tg_mode_prefix="FF_RUN_ALL_FULL=1 "
+    elif [[ -n "${FF_RUN_ALL_CHANGED:-}" && "${FF_RUN_ALL_CHANGED}" != "0" ]]; then
+      _tg_changed_q="$(printf '%q' "${FF_RUN_ALL_CHANGED}")"
+      _tg_mode_prefix="FF_RUN_ALL_CHANGED=${_tg_changed_q} "
+    elif [[ "${FF_RUN_ALL_FAST:-}" == "0" ]]; then
+      _tg_mode_prefix="FF_RUN_ALL_FAST=0 "
+    fi
+
+    if [[ -n "$_tmpdir_guard_err" ]]; then
+      echo "✗ 環境が未整備です: ${_tmpdir_guard_err}（suite は 1 つも実行していません）" >&2
+    else
+      echo "✗ 環境が未整備です: リポジトリルートが一時領域（${_tmpdir_guard_match}）の配下にあるため既定一覧のゲートを実行しません（suite は 1 つも実行していません）" >&2
+      echo "    リポジトリルート: ${_tmpdir_guard_root}" >&2
+    fi
+    echo "  一時領域配下ではサンドボックスの書き込み禁止境界を測れず、隔離 fixture / sandbox 契約の suite が長時間走行の末に失敗します。" >&2
+    echo "  一時領域（\$TMPDIR / /tmp / /private/tmp）の外へ worktree を作成して実行してください:" >&2
+    echo "    (推奨) 1 コマンド入口: ${_tg_mode_prefix}bash ${_tg_finish_rel} clean-gate" >&2
+    echo "    (手動) 例:" >&2
+    echo '      git worktree add --detach "$HOME/.config/ff-dev-toolkit/worktrees/gate-$(git rev-parse --short HEAD)" HEAD' >&2
+    echo "      npm ci --prefix <worktree>/${_tg_mcp_rel}" >&2
+    echo "      ${_tg_mode_prefix}bash <worktree>/${_tg_runner_rel}" >&2
+    echo "    ※ 作成先の worktree と gate-record は、finish.sh precheck <PR番号> --gate-record <gate-record パス> とマージ完了まで削除せず保持してください。" >&2
+    echo "  テスト fixture の隔離実行など、承知のうえで一時領域配下のまま回す場合のみ FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 を付けて再実行してください。" >&2
+    ff_wait_cleanup_state
+    exit 3
+  fi
+fi
+
 
 # ── 作業ツリーの汚れで既定一覧の起動を止める（fail-closed）───────────────────
 # 既定一覧の実行は「このコミットを実測した」という記録（scripts/record-gate-head.sh）を
@@ -2371,14 +2563,67 @@ case "${FF_RUN_ALL_ALLOW_DIRTY:-}" in
     ;;
 esac
 
+# 未追跡の計画書（.claude/plans/<名>.md）だけかを判定し、該当する一覧を stdout へ返す（Issue `#3034`）。
+# NUL 区切り（-z）と 2>&1 で取得することで、core.quotePath の値や空白を含むファイル名に依存せず、
+# かつ git status の失敗や stderr 警告（走査不完全）も fail-closed に従来案内へ倒す。
+# 空・非未追跡・.claude/plans/ 直下の *.md 以外（サブディレクトリ・拡張子違い・.md 単体・
+# 制御文字含むファイル名）が 1 件でもあれば非 0。一時ファイル・here-doc・here-string 不使用。
+ff_collect_untracked_plans_only() {
+  local repo_dir="${1:?repo_dir required}"
+  (
+    git -C "$repo_dir" status --porcelain -z --untracked-files=all 2>&1 \
+      && printf '__FF_STATUS_OK__\0'
+  ) | {
+    local ok=1 found=0 saw_ok=0 list="" rec="" rel="" nl=$'\n'
+    while IFS= read -r -d '' rec || [[ -n "$rec" ]]; do
+      if [[ "$saw_ok" -eq 1 ]]; then
+        ok=0
+        continue
+      fi
+      if [[ "$rec" == "__FF_STATUS_OK__" ]]; then
+        saw_ok=1
+        continue
+      fi
+      case "$rec" in
+        '?? .claude/plans/'?*.md)
+          rel="${rec#'?? .claude/plans/'}"
+          if [[ "$rel" == */* || "$rel" == *[[:cntrl:]]* ]]; then
+            ok=0
+          else
+            found=1
+            if [[ -n "$list" ]]; then
+              list="${list}${nl}${rec}"
+            else
+              list="$rec"
+            fi
+          fi
+          ;;
+        *) ok=0 ;;
+      esac
+    done
+    [[ "$saw_ok" -eq 1 && "$ok" -eq 1 && "$found" -eq 1 ]] || exit 1
+    printf '%s\n' "$list"
+  }
+}
+
+ff_emit_untracked_plans_gate_guidance() {
+  echo "  未コミット変更は未追跡の計画書（.claude/plans/*.md）だけです。計画書はリポジトリの方針で版管理の対象であり、.gitignore へは追加しません。" >&2
+  echo "  次のどちらかを選んでください:" >&2
+  echo "    (1) この作業の計画書なら、commit に含めてから再実行する" >&2
+  echo "    (2) 別の作業の計画書なら触れずに、\$TMPDIR の外へ同じ commit の clean な detached worktree を作ってゲートを回し、finish.sh precheck <PR番号> --gate-record <worktree の gate-record パス> で照合する（照合・マージ完了まで worktree と gate-record を消さない）" >&2
+  echo "  記録を捨ててよい試し実行なら FF_RUN_ALL_ALLOW_DIRTY=1 を付けて再実行できます。" >&2
+}
+
 if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$ALLOW_DIRTY" != "1" ]]; then
   # 汚れの判定は**このランナーが在るリポジトリ**へ掛ける（記録側の基準と同じ。呼び出し元の
   # cwd を基準にすると、別リポジトリから起動した回に無関係な木の状態で自分の実行を止める）。
+  # --untracked-files=normal を明示して利用者の status.showUntrackedFiles=no に依存させない
+  # （scripts/record-gate-head.sh と同じ述語）。
   DIRTY_RC=0
-  DIRTY_OUT="$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null)" || DIRTY_RC=$?
+  DIRTY_OUT="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" || DIRTY_RC=$?
   if [[ "$DIRTY_RC" -ne 0 ]]; then
     # 失敗した回だけ理由を取りにもう一度呼ぶ（成功経路に余計な実行を足さない）。
-    DIRTY_ERR="$(git -C "$SCRIPT_DIR" status --porcelain 2>&1 >/dev/null || true)"
+    DIRTY_ERR="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal 2>&1 >/dev/null || true)"
     echo "✗ 作業ツリーが clean かどうかを確認できません（git が無い、またはリポジトリの外）" >&2
     [[ -z "$DIRTY_ERR" ]] || printf '%s\n' "$DIRTY_ERR" | sed 's/^/    /' >&2
     echo "  確認できない木での実行は、鮮度記録が何を実測したのかを言えません。clean と断定せずに停止します。" >&2
@@ -2388,16 +2633,29 @@ if [[ "$USING_DEFAULT_SCRIPTS" == "1" && "$ALLOW_DIRTY" != "1" ]]; then
   fi
   if [[ -n "$DIRTY_OUT" ]]; then
     echo "✗ 未コミットの変更がある作業ツリーでは既定一覧のゲートを実行しません（suite は 1 つも実行していません）" >&2
+    # 未追跡ディレクトリの畳み込み（?? .claude/plans/）と空白・非 ASCII クォートを避けてファイル単位で判定する。
+    DIRTY_ALL_OUT=""
+    DIRTY_PLANS_ONLY=0
+    if DIRTY_ALL_OUT="$(ff_collect_untracked_plans_only "$SCRIPT_DIR")"; then
+      DIRTY_PLANS_ONLY=1
+      DIRTY_SHOW="$DIRTY_ALL_OUT"
+    else
+      DIRTY_SHOW="$DIRTY_OUT"
+    fi
     # 一覧は先頭 20 行で打ち切る。数百件の未追跡ファイルで案内文が流れると、
     # 「なぜ止まったか」より「何が汚れているか」の羅列だけが残る。
-    printf '%s\n' "$DIRTY_OUT" | sed -n '1,20p' | sed 's/^/    /' >&2
-    DIRTY_N="$(printf '%s\n' "$DIRTY_OUT" | sed -n '$=')"
+    printf '%s\n' "$DIRTY_SHOW" | sed -n '1,20p' | sed 's/^/    /' >&2
+    DIRTY_N="$(printf '%s\n' "$DIRTY_SHOW" | sed -n '$=')"
     if [[ "${DIRTY_N:-0}" -gt 20 ]]; then
       echo "    … 他 $(( DIRTY_N - 20 )) 件" >&2
     fi
     echo "  汚れた木で測った結果はどのコミットに対する実測でもなく、鮮度記録は DIRTY=yes で書かれます（マージ直前の照合は「判定不能」）。" >&2
-    echo "  変更をコミットしてから再実行してください。" >&2
-    echo "  記録を捨ててよい試し実行なら FF_RUN_ALL_ALLOW_DIRTY=1 を付けて再実行できます。" >&2
+    if [[ "$DIRTY_PLANS_ONLY" -eq 1 ]]; then
+      ff_emit_untracked_plans_gate_guidance
+    else
+      echo "  変更をコミットしてから再実行してください。" >&2
+      echo "  記録を捨ててよい試し実行なら FF_RUN_ALL_ALLOW_DIRTY=1 を付けて再実行できます。" >&2
+    fi
     ff_wait_cleanup_state
     exit 1
   fi
@@ -3110,7 +3368,7 @@ ff_scripts_include_run_all_verify() {
 }
 
 ff_startup_stop_if_concurrent() {
-  local wait_rc=0 _post_dirty_rc=0 _post_dirty_out=""
+  local wait_rc=0 _post_dirty_rc=0 _post_dirty_out="" _post_all_out="" _post_plans_only=0 _post_n=0
   local _rest="" line="" pid="" known_pids=" " combined="" has_other=0 has_unknown=0 unknown_markers=""
 
   if declare -F ff_gate_parse_wait_config >/dev/null 2>&1; then
@@ -3146,11 +3404,25 @@ ff_startup_stop_if_concurrent() {
         echo "▶ 先行処理の終了を確認しました（待機 ${GATE_WAIT_ELAPSED} 秒）。ゲートを開始します" >&2
         if [[ "$STARTED_CLEAN" == "1" ]]; then
           _post_dirty_rc=0
-          _post_dirty_out="$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null)" || _post_dirty_rc=$?
+          _post_dirty_out="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" || _post_dirty_rc=$?
           if [[ "$_post_dirty_rc" -ne 0 ]] || [[ -n "$_post_dirty_out" ]]; then
             echo "✗ 待機中に作業ツリーが変更されたか状態を確認できません（suite は 1 つも実行していません）" >&2
-            [[ -z "$_post_dirty_out" ]] || printf '%s\n' "$_post_dirty_out" | sed -n '1,20p' | sed 's/^/    /' >&2
-            echo "  変更をコミットしてから再実行してください。" >&2
+            _post_all_out=""
+            _post_plans_only=0
+            if [[ "$_post_dirty_rc" -eq 0 ]] && _post_all_out="$(ff_collect_untracked_plans_only "$SCRIPT_DIR")"; then
+              _post_plans_only=1
+            fi
+            if [[ "$_post_plans_only" -eq 1 ]]; then
+              printf '%s\n' "$_post_all_out" | sed -n '1,20p' | sed 's/^/    /' >&2
+              _post_n="$(printf '%s\n' "$_post_all_out" | sed -n '$=')"
+              if [[ "${_post_n:-0}" -gt 20 ]]; then
+                echo "    … 他 $(( _post_n - 20 )) 件" >&2
+              fi
+              ff_emit_untracked_plans_gate_guidance
+            else
+              [[ -z "$_post_dirty_out" ]] || printf '%s\n' "$_post_dirty_out" | sed -n '1,20p' | sed 's/^/    /' >&2
+              echo "  変更をコミットしてから再実行してください。" >&2
+            fi
             ff_wait_cleanup_state
             exit 1
           fi
@@ -3604,7 +3876,7 @@ ff_consume() { # <name> <kind: run|missing|notexec|gone> <script> <rc>。本文�
 #                         （この複製経路では user.useConfigOnly / core.excludesFile=/dev/null は掛からない）。
 # suite が内部で明示した指定はそのまま効く。
 ff_suite_env_isolate() {
-  unset FF_GATE_RECORD_FILE FF_GATE_RECORD FF_RUN_ALL_WAIT FF_RUN_ALL_WAIT_MAX_SECONDS FF_RUN_ALL_WAIT_DIR FF_RUN_ALL_WAIT_POLL_INTERVAL
+  unset FF_GATE_RECORD_FILE FF_GATE_RECORD FF_RUN_ALL_WAIT FF_RUN_ALL_WAIT_MAX_SECONDS FF_RUN_ALL_WAIT_DIR FF_RUN_ALL_WAIT_POLL_INTERVAL FF_RUN_ALL_ALLOW_TMPDIR_ROOT
   if [[ "${FF_ORIG_GIT_CONFIG_SAVED:-0}" != "1" ]]; then
     export FF_ORIG_GIT_CONFIG_SAVED=1
     if [[ -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
@@ -4393,7 +4665,7 @@ fi
 # 端的に嘘になる。
 if [[ "$STARTED_CLEAN" == "1" ]]; then
   END_DIRTY_RC=0
-  END_DIRTY_OUT="$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null)" || END_DIRTY_RC=$?
+  END_DIRTY_OUT="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" || END_DIRTY_RC=$?
   if [[ "$END_DIRTY_RC" -ne 0 ]]; then
     # 起動時は読めた木が終了時に読めない（リポジトリごと消えた等）。clean と断定できない
     # 以上、無言で済ませない。

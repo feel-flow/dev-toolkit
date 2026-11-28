@@ -1,6 +1,6 @@
 ---
 name: multi-review
-description: セルフレビューと別CLIの追加レビュー。Claude Code / Codex / grokはネイティブサブエージェントへ既定で委譲。cross_review=offで追加CLIを省略。
+description: セルフレビューと別CLIの追加レビュー。Claude Code / Codex / grok / Google Antigravity はネイティブサブエージェントへ既定で委譲し別CLIを1本追加。cross_review=offで省略。
 ---
 
 # /multi-review — 複数 AI クロスモデルレビュー
@@ -46,7 +46,7 @@ version sortによる版の選び直しや、sidecarを使った別実体への�
 
 ### 0. 担当と経路の確定（PR 作成後に実行）
 
-本スキルは **PR 作成後**に実行する。担当は [レビュー担当の選択と利用制限時の継続](../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続)（正本）に従い、本書は複製しない（主担当は実装ホスト）。**Claude Code / Codex / grok は最初に[主担当ホストのネイティブセルフレビュー](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)で経路を選び**、ネイティブ時は固定対象・観点・read-only 制約を渡して親が対象 SHA・完了状態を照合する（手順 1・2 不要）。ネイティブ時も手順 0b の `review-route.sh` を 1 回実行し、`REVIEW_SECURITY_GATE` がゲートを実行する値（`security-review` / `codex-security` / `grok-session` / `antigravity-session`）なら同じ巡で専用ゲートを実行し、PR 本文へ `REVIEW_SECURITY_RECORD_DONE` / `_SKIPPED` の書式で結果の行を書く（unverified / unsupported は報告行が結果の行）（[正本](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)）。実行経路を変える変更は、初回レビューの前に[自己点検の一覧](../../docs-template/05-operations/deployment/self-review.md#6-実行経路を変える変更の自己点検初回レビューの前)を当てる。
+本スキルは **PR 作成後**に実行する。担当は [レビュー担当の選択と利用制限時の継続](../../docs-template/05-operations/deployment/self-review.md#レビュー担当の選択と利用制限時の継続)（正本）に従い、本書は複製しない（主担当は実装ホスト）。**Claude Code / Codex / grok / Google Antigravity は最初に[主担当ホストのネイティブセルフレビュー](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)で経路を選び**、ネイティブ時は固定対象・観点・read-only 制約を渡して親が対象 SHA・完了状態を照合する（手順 1・2 不要。追加レビューが有効かつ利用可能な別 CLI が在れば下の環境チェックから主担当以外の別 CLI［Claude / Codex / Grok 等］を 1 本選ぶ）。ネイティブ時も手順 0b の `review-route.sh` を 1 回実行し、`REVIEW_SECURITY_GATE` がゲートを実行する値（`security-review` / `codex-security` / `grok-session` / `antigravity-session`）なら同じ巡で専用ゲートを実行し、PR 本文へ `REVIEW_SECURITY_RECORD_DONE` / `_SKIPPED` の書式で結果の行を書く（unverified / unsupported は報告行が結果の行）（[正本](../../docs-template/05-operations/deployment/self-review.md#主担当ホストのネイティブセルフレビュー)）。実行経路を変える変更は、初回レビューの前に[自己点検の一覧](../../docs-template/05-operations/deployment/self-review.md#6-実行経路を変える変更の自己点検初回レビューの前)を当てる。
 
 外部 CLI の環境チェック:
 
@@ -54,7 +54,7 @@ version sortによる版の選び直しや、sidecarを使った別実体への�
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/multi-agent.sh" --task review --print-reviewers
 ```
 
-`cross_review=off` / `features.multiReview=false` 時は手順 1・2 を省く（明示起動は実行）。別 CLI は `lane_precheck.<CLI>=unavailable` の行（起動前の確認で利用枠切れ・未ログイン・sandbox 不適用と判明）を除いて選ぶ。別 CLI 追加時は `--mode cross-model --cli <CLI> --perspective comprehensive-review` と `.review-results/` 外の `--output-dir` を明示し、非 0・INCOMPLETE・未解消指摘は免除しない（設定保存は依頼時のみ[クロスレビューの単一固定](../../docs-template/05-operations/deployment/self-review.md#クロスレビューの単一固定cross_review)）。
+`cross_review=off` / `features.multiReview=false` 時は別 CLI 追加と手順 1・2 を省く（明示起動は実行）。別 CLI は `lane_precheck.<CLI>=unavailable` の行（起動前の確認で利用枠切れ・未ログイン・sandbox 不適用と判明）を除いて選ぶ。別 CLI 追加時は `--mode cross-model --cli <CLI> --perspective comprehensive-review` と `.review-results/` 外の `--output-dir` を明示し、非 0・INCOMPLETE・未解消指摘は免除しない（設定保存は依頼時のみ[クロスレビューの単一固定](../../docs-template/05-operations/deployment/self-review.md#クロスレビューの単一固定cross_review)）。
 
 ### 0b. 変更クラス別のレーン数（経路）
 
@@ -135,7 +135,7 @@ fixへ着手する前に、[自動レビューbotの完了確認](../../docs-tem
 
 #### 3-6. fix 後の再検証（部分再検証）
 
-単一観点 fix は `--perspective` 可（[部分再検証](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの部分再検証--reviewers-限定再実行)）。部分再検証等で `--output-dir` を分ける場合は `.review-results/` の外に置く（復旧名を除き、配下は exit 2 で拒否）。
+単一観点 fix は `--perspective` 可（[部分再検証](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの部分再検証--reviewers-限定再実行)）。`--continue-review` は証跡の観点別担当 CLI を既定で引き継ぎ、担当が利用枠切れ・未導入等で動かせないときは別 CLI へ振らず exit 2 で止まる（`--cli` 明示が優先）。部分再検証等で `--output-dir` を分ける場合は `.review-results/` の外に置く（復旧名を除き、配下は exit 2 で拒否）。
 
 #### 3-7. fix ループの収束判定と打ち切り
 

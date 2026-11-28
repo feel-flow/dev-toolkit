@@ -425,7 +425,7 @@ run_git_status_porcelain() {
   # したがって空かどうかで分岐する必要はない。
   local worktree="$1"
   shift
-  git -C "$worktree" status --porcelain "$@"
+  git -C "$worktree" -c status.showUntrackedFiles=normal status --porcelain "$@"
 }
 
 guard_status_error_raw() {

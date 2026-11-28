@@ -83,6 +83,25 @@
 # 一時領域と git が無い環境では skip せず赤で止める（本 suite の検出力は fixture にしか無い）。
 # SKILL容量検査は skill-byte-cases.sh でindexの境界・上限定義の変更・判定不能を測る。
 # skip 理由行・許容表検査は skip-line-cases.sh で index/HEAD の差分・ヘルパー呼び出し・削除のみ・未検査(rc=2)を測る。
+# 固定表の一括判定（tests/lib/precommit-suites.sh の precommit_suites_scan。Issue `#3027`）は precommit-suites-cases.sh で、
+# 判定器（種別 F・H・SKILL 容量）と固定表の suite を制御ファイルで振る舞いを変える stub に差し替えて測る:
+#  PS1. hooks/*.sh と既存 tests/<名>/verify.sh → B・C の 4 suite（AC1）/ M だけでは G を足さない / 種別 I へ suite 名を渡す
+#  PS2. staged が空 → 対象なし、SKILL 容量・fixture consumer・skip 理由行の判定器は呼ぶ（AC2）/ 判定器 F・H の run を拾う /
+#       容量超過は rc=1 / 判定器の rc=2・判定行の欠落・lib 不在は rc=2（「対象なし」と要約しない）
+#  PS3. --run: 1 本の非 0 は rc=1 で名指し残りも回す / suite 全体の skip は rc=2 で名指す（AC3）/ 字下げの部分 skip は PASS
+#       （MSYS では実行できなかった）/ run-all の rc=2 は実行できなかった・他の rc=2 は赤 / 赤と skip の混在は rc=1 /
+#       実行中（一覧の収集後の判定器の実行中を含む）に index が変わったら rc=2 / suite 不在は実行できなかった
+#  PS4. 手順 6 の一致確認: 食い違うパスを名指して rc=2、--run は suite を回さない
+#  PS5. 種別 A（skills/**/*.md）・D（docs/ の削除・.version-claims）・E（断片。README は除く）・G（新規 verify.sh）
+#  PS6. 種別 I: コメントだけ・コメントだけの helper の削除・除外名簿・tests/lib・削除した suite は渡さない / shell 以外
+#       （# 行だけ・削除も）と #! と heredoc 本文（数字の区切り語も）の # 行の変更は渡す / 除外名簿の不在・未閉・0 件は rc=2 /
+#       除外名簿は index から読む / 公開 checkout は適用外 / 壊れた配置は rc=2 / 配置は index で判定する（sparse checkout）
+#  PS7. --run の種別 I: staged を固めた一時 commit の worktree（node_modules はコピー）で suite 名を渡して回し、回した後に
+#       worktree を外して ref を動かさない / stage していない内容は入らない / public-layout 自身の検査不成立・rc=2・合成配置の
+#       suite 全体の skip・完了行の欠落は実行できなかった / public-layout の赤は対象 suite が「検査不成立」を出していても FAIL /
+#       2 suite を空白区切りで渡す / commit.gpgSign が有効でも一時 commit を作る / node_modules が無ければ実行できなかった
+#  PS8. 不明な引数・リポジトリ外は rc=2 / tests を持たないリポジトリは対象なし / 判定の無い種別は rc=2 / 未解決の衝突は rc=2
+# 空振り検出: 一括判定は、判定器の rc=2（staged が空の回を含む）・判定行の欠落・lib 不在・除外名簿の不在/未閉/0 件・一致確認の不一致・判定の無い種別・実行中の index の変化の入力で「対象なし」へも緑へも倒さず rc=2 を返す（staged が空で判定器がすべて none の回は rc=0 の「対象なし」）。判定器を変異させた 26 種がすべて赤（種別 I の常時 none 化で 1c/1d/7 系、shell 以外もコメント判定へ回すと 6c2、#! をコメント扱いすると 6f、heredoc を追跡しないと 6m、除外名簿を作業ツリーから読むと 6j、除外を通さないと 6b、0 件の名簿を許すと 6i、public-layout を作業ツリーで回すと 7b/7g、一時 worktree を外さないと 7c、public-layout 自身の検査不成立を赤にすると 7d、ログ全体から「（検査不成立）」を探すと 7h、合成配置の suite 全体の skip を見ないと 7i、完了行が無くても PASS にすると 7j、index の tree を照合しないと 3j、MSYS の判定を常に偽にすると 3d2、suite 全体の skip を PASS にすると 3c/3d2/3g、字下げの skip を全体の skip にすると 3d、run-all の rc=2 を赤にすると 3e、判定器の rc=2 を対象なしへ倒すと 2g/2i/2j、未検査を「対象なし」と要約すると 2g、一致確認を外すと 4/4b、staged が空で判定器を呼ばないと 2b〜2j、D を ACMR で判定すると 5b、E で README を除かないと 5e、G を ACMR で判定すると 1b/1d）。追加の 4 種のうち 3 種も赤（数字の heredoc 区切り語を認識しないと 6m2、配置を作業ツリーで判定すると 6o、index の tree を一覧の収集後に固めると 3k）。一時 commit の --no-gpg-sign を外す変異は 7m が緑のまま — git 2.49.0 の commit-tree は commit.gpgSign を見ないので等価（明示は害が無いので残す）。無変異の対照は 71 件 pass（2026-11-26 実測）。
 # 空振り検出: index超過の許可は5件、WT読取への逆行は2件、定義異常の無視は3件、multi-review除外は2件、衝突無視は1件が赤。case本体を空にすると末尾sentinelが赤（2026-10-23、正常対照/良性コメント緑を含め変異ハーネスで実測）。
 # 空振り検出: SKILL上限超過の針なし短縮候補提示と抽出失敗時 fail-closed について、候補生成抑止・バイト数降順ソート反転・針あり除外無効化・3バイト未満の短針切り捨て・非-F正規表現grepのfail-closed無効化・未解決変数針fail-closed無効化・未閉引用符fail-closed無効化・抽出0件fail-closed無効化・非通常index verify.sh検査無効化・worktree読み取りへの逆行の 10 変異がすべて rc=1（detected 10）、無害コメント追記 1 件のみ rc=0（green-ok 1 / SURVIVED 0 / FALSE-POSITIVE 0 / NOT-APPLIED 0、対照 163 pass / 0 fail、2026-11-22 macOS 実測）。
 # 空振り検出: 読み直しWARNの抑止は7件、WT本文の誤使用と対象外断片での抑止は各1件、case空は末尾sentinel1件が赤。staged/集合/保存本文の診断を一般エラーへ変える変異は各1/1/2件が赤（2026-10-24実測）。確定集合の不在/空/不正と一覧・保存本文の読取失敗はW9/W10/W11が固有診断とrc2/WARNなしを要求する。
@@ -94,6 +113,7 @@
 # run-all-depends: tests/lib/relay-skip-lines.* tests/lib/release-skip-profile*.sh scripts/lib/stop-block.*
 # run-all-depends: scripts/lib/changelog-attribution-functions.* /scripts/check-release-required.sh /scripts/release-dev-toolkit.sh
 # run-all-depends: tests/finish/verify.sh tests/review-rejection-discipline/verify.sh
+# run-all-depends: tests/lib/precommit-suites.sh scripts/lib/wsl-notice.*
 # run-all-not-depends: /scripts/sync-dev-toolkit-to-public.sh fixture に書く同名の stub（--list-targets の代役）。実物は読まない
 # run-all-not-depends: /changelog.d/README.md fixture のリポジトリに作るファイルの名前
 # run-all-not-depends: /README.md fixture のリポジトリに作るファイルの名前
@@ -108,6 +128,11 @@
 # run-all-not-depends: tests/asdd-runtime/runtime.test.mjs fixture のリポジトリに作るパスの名前
 # run-all-not-depends: /oss/ff-dev-toolkit/.github/workflows/weekly-public-run-all.yml fixture に作る同名ファイル（実物は読まない）
 # run-all-not-depends: docs-template/README.md 変数のディレクトリに続く README.md は fixture のリポジトリの同名ファイル（プラグイン内の README は読まない）
+# run-all-not-depends: tests/public-layout/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
+# run-all-not-depends: tests/lib/precommit-git-fixture.sh 一括判定の fixture に書く同名の stub（実物は読まない）
+# run-all-not-depends: tests/shellcheck/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
+# run-all-not-depends: mcp/package.json 一括判定の fixture のリポジトリに作るファイルの名前
+# run-all-not-depends: mcp/.gitignore 一括判定の fixture のリポジトリに作るファイルの名前
 
 set -euo pipefail
 
@@ -1180,6 +1205,14 @@ SKIP_LINE_CASES_REACHED=0
 . "$SCRIPT_DIR/skip-line-cases.sh"
 run_skip_line_cases
 if [ "$SKIP_LINE_CASES_REACHED" -ne 1 ]; then bad "skip理由行caseが末尾へ到達していません"; fi
+
+echo
+echo "== /pre-commit-check 固定表の一括判定（precommit_suites_scan） =="
+PRECOMMIT_SUITES_CASES_REACHED=0
+# shellcheck source=precommit-suites-cases.sh
+. "$SCRIPT_DIR/precommit-suites-cases.sh"
+run_precommit_suites_cases
+if [ "$PRECOMMIT_SUITES_CASES_REACHED" -ne 1 ]; then bad "固定表の一括判定caseが末尾へ到達していません"; fi
 
 echo "precommit-exec-bit: passed=${PASS} failed=${FAIL}"
 FF_REACHED_END=1

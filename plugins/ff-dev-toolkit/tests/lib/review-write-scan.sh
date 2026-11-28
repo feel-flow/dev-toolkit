@@ -64,8 +64,8 @@
 #     リダイレクト先がこれから実行するスクリプトと同じパスなら、まだファイルが無くても heredoc
 #     本文をそのスクリプトとして走査する。後ろの標準入力が heredoc を置き換える形は本文を推測しない。
 #     `printf` のように heredoc を読まないコマンドのリダイレクト先へは載せない
-#   - Python の単純代入（`p = "literal"` / `p = Path("literal")`）は、その書き込み行より前の
-#     ものだけを書き込み先に使う。後の代入では先の書き込み先を書き換えない。式・連結・`+=`・
+#   - Python の単純代入（`p = "literal"` / `p = Path("literal")` / `p = pathlib.Path("literal")`）は、その書き込み行より前の
+#     ものだけを書き込み先に使う。後の代入では先の書き込み先を書き換えない。式・連結・`+=` / `/=` 等の複合代入・型注釈代入・
 #     `for` / `with … as` で束縛し直した名前は、それまでのパスを捨てて判定不能にする。同じ行の
 #     中で代入と書き込みが並ぶ形は追わず、判定不能のままにする
 #   - `Path("literal").replace(...)` は移動元と移動先の両方を書き込みとみなす。`str.replace` は
@@ -932,33 +932,126 @@ ws_marker_lines() { # <lang> <program>
 ws_leading_literal() { # <text>
   printf '%s\n' "$1" | LC_ALL=C sed -n 's/^[[:space:]]*["'"'"']\([^"'"'"']*\)["'"'"'].*$/\1/p' | head -n 1
 }
-# 文字列の末尾側にあるパスリテラル（`Path("a")` の "a"。末尾に `)` `.` が続く形）
+# 非 Python 言語のメソッド形マーカー向けフォールバック（末尾側のパスリテラル抽出）
 ws_trailing_literal() { # <text>
   printf '%s\n' "$1" | LC_ALL=C sed -n 's/^.*["'"'"']\([^"'"'"']*\)["'"'"'][^"'"'"']*$/\1/p' | head -n 1
 }
-# python の単純代入（`p = "literal"` / `p = Path("literal")`）だけを、行番号つきで覚える。
-# 式・連結・`+=` は値を覚えず、その名前の既知のパスを捨てる（古いツリー外パスを後の書き込みに
-# 使い続けない）。`==` は代入ではないので捨てない。
+# 末尾から <suffix> を除いた直前が ASCII 区切り文字・演算子のみ（非 ASCII を含む識別子の続きや、
+# 空白を挟む属性アクセス `.` ではない）か。
+ws_py_prefix_ok() { # <full> <suffix>
+  local full="$1" suffix="$2" raw_pre="" trim_pre=""
+  [ -n "$suffix" ] || return 1
+  raw_pre="${full%"$suffix"}"
+  [ "$raw_pre" != "$full" ] || return 1
+  case "$raw_pre" in
+    '' | *' ' | *'	' | *';' | *':' | *'=' | *'(' | *'[' | *'{' | *',' | *'+' | *'-' | *'*' | *'/' | *'%' | *'&' | *'|' | *'^' | *'~' | *'<' | *'>' | *'!') : ;;
+    *) return 1 ;;
+  esac
+  trim_pre="$(ws_trim "$raw_pre")"
+  case "$trim_pre" in
+    *.) return 1 ;;
+  esac
+  return 0
+}
+# py_recv の末尾が Path("...") / pathlib.Path("...")（括弧前後・内側の空白可）なら引数のリテラルを返す。
+ws_py_recv_path_literal() { # <py_recv>
+  local recv="$1" call="" inner="" lit=""
+  call="$(printf '%s\n' "$recv" | LC_ALL=C sed -n \
+    -e 's/.*\(pathlib\.Path[[:space:]]*([[:space:]]*"[^"]*"[[:space:]]*)\)$/\1/p' \
+    -e "s/.*\\(pathlib\\.Path[[:space:]]*([[:space:]]*'[^']*'[[:space:]]*)\\)\$/\\1/p" \
+    | head -n 1)"
+  if [ -z "$call" ]; then
+    call="$(printf '%s\n' "$recv" | LC_ALL=C sed -n \
+      -e 's/.*\(Path[[:space:]]*([[:space:]]*"[^"]*"[[:space:]]*)\)$/\1/p' \
+      -e "s/.*\\(Path[[:space:]]*([[:space:]]*'[^']*'[[:space:]]*)\\)\$/\\1/p" \
+      | head -n 1)"
+  fi
+  ws_py_prefix_ok "$recv" "$call" || return 1
+  inner="${call#pathlib.}"
+  inner="${inner#Path}"
+  inner="$(ws_trim "$inner")"
+  inner="${inner#(}"
+  inner="${inner%)}"
+  inner="$(ws_trim "$inner")"
+  case "$inner" in
+    \"*\") lit="${inner#\"}"; lit="${lit%\"}" ;;
+    \'*\') lit="${inner#\'}"; lit="${lit%\'}" ;;
+    *) return 1 ;;
+  esac
+  [ -n "$lit" ] || return 1
+  printf '%s\n' "$lit"
+}
+# py_recv の末尾が Path(<ident>) / pathlib.Path(<ident>)（括弧前後・内側の空白可）なら識別子名を返す。
+ws_py_recv_path_ident() { # <py_recv>
+  local recv="$1" call="" ident=""
+  call="$(printf '%s\n' "$recv" | LC_ALL=C sed -n \
+    's/.*\(pathlib\.Path[[:space:]]*([[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*)\)$/\1/p' | head -n 1)"
+  if [ -z "$call" ]; then
+    call="$(printf '%s\n' "$recv" | LC_ALL=C sed -n \
+      's/.*\(Path[[:space:]]*([[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*)\)$/\1/p' | head -n 1)"
+  fi
+  ws_py_prefix_ok "$recv" "$call" || return 1
+  ident="${call#pathlib.}"
+  ident="${ident#Path}"
+  ident="$(ws_trim "$ident")"
+  ident="${ident#(}"
+  ident="${ident%)}"
+  ident="$(ws_trim "$ident")"
+  [ -n "$ident" ] || return 1
+  printf '%s\n' "$ident"
+}
+# python の単純代入（`p = "literal"` / `p = Path("literal")` / `p = pathlib.Path("literal")`）だけを、行番号つきで覚える。
+# 式・連結・`+=` / `/=` 等の複合代入・型注釈代入は値を覚えず、その名前の既知のパスを捨てる
+# （古いツリー外パスを後の書き込みに使い続けない）。`==` は代入ではないので捨てない。
 # 書き込み行より後の代入は、それ以前の書き込み先を書き換えない。
 PY_ASSIGN=""
 ws_py_simple_literal() { # <代入の右辺> → リテラル。単純代入でなければ 1
-  local rest="$1" lit="" tail=""
+  local rest="$1" lit="" tail="" pre="" inner=""
+  case "$rest" in
+    pathlib.Path\(* | pathlib.Path[[:space:]]*\(*) rest="${rest#pathlib.}" ;;
+  esac
   case "$rest" in
     \"*)
       lit="$(printf '%s\n' "$rest" | LC_ALL=C sed -n 's/^"\([^"]*\)".*/\1/p' | head -n 1)"
       [ -n "$lit" ] || return 1
-      tail="${rest#\"${lit}\"}"
+      pre="\"${lit}\""
+      tail="${rest#"$pre"}"
+      [ "$tail" != "$rest" ] || return 1
       ;;
     \'*)
       lit="$(printf '%s\n' "$rest" | LC_ALL=C sed -n "s/^'\\([^']*\\)'.*/\\1/p" | head -n 1)"
       [ -n "$lit" ] || return 1
-      tail="${rest#\'${lit}\'}"
+      pre="'${lit}'"
+      tail="${rest#"$pre"}"
+      [ "$tail" != "$rest" ] || return 1
       ;;
-    Path\(\"*\"\)*|Path\(\'*\'\)*)
-      lit="$(printf '%s\n' "$rest" | LC_ALL=C sed -n 's/^Path(["'"'"']\([^"'"'"']*\)["'"'"']).*/\1/p' | head -n 1)"
-      [ -n "$lit" ] || return 1
-      tail="${rest#Path(\"${lit}\")}"
-      [ "$tail" = "$rest" ] && tail="${rest#Path('${lit}')}"
+    Path\(* | Path[[:space:]]*\(*)
+      inner="$(ws_trim "${rest#Path}")"
+      case "$inner" in
+        '('*) inner="$(ws_trim "${inner#'('}")" ;;
+        *) return 1 ;;
+      esac
+      case "$inner" in
+        \"*)
+          lit="$(printf '%s\n' "$inner" | LC_ALL=C sed -n 's/^"\([^"]*\)"[[:space:]]*).*/\1/p' | head -n 1)"
+          [ -n "$lit" ] || return 1
+          pre="\"${lit}\""
+          tail="${inner#"$pre"}"
+          [ "$tail" != "$inner" ] || return 1
+          tail="$(ws_trim "$tail")"
+          case "$tail" in ')'*) tail="${tail#')'}" ;; *) return 1 ;; esac
+          ;;
+        \'*)
+          lit="$(printf '%s\n' "$inner" | LC_ALL=C sed -n "s/^'\\([^']*\\)'[[:space:]]*).*/\\1/p" | head -n 1)"
+          [ -n "$lit" ] || return 1
+          pre="'${lit}'"
+          tail="${inner#"$pre"}"
+          [ "$tail" != "$inner" ] || return 1
+          tail="$(ws_trim "$tail")"
+          case "$tail" in ')'*) tail="${tail#')'}" ;; *) return 1 ;; esac
+          ;;
+        *) return 1 ;;
+      esac
       ;;
     *) return 1 ;;
   esac
@@ -996,7 +1089,14 @@ ${lineno} ${lead}="
     esac
     case "$name" in
       *[!A-Za-z0-9_]*)
-        lead="$(printf '%s\n' "$name" | LC_ALL=C sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*+$/\1/p' | head -n 1)"
+        lead="$(printf '%s\n' "$name" | LC_ALL=C sed -n \
+          -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*[+*/%&|^@-]$/\1/p' \
+          -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*\/\/$/\1/p' \
+          -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*\*\*$/\1/p' \
+          -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*<<$/\1/p' \
+          -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*>>$/\1/p' \
+          -e 's/^\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*:[^=]*$/\1/p' \
+          | head -n 1)"
         [ -n "$lead" ] || continue
         PY_ASSIGN="${PY_ASSIGN}
 ${lineno} ${lead}="
@@ -1028,7 +1128,7 @@ $1
 WS_SRC_LINE
   return 1
 }
-ws_py_lookup() { # <name> <行番号> → その行より前の最後の代入（無ければ空）
+ws_py_lookup() { # <name> <行番号> → その行より前の最後の代入（同一行に再代入・再束縛があれば空）
   local name="$1" upto="${2:-0}" row ln rest val=""
   [ -n "$name" ] || return 0
   case "$name" in *[!A-Za-z0-9_]*) return 0 ;; esac
@@ -1037,15 +1137,30 @@ ws_py_lookup() { # <name> <行番号> → その行より前の最後の代入�
     [ -n "$row" ] || continue
     ln="${row%% *}"
     case "$ln" in *[!0-9]*) continue ;; esac
-    [ "$ln" -lt "$upto" ] || continue
+    [ "$ln" -le "$upto" ] || continue
     rest="${row#* }"
     case "$rest" in
-      "${name}="*) val="${rest#"${name}="}" ;;
+      "${name}="*)
+        if [ "$ln" -eq "$upto" ]; then
+          val=""
+        else
+          val="${rest#"${name}="}"
+        fi
+        ;;
     esac
   done <<WS_PY_LOOKUP
 $PY_ASSIGN
 WS_PY_LOOKUP
   [ -n "$val" ] && printf '%s\n' "$val"
+}
+# 同一行の前半に <name> への再代入（`x = 1; p = ...; p.write_text(...)` 等）があるか（0 = あり）。
+# 単純な引用文字列の中身（`label = "draft: p=old";`）は除いてから判定し、エスケープを含む複雑な引用は安全側（残す）に倒す。
+ws_py_same_line_rebound() { # <before> <name>
+  local stripped=""
+  case "$1" in *';'* | *':'*) : ;; *) return 1 ;; esac
+  stripped="$(printf '%s\n' "$1" | LC_ALL=C sed -e 's/"[^"\\]*"//g' -e "s/'[^'\\\\]*'//g")"
+  printf '%s\n' "$stripped" | LC_ALL=C "${FF_WRITE_SCAN_GREP:-grep}" -Eq \
+    "(^|[[:space:];:])${2}[[:space:]]*([+*/%&|^@-]|//|\*\*|<<|>>|:[^=]*)?=([^=]|$)" 2>/dev/null
 }
 # 本文を判定する。<hb> <lang> <program> <src> <depth>
 ws_judge_program() {
@@ -1058,7 +1173,7 @@ ws_judge_program() {
     ws_scan_nested "$prog" $((depth + 1))
     return $?
   fi
-  local lines re rest before after py_arg py_ident py_from=0 py_at="" py_dest=""
+  local lines re rest before after py_arg py_ident py_recv="" py_from=0 py_at="" py_dest=""
   case "$lang" in
     python*) ws_py_collect "$prog" ;;
     *) PY_ASSIGN="" ;;
@@ -1119,7 +1234,26 @@ ws_judge_program() {
           rest="$after"
           continue
           ;;
-        .* | write_text\(* | write_bytes\(*) lit="$(ws_trailing_literal "$before")" ;;
+        .* | write_text\(* | write_bytes\(*)
+          case "$lang" in
+            python*)
+              py_recv="$(ws_trim "$before")"
+              case "$marker" in
+                write_text\(* | write_bytes\(*)
+                  case "$py_recv" in
+                    *.) py_recv="$(ws_trim "${py_recv%.}")" ;;
+                    *) py_recv="" ;;
+                  esac
+                  ;;
+              esac
+              lit=""
+              if [ -n "$py_recv" ]; then
+                lit="$(ws_py_recv_path_literal "$py_recv" 2>/dev/null)" || lit=""
+              fi
+              ;;
+            *) lit="$(ws_trailing_literal "$before")" ;;
+          esac
+          ;;
         open\(*) lit="$(ws_leading_literal "${marker#open(}")" ;;
         \>*\") lit="${after%%\"*}" ;;   # awk `print > "file"`
         \>*) lit="" ;;                    # awk `print > var`
@@ -1135,25 +1269,34 @@ ws_judge_program() {
                 py_arg="$(ws_trim "${py_arg%%,*}")"
                 case "$py_arg" in
                   '' | *[!A-Za-z0-9_]*) ;;
-                  [A-Za-z_]*) lit="$(ws_py_lookup "$py_arg" "$py_at")" ;;
+                  [A-Za-z_]*)
+                    if ! ws_py_same_line_rebound "$before" "$py_arg"; then
+                      lit="$(ws_py_lookup "$py_arg" "$py_at")"
+                    fi
+                    ;;
                 esac
                 ;;
               .* | write_text\(* | write_bytes\(*)
                 py_ident=""
-                case "$before" in
-                  *Path\(*)
-                    py_ident="${before##*Path(}"
-                    py_ident="${py_ident%%)*}"
-                    py_ident="$(ws_trim "$py_ident")"
-                    ;;
-                esac
-                if [ -z "$py_ident" ]; then
-                  py_ident="$(printf '%s' "$before" | LC_ALL=C sed -n 's/.*[^A-Za-z0-9_]\([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' | head -n 1)"
-                  [ -n "$py_ident" ] || py_ident="$(printf '%s' "$before" | LC_ALL=C sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)[[:space:]]*$/\1/p' | head -n 1)"
+                if [ -n "$py_recv" ]; then
+                  case "$py_recv" in
+                    *Path*\(*\))
+                      py_ident="$(ws_py_recv_path_ident "$py_recv" 2>/dev/null)" || py_ident=""
+                      ;;
+                  esac
+                  if [ -z "$py_ident" ]; then
+                    py_ident="$(printf '%s\n' "$py_recv" | LC_ALL=C sed -n 's/.*[^A-Za-z0-9_]\([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' | head -n 1)"
+                    [ -n "$py_ident" ] || py_ident="$(printf '%s\n' "$py_recv" | LC_ALL=C sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' | head -n 1)"
+                    ws_py_prefix_ok "$py_recv" "$py_ident" || py_ident=""
+                  fi
                 fi
                 case "$py_ident" in
                   '' | *[!A-Za-z0-9_]*) ;;
-                  [A-Za-z_]*) lit="$(ws_py_lookup "$py_ident" "$py_at")" ;;
+                  [A-Za-z_]*)
+                    if ! ws_py_same_line_rebound "$before" "$py_ident"; then
+                      lit="$(ws_py_lookup "$py_ident" "$py_at")"
+                    fi
+                    ;;
                 esac
                 ;;
             esac

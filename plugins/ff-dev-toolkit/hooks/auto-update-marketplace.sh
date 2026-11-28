@@ -43,11 +43,14 @@ asdd_hook_enabled hooks || exit 0
 #     配布物に開発元の識別子を埋め込むことになるため、名前には依存しない
 #     （本プラグイン以外の登録マーケットプレイスも更新される副作用を含む —
 #     README に明記）
-#   - 本体更新（claude plugin update）: 登録 ID と scope は
-#     `claude plugin list --json` から解決する（jq 不在時は plain 出力から ID
-#     のみ拾い、既定 scope=user へ fallback — user 以外の導入は jq がある環境で
-#     のみ追従できる既知の限界）。非 TTY では `-y` が必須（無いと常に失敗する
-#     — CLI ヘルプで実測）
+#   - プラグイン本体更新（claude plugin update）: 導入済みの `ff-dev-toolkit@<marketplace>`
+#     に現れる marketplace 名の集合を算出し、`ff-dev-toolkit` 自身を優先して先に更新した
+#     あと、同じマーケットプレイスに属する他の導入済みプラグインをそれぞれの scope で
+#     重複なく更新する（別のマーケットプレイスのプラグインは対象外）。登録 ID と scope は
+#     `claude plugin list --json` から解決する（jq 不在時または JSON 解決不能時は plain
+#     出力から同じマーケットプレイスの登録 ID をすべて拾い、既定 scope=user へ fallback
+#     — user 以外の導入は jq がある環境でのみ追従できる既知の限界）。非 TTY では `-y` が
+#     必須（無いと常に失敗する — CLI ヘルプで実測）
 #   - 頻度制御 + 並行排他: 日付付きゲートファイルを noclobber の atomic create
 #     で取り、取れなければ（同日実行済み / 並行セッションが先行 / 書き込み
 #     不能）黙って exit 0。check-then-act の非アトミック競合と、書き込み不能
@@ -90,10 +93,37 @@ claude plugin marketplace update </dev/null >/dev/null 2>&1 || true
 updated_any=0
 if command -v jq >/dev/null 2>&1; then
   pairs="$(claude plugin list --json </dev/null 2>/dev/null \
-    | jq -r '.[] | select(.id | startswith("ff-dev-toolkit@")) | "\(.id) \(.scope // "user")"' 2>/dev/null)" || pairs=""
+    | jq -r '
+        if type == "array" then
+          ([ .[]
+             | select(type == "object" and (.id? | type) == "string" and (.id | startswith("ff-dev-toolkit@")))
+             | .id | split("@")
+             | select(length == 2 and (.[1] | test("\\A[A-Za-z0-9._-]+\\z")))
+             | .[1]
+           ] | unique) as $mps
+          | if ($mps | length) == 0 then empty
+            else
+              ([ .[]
+                 | select(type == "object" and (.id? | type) == "string")
+                 | (.id | split("@")) as $parts
+                 | select(
+                     ($parts | length) == 2
+                     and ($parts[0] | test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z"))
+                     and ($parts[1] | test("\\A[A-Za-z0-9._-]+\\z"))
+                     and ($mps | index($parts[1]) != null)
+                   )
+                 | (if (.scope? | type) == "string" and (.scope | test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z")) then .scope else "user" end) as $scope
+                 | { self: ($parts[0] == "ff-dev-toolkit"), line: "\(.id) \($scope)" }
+               ]) as $items
+              | ([ ($items[] | select(.self) | .line), ($items[] | select(.self | not) | .line) ]
+                 | reduce .[] as $line ({seen: {}, out: []}; if .seen[$line] then . else .seen[$line] = true | .out += [$line] end)
+                 | .out[])
+            end
+        else empty end
+      ' 2>/dev/null)" || pairs=""
   pairs="${pairs//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
   if [ -n "$pairs" ]; then
-    while read -r id scope; do
+    while IFS=' ' read -r id scope; do
       [ -n "$id" ] || continue
       claude plugin update -y --scope "${scope:-user}" "$id" </dev/null >/dev/null 2>&1 || true
       updated_any=1
@@ -103,11 +133,57 @@ FF_PAIRS
   fi
 fi
 if [ "$updated_any" -eq 0 ]; then
-  # jq 不在 or JSON 解決不能の fallback: plain 出力から ID を拾う（scope は既定 user）
-  ids="$(claude plugin list </dev/null 2>/dev/null | grep -oE 'ff-dev-toolkit@[A-Za-z0-9._-]+' | sort -u)" || ids=""
-  for id in $ids; do
-    claude plugin update -y "$id" </dev/null >/dev/null 2>&1 || true
-  done
+  # jq 不在 or JSON 解決不能の fallback: plain 出力から ff-dev-toolkit と同じ
+  # マーケットプレイスの登録 ID をすべて拾う（ff-dev-toolkit 優先・scope は既定 user）
+  ids="$(claude plugin list </dev/null 2>/dev/null | LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    /^[[:space:]]*Synced from claude\.ai:/ { in_synced = 1; next }
+    /^[[:space:]]*Installed plugins:/ { in_synced = 0; next }
+    in_synced { next }
+    {
+      if (NF == 0) next
+      if ($1 == "❯" || $1 == "-" || $1 == "*" || $1 == ">" || $1 == "•") {
+        if (NF < 2) next
+        tok = $2
+      } else {
+        tok = $1
+      }
+      gsub(/^["\047([,;]+|[]"\047),;:]+$/, "", tok)
+      if (tok ~ /^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9._-]+$/) {
+        n = split(tok, parts, "@")
+        if (n == 2) {
+          cands[++nc] = tok
+          cand_mp[nc] = parts[2]
+          if (parts[1] == "ff-dev-toolkit") {
+            cand_self[nc] = 1
+            mps[parts[2]] = 1
+          }
+        }
+      }
+    }
+    END {
+      for (pass = 1; pass <= 2; pass++) {
+        for (i = 1; i <= nc; i++) {
+          is_self = (i in cand_self) ? 1 : 0
+          if ((pass == 1 && !is_self) || (pass == 2 && is_self)) continue
+          tok = cands[i]
+          if ((cand_mp[i] in mps) && !(tok in seen)) {
+            seen[tok] = 1
+            print tok
+          }
+        }
+      }
+    }
+  ' 2>/dev/null)" || ids=""
+  ids="${ids//$'\r'/}"
+  if [ -n "$ids" ]; then
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      claude plugin update -y "$id" </dev/null >/dev/null 2>&1 || true
+    done <<AUTO_UPDATE_IDS
+$ids
+AUTO_UPDATE_IDS
+  fi
 fi
 
 exit 0

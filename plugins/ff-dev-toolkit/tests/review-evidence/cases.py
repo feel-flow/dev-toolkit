@@ -1096,5 +1096,125 @@ class Evidence(HostDelegationCases, unittest.TestCase):
         self.assertIn('repository changed during review', result.stderr)
         self.assertFalse(self.receipt.exists())
 
+    def test_owners_extracts_single_multi_and_parent_lineage(self):
+        self.commit_diff()
+        # 1 巡目: route=full 相当の混在（claude-code 3 観点 + codex-cli 総合）
+        plan1 = ('claude-code:code-review\nclaude-code:test-analysis\n'
+                 'claude-code:comment-analysis\ncodex-cli:comprehensive-review')
+        results1 = ''.join(task + '\tcomplete\n' for task in plan1.splitlines())
+        self.record(plan=plan1, results=results1, extra=('--main', 'claude-code'))
+        parent = self.output / 'parent-owners.json'
+        shutil.copyfile(self.receipt, parent)
+        res1 = subprocess.run(['python3', str(SCRIPT), 'owners', '--file', str(parent)],
+                              capture_output=True, text=True)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertEqual(res1.stdout.splitlines(), plan1.splitlines())
+
+        # 2 巡目: code-review だけ codex-cli へ差し替えた子（parent に 1 巡目が埋まる）
+        self.git('commit', '-qm', 'round2 fix', '--allow-empty')
+        self.record(plan='codex-cli:code-review', results='codex-cli:code-review\tcomplete\n',
+                    extra=('--parent', str(parent)))
+        res2 = subprocess.run(['python3', str(SCRIPT), 'owners', '--file', str(self.receipt)],
+                              capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(res2.stdout.splitlines(), [
+            'codex-cli:code-review',
+            'claude-code:test-analysis',
+            'claude-code:comment-analysis',
+            'codex-cli:comprehensive-review',
+        ])
+
+        # 同一観点に複数 CLI（cross-model 1 巡目）
+        self.record(plan='claude-code:code-review\ncodex-cli:code-review',
+                    results='claude-code:code-review\tcomplete\ncodex-cli:code-review\tcomplete\n')
+        res3 = subprocess.run(['python3', str(SCRIPT), 'owners', '--file', str(self.receipt)],
+                              capture_output=True, text=True)
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(res3.stdout.splitlines(), [
+            'claude-code:code-review',
+            'codex-cli:code-review',
+        ])
+
+    def test_owners_rejects_malformed_and_cyclic_evidence(self):
+        missing = self.output / 'no-such-evidence.json'
+        res = subprocess.run(['python3', str(SCRIPT), 'owners', '--file', str(missing)],
+                             capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+
+        bad_json = self.output / 'bad.json'
+        bad_json.write_text('{not json', encoding='utf-8')
+        res = subprocess.run(['python3', str(SCRIPT), 'owners', '--file', str(bad_json)],
+                             capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+
+        self.record()
+        cases = [
+            ('schema', lambda r: r.update(schema=2)),
+            ('empty_id', lambda r: r.update(id='')),
+            ('empty_plan', lambda r: r.update(plan=[])),
+            ('dup_plan', lambda r: r.update(plan=['codex-cli:code-review', 'codex-cli:code-review'])),
+            ('bad_task', lambda r: r.update(plan=['no-colon'])),
+            ('space_task', lambda r: r.update(plan=['codex-cli:code review'])),
+            ('glob_cli', lambda r: r.update(plan=['*:code-review'])),
+            ('glob_persp', lambda r: r.update(plan=['claude-code:*'])),
+            ('dotdot_persp', lambda r: r.update(plan=['claude-code:..'])),
+            ('bad_parent', lambda r: r.update(parent='not-a-dict')),
+            ('cycle', lambda r: r.update(parent={'schema': 1, 'id': r['id'], 'plan': ['codex-cli:code-review']})),
+        ]
+        for name, mut in cases:
+            with self.subTest(case=name):
+                p = self.output / ('malformed-' + name + '.json')
+                shutil.copyfile(self.receipt, p)
+                self.mutate(mut, p)
+                r = subprocess.run(['python3', str(SCRIPT), 'owners', '--file', str(p)],
+                                   capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0, name)
+                self.assertNotIn('Traceback', r.stderr)
+
+    def test_owners_non_utf8_locale(self):
+        encoding = self.require_non_utf8_preferred_encoding()
+        self.record(plan='claude-code:code-review\ncodex-cli:comprehensive-review',
+                    results='claude-code:code-review\tcomplete\ncodex-cli:comprehensive-review\tcomplete\n')
+        rec = json.loads(self.receipt.read_bytes().decode('utf-8'))
+        rec['note'] = '\u2014'
+        self.receipt.write_bytes((json.dumps(rec, ensure_ascii=False) + '\n').encode('utf-8'))
+        res = self.run_non_utf8('owners', '--file', str(self.receipt))
+        self.assertEqual(res.returncode, 0, 'encoding=%s stderr=%s' % (encoding, res.stderr.decode('ascii', 'replace')))
+        self.assertEqual(res.stdout.decode('ascii').splitlines(),
+                         ['claude-code:code-review', 'codex-cli:comprehensive-review'])
+
+    def test_owners_digest_pins_parent_between_plan_and_begin(self):
+        self.commit_diff()
+        self.record(plan='claude-code:code-review', results='claude-code:code-review\tcomplete\n')
+        parent_claude = self.output / 'parent-slot.json'
+        shutil.copyfile(self.receipt, parent_claude)
+
+        owners_res = subprocess.run(
+            ['python3', str(SCRIPT), 'owners', '--file', str(parent_claude), '--print-sha256'],
+            capture_output=True, text=True)
+        self.assertEqual(owners_res.returncode, 0, owners_res.stderr)
+        lines = owners_res.stdout.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith('sha256:'), lines[0])
+        pinned = lines[0].split(':', 1)[1]
+        self.assertEqual(lines[1], 'claude-code:code-review')
+
+        # 一致する親 digest なら begin が通る
+        self.call('begin', '--plan', 'claude-code:code-review',
+                  '--parent', str(parent_claude), '--parent-sha256', pinned)
+
+        # 計画と begin の間に同一系列・同一観点の別担当証跡へ差し替えられたら拒否する
+        self.record(plan='codex-cli:code-review', results='codex-cli:code-review\tcomplete\n')
+        shutil.copyfile(self.receipt, parent_claude)
+        mismatch = self.call('begin', '--plan', 'claude-code:code-review',
+                             '--parent', str(parent_claude), '--parent-sha256', pinned,
+                             success=False)
+        self.assertIn('continued review evidence changed between plan and begin', mismatch.stderr)
+
+        # --parent 無しで --parent-sha256 だけ渡すと拒否する
+        orphan = self.call('begin', '--plan', 'claude-code:code-review',
+                           '--parent-sha256', pinned, success=False)
+        self.assertIn('parent digest requires --parent', orphan.stderr)
+
 if __name__ == '__main__':
     unittest.main()

@@ -4,25 +4,30 @@
 # DEVELOPER_DIR=/Library/Developer/CommandLineTools bash plugins/ff-dev-toolkit/tests/auto-update-hook/verify.sh
 # を使う。正本: docs/04-quality/TESTING.md「ホスト git 障害時の切り分け」。
 #
-# auto-update-marketplace.sh（Issue #856）の回帰検査。
+# auto-update-marketplace.sh（マーケットプレイスおよび同一マーケットプレイスの自動更新）の回帰検査。
 #
 # 固定する契約:
 #   - 引数なしの marketplace update（登録名に依存しない）と、plugin list --json
-#     から解決した ff-dev-toolkit@… の登録 ID + scope での本体 update（非 TTY 必須の
-#     -y 付き）を発行する。他プラグインは更新しない
+#     から解決した ff-dev-toolkit@<marketplace> に現れる marketplace 集合に属する
+#     導入済みプラグイン全体の本体 update（各 scope と非 TTY 必須の -y 付き）を発行する。
+#     別マーケットプレイスのプラグインや不正 ID は更新しない
+#   - jq 不在時は plain の plugin list 出力から ff-dev-toolkit と同じマーケットプレイスの
+#     登録 ID をすべて拾い、`claude plugin update -y <ID>` を呼ぶ（別マーケットプレイスや
+#     Synced from claude.ai セクションは対象外）
 #   - 同日 2 回目の実行は日付ゲートで間引かれ、claude を一切呼ばない
 #     （ゲートは noclobber の atomic create — 並行セッションの二重実行も防ぐ）
 #   - 日付が変われば再実行し、古いゲートファイルを掃除する
 #   - ゲートを書けない環境では実行せず無出力で exit 0（毎セッション再試行しない）
 #   - claude CLI が無い環境では何も書かず exit 0（fail-silent。起動を妨げない）
-#   - FF_DEV_TOOLKIT_SKIP=auto-update（鍵の一覧のどこかにあればよい）で無効化でき、鍵の打ち間違いでは止まらない
+#   - FF_DEV_TOOLKIT_SKIP=auto-update（単体・カンマ一覧の両方）で無効化でき、鍵の打ち間違いでは止まらない
 #     （撤去した旧名のケースは tests/l4-declarations が持つ）
-#   - claude が失敗しても exit 0（オフライン耐性）
+#   - 途中の 1 件の plugin update が失敗しても残りの更新を続け、claude の失敗でも無出力で exit 0（fail-silent）
 #   - hooks.json に async: true + timeout 付きで登録されている（SessionStart の
 #     体感遅延を作らない — AC）
 #
 # bash 3.2 互換。ネットワークには触らない（claude は記録 stub）。
 #
+# 空振り検出: TARGET が不在なら冒頭で即 exit 1（赤）、plugin update を ff-dev-toolkit だけに絞る・別マーケットプレイスを含める・途中失敗で打ち切る変異を与えるとそれぞれケース 1 / 7 / 7b が赤になる。
 # run-all-required: no — jq 不在での skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側）
 
 set -euo pipefail
@@ -62,17 +67,57 @@ bad() { echo "  ✗ $1" >&2; FAIL=$((FAIL + 1)); }
 STUB_BIN="$TMP/bin"
 mkdir -p "$STUB_BIN"
 CALLS="$TMP/claude-calls"
-# `plugin list --json` は scope 混在の 2 経路 + 無関係プラグインを返す
-# （scope 解決と ID 絞り込みを実測する）。plain の `plugin list` は ID 行のみ
+# `plugin list --json` は 2 つのマーケットプレイス（先頭に別プラグイン・scope 混在・重複・
+# scope 欠落/改行混入・非オブジェクト要素）と別マーケットプレイス（前方一致・接尾辞一致・
+# 無関係）および不正 ID（先頭 -・改行混入）を返す。
+# plain の `plugin list` は実機形式・CRLF・ブラケット囲み・空白入り Path/Note 行・
+# Synced セクション・ドット入り名を混ぜて返す。
 cat > "$STUB_BIN/claude" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$CALLS"
 if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
   if [ "\${3:-}" = "--json" ]; then
-    printf '%s\n' '[{"id":"ff-dev-toolkit@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@marketplace-b","scope":"project"},{"id":"other-plugin@marketplace-a","scope":"user"}]'
+    if [ "\${STUB_BAD_JSON:-0}" = "1" ]; then
+      printf '%s\n' "not-json"
+    else
+      printf '%s\n' '[null,{"id":"early-plugin@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@marketplace-a","scope":"user"},{"id":"other-plugin@marketplace-a","scope":"user"},{"id":"shared-plugin@marketplace-a","scope":"project"},{"id":"shared-plugin@marketplace-a","scope":"project"},{"id":"noscp-plugin@marketplace-a"},{"id":"badscp-plugin@marketplace-a","scope":"user\n--evil"},{"id":"ok\n--evil@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@marketplace-b","scope":"project"},{"id":"second-plugin@marketplace-b","scope":"local"},{"id":"third-party@marketplace-x","scope":"user"},{"id":"other-extra@marketplace-a-extra","scope":"user"},{"id":"my-ff-dev-toolkit@marketplace-y","scope":"user"},{"id":"sibling-y@marketplace-y","scope":"user"},{"id":"--evil@marketplace-a","scope":"user"}]'
+    fi
   else
-    printf '%s\n' "ff-dev-toolkit@marketplace-a (v0.1.0)" "other-plugin@marketplace-a (v1.0.0)"
+    printf '%s\r\n' \
+      "Installed plugins:" \
+      "" \
+      "  ❯ early-plugin@marketplace-a (v0.9.0)" \
+      "  ❯ ff-dev-toolkit@marketplace-a (v0.1.0)" \
+      "  ❯ other-plugin@marketplace-a (v1.0.0)" \
+      "  ❯ other-plugin@marketplace-a (v1.0.0)" \
+      "simple-plugin@marketplace-a (v0.2.0)" \
+      "  ❯ [bracket@marketplace-a]:" \
+      "  ❯ --evil@marketplace-a" \
+      "  ❯ ff-dev-toolkit@my.org" \
+      "  ❯ dot-sibling@my.org" \
+      "  ❯ dot-miss@myXorg" \
+      "  ❯ other-extra@marketplace-a-extra" \
+      "  ❯ my-ff-dev-toolkit@marketplace-y" \
+      "  ❯ sibling-y@marketplace-y" \
+      "  ❯ third-party@marketplace-x (v2.0.0)" \
+      "  ❯ third-party@marketplace-z (v2.0.0)" \
+      '  ⚠ "ff-dev-toolkit@marketplace-x" could not be loaded' \
+      "    Path: /opt/my dir/ ff-dev-toolkit@marketplace-x /plugin" \
+      "    Note: mentions ff-dev-toolkit@marketplace-z" \
+      "" \
+      "Synced from claude.ai:" \
+      "" \
+      '  ⚠ "ff-dev-toolkit@synced" from claude.ai not loaded' \
+      "  ❯ org-only@synced"
   fi
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "update" ] && [ -n "\${STUB_FAIL_TARGET:-}" ]; then
+  for _arg in "\$@"; do
+    if [ "\$_arg" = "\$STUB_FAIL_TARGET" ]; then
+      printf 'simulated update error for %s\n' "\$STUB_FAIL_TARGET" >&2
+      exit 1
+    fi
+  done
 fi
 exit "\${FF_STUB_CLAUDE_RC:-0}"
 EOF
@@ -89,23 +134,38 @@ run_hook() { # 追加 env は呼び出し側で前置する
 }
 
 gate_count() { ls "$TMP/stamps" 2>/dev/null | wc -l | tr -d ' '; }
+update_count() { awk '/^plugin update / { n++ } END { print n + 0 }' "$CALLS"; }
+call_line_of() { awk -v pat="$1" '$0 == pat { print NR; exit }' "$CALLS"; }
 
 echo "== auto-update-marketplace =="
 
-# ---- 1. 初回実行: 引数なし marketplace update + JSON 由来の ID/scope で更新 ----
+# ---- 1. 初回実行: 同じマーケットプレイスの導入済みプラグイン全体を各 scope で更新（AC1/2/3） ----
 # マーケットプレイス名を引数に取らないこと自体が契約（登録名の変動を吸収し、
 # 配布物へ開発元の識別子を埋め込まない — 公開同期の禁止パターン）
 : > "$CALLS"
 rm -f "$TMP/stamps"/*
 run_hook
+line_self_a="$(call_line_of "plugin update -y --scope user ff-dev-toolkit@marketplace-a")"
+line_early_a="$(call_line_of "plugin update -y --scope user early-plugin@marketplace-a")"
 if [[ "$RC" -eq 0 && -z "$OUT" ]] \
   && grep -qx "plugin marketplace update" "$CALLS" \
-  && grep -q -- "plugin update -y --scope user ff-dev-toolkit@marketplace-a" "$CALLS" \
-  && grep -q -- "plugin update -y --scope project ff-dev-toolkit@marketplace-b" "$CALLS" \
-  && ! grep -q "plugin update.*other-plugin" "$CALLS"; then
-  ok "初回実行: 引数なし marketplace update + JSON 由来の ID/scope + -y で本体 update（無出力 / exit 0）"
+  && grep -qx -- "plugin update -y --scope user ff-dev-toolkit@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope user early-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope user other-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope project shared-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope user noscp-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope user badscp-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope project ff-dev-toolkit@marketplace-b" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope local second-plugin@marketplace-b" "$CALLS" \
+  && [[ -n "$line_self_a" && -n "$line_early_a" && "$line_self_a" -lt "$line_early_a" ]] \
+  && [[ "$(update_count)" -eq 8 ]] \
+  && ! grep -q "plugin update.*third-party@marketplace-x" "$CALLS" \
+  && ! grep -q "plugin update.*other-extra@marketplace-a-extra" "$CALLS" \
+  && ! grep -q "plugin update.*marketplace-y" "$CALLS" \
+  && ! grep -q "plugin update.*--evil" "$CALLS"; then
+  ok "初回実行: ff-dev-toolkit を優先しつつ同じマーケットプレイスの導入済みプラグイン全体を各 scope で重複なく更新し、別 marketplace・改行/不正 ID は除外（無出力 / exit 0）"
 else
-  bad "初回実行の発行内容が不正（rc=${RC} / calls: $(tr '\n' ';' < "$CALLS")）"
+  bad "初回実行の発行内容が不正（rc=${RC} / updates=$(update_count) / self_line=${line_self_a:-none} / early_line=${line_early_a:-none} / calls: $(tr '\n' ';' < "$CALLS")）"
 fi
 
 # ---- 2. 同日 2 回目は日付ゲートで間引かれる ------------------------------------
@@ -155,7 +215,18 @@ else
   bad "claude 不在時の挙動が不正（rc=${RC} / out=${OUT} / gates=$(gate_count)）"
 fi
 
-# ---- 6. オプトアウト ------------------------------------------------------------
+# ---- 6. オプトアウト（AC5） -----------------------------------------------------
+: > "$CALLS"
+rm -f "$TMP/stamps"/*
+set +e
+OUT="$(FF_DEV_TOOLKIT_SKIP=auto-update FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$STUB_BIN:$PATH" bash "$TARGET" 2>&1)"
+RC=$?
+set -e
+if [[ "$RC" -eq 0 && -z "$OUT" && ! -s "$CALLS" && "$(gate_count)" == "0" ]]; then
+  ok "FF_DEV_TOOLKIT_SKIP=auto-update（単体指定）で plugin update を 1 件も呼ばない"
+else
+  bad "単体オプトアウトが効かない（rc=${RC} / out=${OUT} / calls: $(tr '\n' ';' < "$CALLS")）"
+fi
 : > "$CALLS"
 rm -f "$TMP/stamps"/*
 set +e
@@ -180,7 +251,22 @@ else
   bad "打ち間違いの鍵で止まった（rc=${RC} / calls=$(cat "$CALLS" 2>/dev/null)）"
 fi
 
-# ---- 7. claude が失敗しても exit 0（オフライン耐性） ---------------------------
+# ---- 7. 途中失敗でも継続・オフライン耐性（AC6） ----------------------------------
+: > "$CALLS"
+rm -f "$TMP/stamps"/*
+set +e
+OUT="$(STUB_FAIL_TARGET="ff-dev-toolkit@marketplace-a" FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$STUB_BIN:$PATH" bash "$TARGET" 2>&1)"
+RC=$?
+set -e
+if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+  && grep -qx -- "plugin update -y --scope user ff-dev-toolkit@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope user other-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y --scope local second-plugin@marketplace-b" "$CALLS" \
+  && [[ "$(update_count)" -eq 8 ]]; then
+  ok "途中の 1 件の plugin update が失敗しても残りのプラグインの更新を続け、stderr も抑止して exit 0（jq 経路）"
+else
+  bad "途中失敗時の継続更新が不正（rc=${RC} / out=${OUT} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
+fi
 rm -f "$TMP/stamps"/*
 set +e
 OUT="$(FF_STUB_CLAUDE_RC=1 FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$STUB_BIN:$PATH" bash "$TARGET" 2>&1)"
@@ -190,6 +276,89 @@ if [[ "$RC" -eq 0 && -z "$OUT" ]]; then
   ok "claude の失敗（オフライン等）でも無出力で exit 0"
 else
   bad "claude 失敗時の挙動が不正（rc=${RC} / out=${OUT}）"
+fi
+
+# ---- 7b. jq 不在時 / JSON 解決不能時の plain フォールバック（AC4 + AC6） ----------
+# jq だけを確実に除いた隔離 PATH を組み立て、plain の `claude plugin list` 出力から
+# ff-dev-toolkit と同じマーケットプレイスの ID だけをすべて拾うことを実測する。
+NO_JQ_BIN="$TMP/no-jq-bin"
+mkdir -p "$NO_JQ_BIN"
+ln -s "$STUB_BIN/claude" "$NO_JQ_BIN/claude"
+for _cmd in bash awk date dirname mkdir rm; do
+  _resolved="$(command -v "$_cmd" 2>/dev/null || true)"
+  if [[ -n "$_resolved" ]]; then
+    ln -s "$_resolved" "$NO_JQ_BIN/$_cmd"
+  fi
+done
+if PATH="$NO_JQ_BIN" command -v jq >/dev/null 2>&1; then
+  bad "NO_JQ_BIN 隔離 PATH に jq が混入した"
+else
+  : > "$CALLS"
+  rm -f "$TMP/stamps"/*
+  set +e
+  OUT="$(FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$NO_JQ_BIN" bash "$TARGET" 2>&1)"
+  RC=$?
+  set -e
+  line_plain_self="$(call_line_of "plugin update -y ff-dev-toolkit@marketplace-a")"
+  line_plain_early="$(call_line_of "plugin update -y early-plugin@marketplace-a")"
+  if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+    && grep -qx "plugin marketplace update" "$CALLS" \
+    && grep -qx -- "plugin update -y ff-dev-toolkit@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y early-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y other-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y simple-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y bracket@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y ff-dev-toolkit@my.org" "$CALLS" \
+    && grep -qx -- "plugin update -y dot-sibling@my.org" "$CALLS" \
+    && [[ -n "$line_plain_self" && -n "$line_plain_early" && "$line_plain_self" -lt "$line_plain_early" ]] \
+    && [[ "$(update_count)" -eq 7 ]] \
+    && ! grep -q "plugin update.*third-party@marketplace-x" "$CALLS" \
+    && ! grep -q "plugin update.*third-party@marketplace-z" "$CALLS" \
+    && ! grep -q "plugin update.*dot-miss@myXorg" "$CALLS" \
+    && ! grep -q "plugin update.*marketplace-a-extra" "$CALLS" \
+    && ! grep -q "plugin update.*marketplace-y" "$CALLS" \
+    && ! grep -q "plugin update.*--evil" "$CALLS" \
+    && ! grep -q "plugin update.*@synced" "$CALLS"; then
+    ok "jq 不在時: plain の plugin list 出力から ff-dev-toolkit 優先で同じマーケットプレイスの全 ID を重複なく拾い、別マーケットプレイス・メタデータ行・Synced・不正 ID は除外する"
+  else
+    bad "jq 不在時の plain フォールバックが不正（rc=${RC} / out=${OUT} / updates=$(update_count) / self_line=${line_plain_self:-none} / early_line=${line_plain_early:-none} / calls: $(tr '\n' ';' < "$CALLS")）"
+  fi
+
+  : > "$CALLS"
+  rm -f "$TMP/stamps"/*
+  set +e
+  OUT="$(STUB_FAIL_TARGET="ff-dev-toolkit@marketplace-a" FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$NO_JQ_BIN" bash "$TARGET" 2>&1)"
+  RC=$?
+  set -e
+  if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+    && grep -qx -- "plugin update -y ff-dev-toolkit@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y early-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y other-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y dot-sibling@my.org" "$CALLS" \
+    && [[ "$(update_count)" -eq 7 ]]; then
+    ok "jq 不在時: 途中の 1 件の plugin update が失敗しても残りのプラグインの更新を続け、stderr も抑止して exit 0"
+  else
+    bad "jq 不在時の途中失敗継続が不正（rc=${RC} / out=${OUT} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
+  fi
+fi
+
+# jq あり + JSON 解決不能（非 JSON 出力）でも plain へフォールバックする
+: > "$CALLS"
+rm -f "$TMP/stamps"/*
+set +e
+OUT="$(STUB_BAD_JSON=1 FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$STUB_BIN:$PATH" bash "$TARGET" 2>&1)"
+RC=$?
+set -e
+if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+  && grep -qx -- "plugin update -y ff-dev-toolkit@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y other-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y simple-plugin@marketplace-a" "$CALLS" \
+  && grep -qx -- "plugin update -y dot-sibling@my.org" "$CALLS" \
+  && [[ "$(update_count)" -eq 7 ]] \
+  && ! grep -q "plugin update.*third-party@marketplace-x" "$CALLS"; then
+  ok "jq あり・JSON 解決不能時でも plain フォールバックへ落ちて同じマーケットプレイスの全 ID を更新する"
+else
+  bad "JSON 解決不能時の plain フォールバックが不正（rc=${RC} / out=${OUT} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
 fi
 
 # ---- 8. hooks.json の登録（async + timeout） -----------------------------------
@@ -227,11 +396,19 @@ else
   run_hook
   PATH="$SAVED_PATH"
   if [[ "$RC" -eq 0 ]] \
-    && grep -q -- "plugin update -y --scope user ff-dev-toolkit@marketplace-a" "$CALLS" \
-    && grep -q -- "plugin update -y --scope project ff-dev-toolkit@marketplace-b" "$CALLS"; then
-    ok "CRLF の jq でも、JSON 由来の ID ごとに正しい scope で本体 update を発行する"
+    && grep -qx -- "plugin update -y --scope user ff-dev-toolkit@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope user early-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope user other-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope project shared-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope user noscp-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope user badscp-plugin@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope project ff-dev-toolkit@marketplace-b" "$CALLS" \
+    && grep -qx -- "plugin update -y --scope local second-plugin@marketplace-b" "$CALLS" \
+    && [[ "$(update_count)" -eq 8 ]] \
+    && ! grep -q "plugin update.*third-party@marketplace-x" "$CALLS"; then
+    ok "CRLF の jq でも、同じマーケットプレイスの全 ID に正しい scope で本体 update を発行し、別マーケットプレイスは除外する"
   else
-    bad "CRLF の jq で scope が崩れた（rc=${RC} / calls: $(tr '\n' ';' < "$CALLS")）"
+    bad "CRLF の jq で scope が崩れた（rc=${RC} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
   fi
 fi
 

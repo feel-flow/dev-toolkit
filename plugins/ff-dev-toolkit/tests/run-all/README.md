@@ -95,6 +95,7 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 | case 53 | 一時 git リポジトリの fixture と疑似 suite 2 本（`cases/gate-record-scope.sh`。明示引数で `FF_RUN_ALL_JOBS=1` と `=2`） | 親へ渡した `FF_GATE_RECORD_FILE` / `FF_GATE_RECORD` は suite の環境に届かない（未設定と空文字を区別する）。suite が `--record` なしで呼んだ記録器は fixture の git dir の既定の記録先へ書き、suite が内部で明示した `FF_GATE_RECORD_FILE` はそのまま効く。fixture が記録した直後に親の指定先はまだ無く、走行後は親の最終記録がある。逐次・並列の両経路で測る |
 | case 56 | 一時 git 設定（`user.*` + `*~` を含む `core.excludesfile`）と疑似 suite 3 本（`cases/git-env-isolation.sh`。明示引数で `FF_RUN_ALL_JOBS=1` と `=2`） | `tests/lib/git-isolated.gitconfig`（`user.useConfigOnly=true`）による suite 環境隔離: グローバル作者情報と `GIT_AUTHOR_*` がある環境でも無い環境でも、作者無し fixture の `git commit` が同じ赤になり、作者あり fixture は緑、`core.excludesfile`（`*~`）が `git check-ignore "~/app.txt"` へ漏れないことを逐次・並列で実測する。隔離を外す変異で作者無し commit の緑化と excludesfile 漏れが観測されることも実測する |
 | case 57 | （run-all.sh から取り出した並走検出の関数 + 合成したプロセス一覧を返す ps の stub、実プロセスの孤児と子。`cases/unit-isolation.sh`） | 自己検証とゲート間の排他の境界（ADR-095）: 自己検証（`tests/run-all/verify.sh`）が fixture へ起動した run-all.sh は並走に数えず、自己検証を suite として抱えるゲート自身は数える。作業ディレクトリからの起動や `-c` の文字列など、自己検証として読めない形の子は従来どおり数える。この suite が使う ps は、系譜の外のプロセス（孤児）を全列挙へ出さず、子は出す。ランナーと待機 lib が全プロセスを列挙する起動形が、その ps の絞る形から外れていないことも実装から拾って突き合わせる（57-F） |
+| case 58 | tg-probe, tg-required-probe（一時領域内・`/tmp`・一時領域外の隔離リポジトリと symlink。`cases/tmpdir-root-guard.sh`） | リポジトリルートが一時領域（`$TMPDIR`・`/tmp`・`/private/tmp`・`/var/tmp`・`/private/var/tmp`、symlink 経由の物理パス・末尾 `/`・APFS 大文字小文字非区別 `-ef` 同一性を含む）の配下にある既定一覧・`FF_RUN_ALL_CHANGED`・`FF_RUN_ALL_FULL=1` 起動を起動直後に **rc=3** で停止し、suite 未実行・`gate-record` 非生成・理由と配置/モード/変更ベースを反映した一時領域外 worktree 作成手順（`finish.sh clean-gate`・手動例・`precheck --gate-record` 保持注意）を案内する（Issue `#3070`）。一時領域外の通常リポジトリ・兄弟接頭辞ディレクトリ・明示引数・検査専用モード（試算モード `FF_RUN_ALL_SELECT_ONLY=1` 含む）・オプトアウト `FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1` は正常通過し、不正値は警告のうえ fail-closed、dirty ガードより先に停止し、子 suite へ `FF_RUN_ALL_ALLOW_TMPDIR_ROOT` を継承しない。判定無効化・物理パス/同一性外し・unset 外しの 3 変異対照を常時実測 |
 
 ケース番号には欠番があります。Issue #1022 でランナー契約の核心 4 領域（集計 / skip 判定 / fail-closed 経路 /
 選択モード）へ絞り、同じ検出対象を別の疑似 suite で二重に踏んでいたケースを**検出力単位で統合**したためです。
@@ -148,11 +149,11 @@ tests/run-all/
 │   ├── reintroduction-guards.sh     # case 15・12・11・44・35: 再混入ガードと hook の stdin drain
 │   ├── fast-mode.sh                 # case 16〜29: 高速モードの除外と既定一覧
 │   ├── parallel.sh                  # case 30・32・34・36: 並列実行と一時領域の検査
-│   ├── startup-guards.sh            # case 37・38・39・41・42・54・55: 起動ガード・鮮度の分類・並走の早期停止と自動待機
+│   ├── startup-guards.sh            # case 37・38・39・41・42・54・55・56・58: 起動ガード・鮮度の分類・並走の早期停止と自動待機（58 は tmpdir-root-guard.sh）
 │   ├── unit-isolation.sh            # case 57: 自己検証とゲート間の排他の境界
 │   ├── cross-repo-scans.sh          # case 43・45・46・47: 横断走査と変更ベースの部分ゲート
 │   ├── execution-contracts.sh       # case 48〜51・53: 境界の継承・起動順・再実行コマンド
-│   └── exit-code-guard.sh ほか 3 本  # 上の cases の中から読む（case 35・47・53）
+│   └── exit-code-guard.sh ほか 5 本  # 上の cases の中から読む（case 35・47・53・56・58）
 └── fixtures/
     ├── pass/verify.sh               # 常に成功（後続実行の目印を出力）
     ├── fail/verify.sh               # 常に失敗（stderr へ診断を出力）
@@ -282,3 +283,4 @@ FF_RUN_ALL_FULL=1 bash plugins/ff-dev-toolkit/tests/run-all.sh
   | 鮮度を skip へ倒す（終了コードを 0 にする） | case 42（「非 0 で終わる」「failed からも外さない」） |
   | 緑 + 鮮度マーカーの fail-loud を外す | case 42（stale-green の回） |
   | サマリーの復旧手段（merge / rebase）を落とす | case 42 |
+  | 一時領域ルートガードの判定を無効化する / 物理パス解決と `-ef` 照合を外す / `ff_suite_env_isolate` から `FF_RUN_ALL_ALLOW_TMPDIR_ROOT` の `unset` を外す | case 58-A / 58-C1 / 58-H2（自己変異は 58-I1 / 58-I2 / 58-I3） |

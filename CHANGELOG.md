@@ -20,6 +20,41 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-11-28
+
+### 追加
+
+- `/pre-commit-check` の手順 8（staged の種別ごとの固定表）を 1 回で判定・実行する `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）を追加した。staged の集合から当たった suite を種別と suite のパスで並べ、`--run` で直列に回して、1 本でも赤・suite 全体の skip・判定できない種別があれば非 0 で名指す。staged が空でも、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。急いでいる回に影響 suite だけを選んで固定表の一部を落とし、全件ゲートで初めて赤になる往復を防ぐ
+- 固定表に種別 I（公開配置）を足した。staged の `tests/` 配下の suite のうちコメント以外の行が変わり、公開 workflow の除外名簿に載っていない suite を `public-layout` へ渡す。`public-layout` は HEAD を展開するので、`--run` は staged を ref の動かない一時 commit に固めた worktree から回す。開発元にしか無いパスへ依存した suite の変更を、リリースの gate 段より前（commit 前）に拾う
+- `finish.sh clean-gate` サブコマンド（本体 `scripts/lib/finish-clean-gate.sh`）を追加した。未追跡の計画書等が残る作業ツリーに触れず、`$TMPDIR` 外の永続領域へ `HEAD` の clean な detached worktree を作成して `mcp/node_modules` を `npm ci` で整備し、ゲートを実行して worktree 外へ保持した `gate-record` のパス（`finish.sh precheck` の `--gate-record` へそのまま渡せる形式）と安全な後始末コマンドを出力する。
+
+### 変更
+
+- `/ace-curate` の Phase 1（知見抽出）で、親が収集対象（PR diff・PR 本文とコメントとレビュー・関連 Issue 本文・明示指定資料）を先に作業ツリー外へ保存し、そのパスだけを read-only サブエージェントへ渡す手順に改めました。テンプレートの禁止列挙へ `git fetch` と `gh` / `git` 実行禁止を明記し、報告の必須欄に「実行したコマンドと書いたファイル」（無ければ「なし」）を追加しています。
+- SessionStart 自動更新フック `hooks/auto-update-marketplace.sh` の本体更新対象を、`ff-dev-toolkit` 単体から導入済み `ff-dev-toolkit` が属するマーケットプレイスの導入済みプラグイン全体へ広げました（別マーケットプレイスのプラグインは対象外のまま）。`jq` 経路は各エントリの scope を維持して更新し、`jq` 不在時の plain 出力フォールバックでも同じマーケットプレイスの登録 ID をすべて抽出して更新します。
+- marketplace の検査 `plugin-description-enumeration` が、source が github で検査対象のリポジトリに実体（`plugins/` 配下の同名ディレクトリ）を置かないエントリを扱えるようにした。配布専用の別リポジトリのルートが 1 つのプラグインになる形で、リポジトリルートの `scripts/marketplace-external-github.tsv`（1 行に名前と owner/repo をタブ区切りで書く）に宣言した名前だけを外部として集合から外し、宣言の repo と source の一致・同名の実体が無いこと・description の文字数・宣言の腐りを見る。宣言の無い github エントリは今までどおり実体と plugin.json の `repository` を照合するので、生成元を消した形は赤のまま。`skill-frontmatter` は実体の無い github エントリを skills/ の下限ガードから外し、外したことを出力に残す
+- 未追跡の計画書（`.claude/plans/*.md`）だけが残っている作業ツリーで全件ゲート・`merge-cleanup`・`/ace-curate` 確定前ガードが停止した際、計画書の版管理方針と 2 択の対処（commit に含める／別作業の計画なら触れずに clean な detached worktree と `--gate-record`、または `FF_MERGE_CLEANUP_IGNORE_PATHS` を使う）を名指しするよう改善
+- 同じ Issue のブランチと PR のガード（`hooks/guard-issue-collision.sh` / `tests/lib/issue-collision-scan.sh`）の停止メッセージに、止めたコマンドの直前へ `FF_ISSUE_COLLISION_ACK=1` を付けた書き換え案（実値）と、見つかったリモートブランチごとの最後のコミット作成者・そのブランチを checkout している worktree の有無を出すようにしました（判定条件は変更していません）。
+- リテラル書き込みガード（`hooks/guard-literal-write.sh`）の停止文の書き直し案内に、JSON の Unicode エスケープ（`\uXXXX`）を文字として残したい本文や検索パターンは Write / Edit ツールでも直接書かず `chr(92)` や `bytes([92])` などのコードポイントから組み立てるスクリプトで書き出して保存バイトを照合する手順を追加し、D / Q 単独の一意な書き換え先ブロックでは `\uXXXX` を含むコマンドを除外して矛盾しない案内へ切り替えるようにしました。
+- 専用セキュリティゲートが `security-review`（主担当 Claude Code）の回は、チェーンの途中で `/security-review` を Skill で直接呼ばず、Agent ツールを使えるサブエージェントへ read-only で委譲してレポートと件数を受け取り、同じターンで PR 本文の記録行を書いて precheck を再実行する形にしました（`self-review.md` の専用セキュリティゲート項・`close-issue` の merge-gate・`finish.sh precheck` の次の一手）。直接呼ぶとスキルの「最終応答はレポートだけ」の指定でターンが閉じ、記録と再実行の手前で止まっていました。ゲートの実行と記録行の判定（`SECURITY_RECORD_GATE`）は変えていません。
+- `guard-literal-write` フックの入力 JSON 解析で 3 回起動していた `jq` を 1 回へ統合し、コマンド長の算出を bash 組み込みへ置き換えて不要なプロセス起動を削減した（`plugins/ff-dev-toolkit/hooks/guard-literal-write.sh`）。
+- `literal-write-scan.sh` の制御文字定数初期化をモジュール読込時へ移し、`guard-literal-write` テスト suite の純粋判定・スキャナ変異ケースを同一プロセス単体検証へ移行して、検出力と時間予算基線を保ったまま実行 CPU 時間を短縮した（`plugins/ff-dev-toolkit/tests/lib/literal-write-scan.sh`、`plugins/ff-dev-toolkit/tests/guard-literal-write/verify.sh`）。
+
+### 修正
+
+- `/retrospective` の起票本文を組み立てる手順（`plugins/ff-dev-toolkit/skills/create-issue/references/writing.md`・`plugins/ff-dev-toolkit/skills/retrospective/references/filing.md`）で、観測台帳へ対策の所在や状態を書き戻す項目を受け入れ条件に入れないようにしました（`post-merge:` の印を付けて残す形にもしない）。台帳への書き戻しはマージ後の振り返りの完了照合が単独で受け持ち、振り返り起票の Issue を PR のマージでそのまま閉じられるようにします。
+- `/multi-review` スキルの frontmatter `description` と手順 0（および関連する配布ドキュメント）のネイティブ自己レビュー既定対象ホストに `Google Antigravity` を追加し、ネイティブ対応ホスト表との欠落を検出する契約テストを強化した。
+- `/multi-review`（`scripts/multi-agent.sh`）の `--continue-review` 部分再レビューで、`--cli` や明示的な `--mode pair` / `--mode cross-model` を指定しないときは、引き継ぐ証跡（`parent` 連鎖を含む直近の担当）に記録された観点ごとの担当 CLI を既定の担当として計画し、計画時に読んだ親証跡の digest を `begin` 側で照合する（`scripts/lib/multi-agent-continue-plan.sh`・`scripts/review-evidence.py`）。引き継いだ担当 CLI が計画段階の事前確認で利用枠切れ・未ログイン・未導入・設定除外・従量課金未オプトイン・headless Grok 非対応観点（委譲なし）と判明したときは、黙って別 CLI へ振り替えずに担当と理由を名指しして exit 2 で停止し、`--cli` 等の明示を促す（`--cli` 明示時は従来どおり優先される）。
+- `finish.sh precheck` が別 worktree 保持時に `MERGE_COMMAND` へ `bash -c` の head 削除本文を埋め込む形を廃止し、そのまま実行できる `gh pr merge` の 1 コマンドだけを生成して、マージ後のリモート head 削除は `/merge-cleanup` で行う案内（`DELETE_BRANCH_MODE=separate-cleanup`・`HEAD_DELETE=merge-cleanup`・`DELETE_BRANCH_NOTE`）を出すように変更しました。
+- レビュー走行中ガードの Python 書き込み走査で、`p = pathlib.Path("...")` / `p = pathlib.Path('...')` の単純代入と `p.write_text(...)` / `p.write_bytes(...)` の変数レシーバをリテラルパスとして解決できるよう修正し、作業ツリー外の絶対パスへの heredoc 書き込みが誤って停止しないようにした。あわせて、インタプリタの書き込み先がリテラルでなく判定不能として停止したときの案内に、絶対パスのリテラル指定または Write ツールによる作業ツリー外への書き込みを明記した。
+- 着手時の自己アサインガード（`tests/lib/issue-assign-scan.sh`）が、同一呼び出しの `&&` 連鎖前段にある `VAR=$(gh api [--hostname ...] user --jq '.login')` 形式の変数代入（単一引用・二重引用・`--jq=.login` 等を含む）を追跡し、後続の `gh issue edit --add-assignee "$VAR"` および `gh api ... --field "assignees[]=$VAR"` による自己アサインを認識して誤拒否しないように修正しました。別値での上書き・`unset`・サブシェル外漏れ・`||` / 否定 / 条件分岐配下の代入・ホスト不一致は従来どおり拒否します（`tests/guard-issue-assign/verify.sh` に回帰テストを追加）。
+- `tests/run-all.sh` の起動直後（`root-handoff-preflight` の直後・未コミット変更ガードの前）に、物理パス解決後のリポジトリルートが一時領域（`$TMPDIR`・`/tmp`・`/private/tmp`・`/var/tmp`・`/private/var/tmp`、MSYS は `TEMP` / `TMP` も含む）配下にある既定一覧・`FF_RUN_ALL_CHANGED` 起動を suite 未実行のまま終了コード 3 で fail-fast 停止し、一時領域外への worktree 作成手順（`finish.sh clean-gate`・手動例・`precheck --gate-record` 保持注意）を案内する起動ガードを追加した（隔離 fixture 向け明示オプトアウトは `FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1`）。
+
+### ドキュメント
+
+- `/create-issue` の工数見積もり（`plugins/ff-dev-toolkit/skills/create-issue/references/estimation.md`）に、運用文書 1 本と対応するスキルへ分岐や手順を足す小規模な変更の目安を追加しました。目安は最小値の 1.0h で、実装分とレビュー対応分（実装分のおよそ半分）を含みます。決定後に複数文書へ同期する作業とは分けて積みます。挙動を述べる新しい主張の照合面の分は、照合の往復を含む正の実績比が無いときに別項目で足します。その実績比の額で 1.0h もレビュー対応分のおよそ半分も差し替えません。
+- `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-review-orchestration.md` の「記録を書き換えた fix の再検証」の対象を、実測値に加えて定義・条件・境界・上限の主張と裏付けた一次資料の `path:line` の一覧へ広げ、委譲せず親が直接書いた fix も同じ一覧を渡す対象に揃えました。あわせて `plugins/ff-dev-toolkit/skills/multi-review/references/fix-handoff.md` の「確認済みの一次情報」欄、`plugins/ff-dev-toolkit/docs-template/05-operations/deployment/self-review.md` の参照表記、および受け手側 `plugins/ff-dev-toolkit/scripts/perspectives/review/comment-analysis.md` の照合例示を同じ形へ統一しました。
+
 ## [2.2.0] - 2026-11-26
 
 ### 追加

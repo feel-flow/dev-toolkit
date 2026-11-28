@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 外部 github 名簿（Issue `#3033`）の分岐は、名簿の repo と source の照合を外す（G40 が赤）・同名の plugins/ 実体の検査を外す（G41）・名簿の腐り検査を外す（G42）・description の文字数検査を外す（G43）・名簿を使わず「github で実体が無ければ外部」と推定する（G39・G40）・名簿の名前を集合から外さない（G38・G40・G44）・名簿の既定の読み先を変える（G44）・名簿の注記行を名前として読む（G44）と、レビュー対応で足した名簿が空でないときだけ推定する（G40・G45）・重複の検査を外す（G46）・書式の検査をタブの有無だけにする（G46）・文字数を末尾の改行を除いて数える（G47）の計 12 変異がすべて selftest で rc=1、無害なコメント追記 1 件は rc=0（正常 57 件 pass、2026-11-26 実測）。名簿のファイルが無ければ空として扱い、宣言の無い github エントリは検査 A が赤にする（G39）。
 #
 # プラグイン description が列挙するスキル名の整合検査（Issue #1004）。
 #
@@ -28,7 +29,14 @@
 #      指す先の実体は見ない）。source が git-subdir（別リポジトリの subdirectory から
 #      配布する。社内専用の ff-agent-press は別の非公開リポジトリから配る）
 #      のエントリは実体が本リポジトリに無いので集合から外し、代わりに url / path の書式・
-#      同名の実体が plugins/ に無いこと・description の文字数（F）を見る（B〜D は対象外）
+#      同名の実体が plugins/ に無いこと・description の文字数（F）を見る（B〜D は対象外）。
+#      source が github で本リポジトリに実体を置かないエントリ（配布専用の別リポジトリの
+#      ルートが 1 つのプラグイン）は、外部 github 名簿（EXTERNAL_GITHUB。既定はリポジトリ
+#      ルートの scripts/marketplace-external-github.tsv）に載せたものだけを集合から外し、
+#      名簿の repo との一致・同名の実体が plugins/ に無いこと・
+#      description の文字数（F）を見る。名簿に無い github エントリは今までどおり実体
+#      （plugins/<name>）と plugin.json の repository を照合するので、ff-work-toolkit の
+#      生成元を消すと黙って外部扱いにならず A が赤になる（Issue `#3033`）
 #   B. 各プラグイン P について、plugin.json の description が挙げる P のスキル名の集合と
 #      marketplace.json 側の集合が一致（片側更新の検出。PR #1003 の drift クラス。
 #      免除プラグインは対象外）
@@ -72,6 +80,7 @@
 #   FF_PLUGIN_DESC_ROOT         リポジトリルートの差し替え
 #   FF_PLUGIN_DESC_EXEMPTIONS   免除名簿の差し替え（検査 E の失敗分岐を測るため）
 #   FF_PLUGIN_DESC_NON_ENUM     非列挙名簿の差し替え
+#   FF_PLUGIN_DESC_EXTERNAL_GITHUB  外部 github 名簿の差し替え
 #   FF_PLUGIN_DESC_GREP         grep の差し替え（抽出失敗の fail-closed を測るため）
 
 set -euo pipefail
@@ -110,6 +119,26 @@ ff-privacy-check'
 NON_ENUM_ALLOWED="${FF_PLUGIN_DESC_NON_ENUM-$DEFAULT_NON_ENUM}"
 if [ -n "${FF_PLUGIN_DESC_NON_ENUM+x}" ]; then
   echo "⚠ FF_PLUGIN_DESC_NON_ENUM で非列挙名簿を差し替えています" >&2
+fi
+
+# source が github で、本リポジトリに実体（plugins/<name>）を置かないプラグインの名簿（Issue `#3033`）。
+# 1 行 = `名前 <TAB> owner/repo`（`#` で始まる行と空行は読まない）。**宣言した名前だけ**を検査 A の
+# 集合から外す。「github ソースで plugins/<name> が無ければ外部」と推定すると、実体を持つ github
+# エントリ（ff-work-toolkit の生成元 plugins/ff-work-toolkit）を消したときに黙って緑になる。
+# 名簿の中身は本ファイルに書かずリポジトリルートの scripts/ に置く（本ファイルは公開リポジトリへ
+# 同期されるが、名簿には非公開の配布用リポジトリの名前が載る）。名簿のファイルが無ければ空として
+# 扱い、宣言の無い github エントリは検査 A が赤にする（fail-closed）。
+EXTERNAL_GITHUB_FILE="$ROOT/scripts/marketplace-external-github.tsv"
+if [ -n "${FF_PLUGIN_DESC_EXTERNAL_GITHUB+x}" ]; then
+  EXTERNAL_GITHUB="$FF_PLUGIN_DESC_EXTERNAL_GITHUB"
+  echo "⚠ FF_PLUGIN_DESC_EXTERNAL_GITHUB で外部 github 名簿を差し替えています" >&2
+elif [ -e "$EXTERNAL_GITHUB_FILE" ]; then
+  if ! EXTERNAL_GITHUB="$(awk '!/^[[:space:]]*(#|$)/' "$EXTERNAL_GITHUB_FILE")"; then
+    echo "✗ 外部 github 名簿を読めません: ${EXTERNAL_GITHUB_FILE}" >&2
+    exit 1
+  fi
+else
+  EXTERNAL_GITHUB=''
 fi
 
 # スキル名ではないが description に現れる小文字ハイフン語（同梱物の名前）。
@@ -221,7 +250,63 @@ while IFS= read -r ext; do
     ok "${ext}: marketplace.json の description は ${PLUGIN_DESC_MAX} 文字以内（${ext_len} 文字）"
   fi
 done <<< "$EXTERNAL_NAMES"
-LOCAL_MARKET_NAMES="$(comm -23 <(printf '%s\n' "$MARKET_NAMES") <(printf '%s\n' "$EXTERNAL_NAMES") | sed '/^$/d')"
+
+# 外部 github 名簿に載せたエントリ（配布専用の別リポジトリのルートから配る）。名簿に載った名前は、
+# 書式が崩れていても集合から外したうえで赤にする（git-subdir と同じく only_market へ二重に出さない）。
+# 行はタブ 1 個で区切った 2 列だけを受ける（`read` の IFS 分割は連続タブ・行頭や行末のタブを黙って
+# 潰すので使わない）。名前は小文字ハイフン語、repo は owner/repo（CR・空白・余分な列は書式崩れで赤）。
+# 同じ名前の 2 回目は赤にする（後段の sort -u で潰すと、食い違う 2 行のどちらが効いたか分からない）。
+EXTERNAL_GH_NAMES=''
+EG_SEEN=''
+while IFS= read -r eg_line; do
+  [ -n "$eg_line" ] || continue
+  eg_name="${eg_line%%$'\t'*}"
+  eg_repo="${eg_line#*$'\t'}"
+  if [ "$eg_name" = "$eg_line" ] || [[ "$eg_repo" == *$'\t'* ]] \
+    || ! [[ "$eg_name" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
+    || ! [[ "$eg_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    bad "外部 github 名簿の行が不正です（名前 <TAB> owner/repo の 2 列だけを書く。余分なタブ・空白・CR を含めない）: $(printf '%s' "$eg_line" | od -An -c | tr -d '\n' | tr -s ' ' | head -c 160)"
+    continue
+  fi
+  if list_has "$eg_name" "$EG_SEEN"; then
+    bad "外部 github 名簿に「${eg_name}」が 2 回あります（1 行にまとめること）"
+    continue
+  fi
+  EG_SEEN="${EG_SEEN}${eg_name}"$'\n'
+  if ! list_has "$eg_name" "$MARKET_NAMES"; then
+    bad "外部 github 名簿の「${eg_name}」は marketplace.json に居ません（腐った名簿。本 suite から外すこと）"
+    continue
+  fi
+  EXTERNAL_GH_NAMES="${EXTERNAL_GH_NAMES}${eg_name}"$'\n'
+  # 照合は jq の中で JSON の値のまま行う（シェルへ取り出すとコマンド置換が末尾の改行を削り、
+  # repo の末尾に改行を足した値が名簿と一致して見える）
+  if jq -e --arg n "$eg_name" --arg r "$eg_repo" '
+    [.plugins[] | select(.name == $n) | .source] |
+    length == 1 and (.[0] | type == "object" and .source == "github" and .repo == $r)
+  ' "$MARKET" >/dev/null 2>&1; then
+    ok "${eg_name}: 外部リポジトリのルートから配布（github: ${eg_repo}。実体は本リポジトリに無いので検査 B〜D は対象外）"
+  else
+    eg_src_json="$(jq -c --arg n "$eg_name" '[.plugins[] | select(.name == $n) | .source]' "$MARKET" 2>/dev/null || echo '読めない')"
+    bad "${eg_name}: 外部 github 名簿は ${eg_repo} を宣言していますが、marketplace.json の source が一致しません（実測: ${eg_src_json}。github ソースの owner/repo にすること）"
+  fi
+  if [ -e "$PLUGINS_DIR/$eg_name" ]; then
+    bad "${eg_name}: 外部 github 名簿に載せたのに plugins/${eg_name} が残っています（正本が 2 つになる。どちらかを消すこと）"
+  fi
+  # 文字数も jq の中で数える（末尾の改行を削らない。文字列でない値は数えずに赤）
+  if ! eg_len="$(jq -er --arg n "$eg_name" '[.plugins[] | select(.name == $n) | .description] | if length == 1 and (.[0] | type == "string") then (.[0] | length) else error("not a single string") end' "$MARKET" 2>/dev/null)"; then
+    bad "${eg_name}: marketplace.json の description を文字列として取得できません"
+    continue
+  fi
+  if [ "$eg_len" -gt "$PLUGIN_DESC_MAX" ]; then
+    bad "${eg_name}: marketplace.json の description が ${PLUGIN_DESC_MAX} 文字を超えています（実測 ${eg_len} 文字。claude.ai のマーケットプレイス同期が除外する）"
+  else
+    ok "${eg_name}: marketplace.json の description は ${PLUGIN_DESC_MAX} 文字以内（${eg_len} 文字）"
+  fi
+done <<< "$EXTERNAL_GITHUB"
+EXTERNAL_GH_NAMES="$(printf '%s' "$EXTERNAL_GH_NAMES" | sort -u)"
+
+ALL_EXTERNAL_NAMES="$(printf '%s\n%s\n' "$EXTERNAL_NAMES" "$EXTERNAL_GH_NAMES" | sed '/^$/d' | sort -u)"
+LOCAL_MARKET_NAMES="$(comm -23 <(printf '%s\n' "$MARKET_NAMES") <(printf '%s\n' "$ALL_EXTERNAL_NAMES") | sed '/^$/d')"
 
 DIR_NAMES=''
 STRUCT_BAD=0
@@ -259,7 +344,7 @@ if [ -z "$DIR_NAMES" ]; then
 fi
 
 if [ "$LOCAL_MARKET_NAMES" = "$DIR_NAMES" ] && [ "$STRUCT_BAD" -eq 0 ]; then
-  ok "プラグイン集合が一致（marketplace.json の git-subdir 以外 = plugins/ 配下）"
+  ok "プラグイン集合が一致（marketplace.json の git-subdir・外部 github 名簿以外 = plugins/ 配下）"
 else
   only_market="$(comm -23 <(printf '%s\n' "$LOCAL_MARKET_NAMES") <(printf '%s\n' "$DIR_NAMES") | tr '\n' ' ')"
   only_dir="$(comm -13 <(printf '%s\n' "$LOCAL_MARKET_NAMES") <(printf '%s\n' "$DIR_NAMES") | tr '\n' ' ')"

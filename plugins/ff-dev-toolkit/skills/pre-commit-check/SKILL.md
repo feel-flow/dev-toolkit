@@ -127,7 +127,7 @@ git diff --name-only -- <1) で得た staged パス>
 - 2) が空なら一致している。手順 7・8 をそのまま実行する
 - 2) が空でなければ、そこに並ぶファイルについて**プリフライトは判定できない**。ファイル名を名指しして「不一致のため判定不能」と報告し、「違反なし」とは書かない。緑扱いにせず commit へ進まない側の判定にする（fail-closed）
 - 次の一手は `git add <名指ししたファイル>` で作業ツリーの内容を staged へ揃え、手順 6 から回し直すこと。staged 側の内容のまま commit したいなら、代わりに `git restore --worktree -- <名指ししたファイル>` で作業ツリーを staged 内容へ戻してから回し直す
-- 1) が 0 件なら手順 7・8 はどちらも「対象なし」になる。一致確認も「対象なし」として 1 行で報告し、他の手順の結果は変えない。ただし削除も対象にする手順 8 の「staged SKILL 本線の容量」と「fixture consumer の判定」は 1) が 0 件でも回す（削除だけの commit を「対象なし」にしない）。同じ理由で削除も対象にする「skip 理由行の判定」も 1) が 0 件でも回す
+- 1) が 0 件なら手順 7・8 はどちらも「対象なし」になる。一致確認も「対象なし」として 1 行で報告し、他の手順の結果は変えない。ただし削除も対象にする手順 8 の「staged SKILL 本線の容量」と「fixture consumer の判定」は 1) が 0 件でも回す（削除だけの commit を「対象なし」にしない）。同じ理由で削除も対象にする「skip 理由行の判定」も 1) が 0 件でも回す（手順 8 の `precommit_suites_scan` は、この 3 つと削除を数える種別 D・I を 1) が 0 件の回にも評価する）
 
 手順 8 が回す suite にはリポジトリ全体を走査するもの（`sync-forbidden-patterns` の live 検査、`plugin-root-contract` の census）があり、staged していないファイルの作業ツリー内容も判定へ入る。本手順が保証するのは「staged パスについて、検査される内容と commit される内容が一致すること」までである。
 
@@ -160,21 +160,44 @@ git diff --name-only -- <1) で得た staged パス>
 | A. 配布 Markdown | `plugins/ff-dev-toolkit/docs-template/**/*.md` または `plugins/ff-dev-toolkit/skills/**/*.md` | `docs-gates` / `plugin-root-contract` / `skill-references-existence` |
 | B. 公開同期対象 | `plugins/ff-dev-toolkit/**`（種別 A も含む公開同期対象の全体）または `changelog.d/*.md` | `sync-forbidden-patterns` / `skill-count-consistency` |
 | C. shell | `*.sh`（リポジトリ内の位置は問わない） | `run-all` / `shellcheck` |
-| D. docs 仕様文書 | リポジトリ直下の `docs/**/*.md`（`plugins/ff-dev-toolkit/docs-template/` は含まない）または `.version-claims/**` | `docs-version-changelog` / `docs-frontmatter-repo` |
+| D. docs 仕様文書 | リポジトリ直下の `docs/**/*.md`（`plugins/ff-dev-toolkit/docs-template/` は含まない）または `.version-claims/**`。staged（ACDMR）で判定し、削除だけの回も判定する | `docs-version-changelog` / `docs-frontmatter-repo` |
 | E. 断片内容（Bへの条件付き追加） | `changelog.d/*.md` が staged（ACMR）。README.md と下位ディレクトリは除く | `changelog-fragments` |
 | F. fixture consumer（判定器で決まる条件付き追加。削除だけの回も判定する） | staged（ACDMRT）の `*.sh` のうち、index か HEAD の内容が fixture lib（`tests/lib/git-fixture.sh`）の consumer であるもの、または判定器自身。判定は下の「fixture consumer の判定」 | `git-fixture-isolation` |
 | G. 新規 suite の追加（Cへの条件付き追加） | `plugins/ff-dev-toolkit/tests/<名>/verify.sh` が新規追加（`--no-renames --diff-filter=A`、1 階層のみ。既存の `M` や削除の `D` は含まない） | `docs-fact-drift` / `adapter-env-isolation-selftest` |
 | H. skip 理由行・許容表（判定器で決まる条件付き追加。削除だけの回も判定する） | staged（ACDMRT）の `plugins/*/tests/**`（`*.sh` / `*.bash` / `*.py` / `*.mjs`）のうち index か HEAD の skip 理由・書式判定が変化したもの、または許容表（`tests/lib/release-skip-profile.tsv`）と skip 検査自身。判定は下の「skip 理由行の判定」 | `skip-line-contract` |
+| I. 公開配置（判定器で決まる条件付き追加） | staged（ACDMRT）の `plugins/ff-dev-toolkit/tests/<suite>/`（`lib/` を除く 1 階層）のうち、コメント以外の行が変わった suite で、公開 workflow の除外名簿 `EXCLUDED_SSOT_SUITES` に載っていないもの。判定は下の「公開配置の判定（種別 I）」 | `public-layout` |
 
 - 種別 A の `skill-references-existence` は、`SKILL.md` の参照実在と、`ff-dev-toolkit` のスキル本文・参照文書（`references/**/*.md`）にある GitHub 操作の隣接 MCP 案内の署名一致を単体（数秒以内）で検査し、署名ずれ（`SOURCE_CHANGED`）を commit 前に拾う（OBS-406 / OBS-483）
 - 種別 B の `skill-count-consistency` は、公開面の正本 `PUBLIC-SURFACE.md` が列挙する skills / hooks / `FF_*` 環境変数と実体の一致を見る。新しい `FF_*` 名を足して公開面へ分類し忘れた状態を commit 前に拾う
 - 種別 D は frontmatter の `version` を bump したときの随伴漏れ（Changelog 節の `### [x.y.z]` 欠落 = `docs-version-changelog`、bump 幅と `changeImpact` の不一致 = `docs-frontmatter-repo`）を拾う（OBS-259 / OBS-142）。version claim の再生成漏れは suite ではなく下の「version claim と changelog 断片」で見る
 - 種別 G は、新規 suite を追加した回に発生する docs の登録 suite 数記載のずれ（`docs-fact-drift`）と試験隔離ヘルパーの callsite 名簿漏れ（`adapter-env-isolation-selftest`）を commit 前に拾う（OBS-041）。既存 suite の修正（`M`）や削除（`D`）だけの回はこの 2 本を追加せず、A〜F の判定も変えない
 - 種別 H は、テストや selftest に部分 skip の理由行（`` `  ○ skip:` `` や同ファイル内の skip ヘルパー呼び出し）を足した回・削除した回や許容表を変えた回に、`release-skip-profile.tsv` への未登録や固定発生元の欠落を commit 前に拾う（OBS-550。`skip-line-contract` 単体の実測は 34.65 秒で 1 分未満）。skip の理由行に触れない変更では追加せず、A〜G の判定も変えない
+- 種別 I は、開発元にしか無いパスへ依存した suite の変更を commit 前に公開配置で回す（OBS-304。開発元の全件ゲートと CI が緑でも、リリースの gate 段の `public-layout` で初めて赤になっていた）。`public-layout` の suite 指定（内部の差し替え口）へ対象の suite 名だけを渡して 1 回回す。コメント・空行だけの変更（依存の宣言の追加など）と、除外名簿に載った suite（渡すと公開配置に無いファイルで赤になる。OBS-576）は対象にせず、A〜H の判定も変えない
 
 #### プリフライトの実行手順
 
-まず `git diff --cached --name-only --diff-filter=ACMR` で staged パスの一覧を取る（手順 7 と同じ入力）。一覧を上表の 8 種別へ振り分ける（F と H は一覧のパスではなく下の各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる）。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B と C に該当する）。該当した種別の suite を、重複を除いて 1 回ずつ単体で実行する:
+種別の振り分けと実行は、同梱の判定器 `precommit_suites_scan`（`tests/lib/precommit-suites.sh`）が 1 回で行う。当たった suite を手で選ばない — レビュー指摘の fix のように急いでいる回に影響 suite だけを選ぶと、固定表の一部が落ちて全件ゲートで初めて赤になる（OBS-461 / OBS-224）。判定器は staged の一覧（`git diff --cached --name-status --no-renames`）を上表の 9 種別へ振り分ける。A・B・C・E は手順 7 と同じ ACMR、D は削除も含む ACDMR で判定し、F・H・I は一覧のパスではなく各判定器の結果で振り分け、G は `git diff --cached --name-only --no-renames --diff-filter=A` のうち `plugins/ff-dev-toolkit/tests/<名>/verify.sh`（`<名>` は `/` を含まない 1 階層）に一致するものがある回だけ当てる。1 ファイルが複数種別に該当してよい（`plugins/ff-dev-toolkit/skills/<名>/SKILL.md` は A と B、`plugins/ff-dev-toolkit/tests/<名>/verify.sh` は B と C に該当する）。当たった suite は重複を除いて `precommit-suite: <種別> <suite のパス>` で並ぶ（パスはリポジトリルートからの相対なので、そのまま WSL の clone で回せる）。staged が空でも「対象なし」と出したうえで、削除だけの回に回す判定器（SKILL 本線の容量・fixture consumer・skip 理由行）は評価する。手順 6 の一致確認も内蔵し、食い違うパスを名指しして suite を回さない。
+
+```bash
+# 一覧だけ（suite は回さない）
+bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r"'
+# 一覧の suite を直列に回す
+bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-toolkit/tests/lib/precommit-suites.sh"; if [ ! -d "$r/plugins/ff-dev-toolkit/tests" ]; then echo "precommit-suites: none"; exit 0; fi; [ -s "$f" ] || { echo "precommit-suites 未検査: $f がありません/空です" >&2; exit 2; }; . "$f" || exit 2; precommit_suites_scan "$r" --run'
+```
+
+`--run` は当たった suite を直列に回す。種別 C を含む回は `run-all` だけで数分かかり、合計は foreground の上限 600 秒を超えうるので、親が手順 6 を実行した worktree で最初から background で起動し、完了を待つ（サブエージェントへ委譲しない。下の `run-all` の規定と同じ理由）。
+
+| 終了コード | 出力 | 報告 |
+|---|---|---|
+| 0 | 各 `precommit-suite result: PASS <path>` と `precommit-suites: ok N` | 違反なし（回した suite を列挙） |
+| 0 | `precommit-suites: none（対象なし）` | 対象なし |
+| 1 | `precommit-suite result: FAIL rc=N <path>` と出力の末尾、要約 `precommit-suites: failed N not-run M（全出力: <dir>）` | 赤。suite が名指しした違反箇所（`ファイル:行`）を列挙し、commit へ進まない |
+| 1 | `precommit-suites: violation …` | SKILL 本線の容量超過（下の「staged SKILL 本線の容量」の行を名指しする）。commit へ進まない |
+| 2 | `precommit-suite result: NOT-RUN <理由> <path>`・`precommit-suites 未検査: <理由>`・`precommit-suites: undetermined …` | 実行できなかった・判定できなかった。「違反なし」とも「対象なし」とも書かず、commit へ進まない |
+
+一覧だけの呼び出し（`--run` なし）は 0 = 判定済み（`run N` / `none`）、1 = SKILL 本線の容量超過、2 = 未検査を返す。固定表は本節が正本のまま残し、判定器が持つ写し（`precommit_suites_table`）との一致は `tests/skill-frontmatter` が双方向に照合する（表に行を足したのに判定器が拾わない回を赤にする）。
+
+判定器が赤・実行できなかったと名指した suite を直したら、直したことの確認にはその suite だけを単体で回してよい。ただし直すために staged を変えたら、commit の前に `--run` を回し直す — 直した変更が別の種別の suite を新たに当てることがあり（例: 直すために足した `FF_*` 名で種別 B の `skill-count-consistency` が赤になる）、単体の回し直しだけでは拾えない。`--run` は実行中に index が変わった回も未検査（2）にする。単体のコマンドは次のとおりで、判定器が出すパスと同じである（種別 I は単体で回さない）:
 
 ```bash
 bash plugins/ff-dev-toolkit/tests/docs-gates/verify.sh
@@ -195,9 +218,10 @@ bash plugins/ff-dev-toolkit/tests/docs-fact-drift/verify.sh
 bash plugins/ff-dev-toolkit/tests/adapter-env-isolation-selftest/verify.sh
 # H が当たった回だけ（判定器が skip-line-contract: none の回は C に追加しない）
 bash plugins/ff-dev-toolkit/tests/skip-line-contract/verify.sh
+# I は単体で回さない（public-layout は HEAD を展開する。判定器の --run が staged を一時 commit に固めて回す）
 ```
 
-上の一覧は、当たった suite を 1 回ずつ単体で実行するコマンドである。1 回の呼び出しにループや代入を連ねない。複数の suite を回すときは、スクリプトをファイルに書いてから、次の 1 行だけで呼ぶ。`<script>` と `<log>` は、手順 6 を実行した worktree の外の絶対パスにする。path を変数に入れない。置き場の正本は `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md` の「委譲先の作業ファイルを scratchpad の固有の置き場へ分ける」節で、規定はここへ複製しない。スクリプトに書く suite コマンドは、手順 6 を実行した worktree のルート（`git rev-parse --show-toplevel` の絶対パス）を基準にした絶対パスにする。相対パスのままにすると、起動元の作業ディレクトリが別の checkout やリポジトリのサブディレクトリのとき、別の木を検査するか、コマンドが見つからず終了コード 127 になる。呼び出し側は保存した終了コードを `exit` で返す。
+以下は判定器を使わず手で回すときの規定である。上の一覧は、当たった suite を 1 回ずつ単体で実行するコマンドである。1 回の呼び出しにループや代入を連ねない。複数の suite を回すときは、スクリプトをファイルに書いてから、次の 1 行だけで呼ぶ。`<script>` と `<log>` は、手順 6 を実行した worktree の外の絶対パスにする。path を変数に入れない。置き場の正本は `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md` の「委譲先の作業ファイルを scratchpad の固有の置き場へ分ける」節で、規定はここへ複製しない。スクリプトに書く suite コマンドは、手順 6 を実行した worktree のルート（`git rev-parse --show-toplevel` の絶対パス）を基準にした絶対パスにする。相対パスのままにすると、起動元の作業ディレクトリが別の checkout やリポジトリのサブディレクトリのとき、別の木を検査するか、コマンドが見つからず終了コード 127 になる。呼び出し側は保存した終了コードを `exit` で返す。
 
 ```bash
 bash "<script>" > "<log>" 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
@@ -205,7 +229,7 @@ bash "<script>" > "<log>" 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
 
 `<script>` と `<log>` は引用符で囲む。空白を含む絶対パスを素のまま置くと、ログの途中までが出力先になり、残りがスクリプトの引数になる。呼び出し側は、終了コードで緑赤を分ける前に `<log>` を読む。suite が名指しした違反箇所はログ側に残る。
 
-種別 C は他の suite と分けて回す。`run-all` と `shellcheck` は、それぞれ別のスクリプトにする。種別 C のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C を他の suite と同じスクリプトへ連結しない。
+種別 C は他の suite と分けて回す（判定器の `--run` は種別 C も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all` と `shellcheck` は、それぞれ別のスクリプトにする。種別 C のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C を他の suite と同じスクリプトへ連結しない。
 
 `run-all` は負荷下で 593 秒まで伸びる。foreground の上限 600 秒を安全な上限にはできない。親が、手順 6 を実行した worktree で、最初から background で起動し、完了を待つ。明示 background を止める hook はサブエージェントの Bash が対象で、親の起動は対象外である。正本は `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md` の「委譲先に長時間コマンドを foreground で待たせる契約」節。`run-all` はサブエージェントへ委譲しない。
 
@@ -266,6 +290,24 @@ bash -c 'r="$(git rev-parse --show-toplevel)" || exit 2; f="$r/plugins/ff-dev-to
 | 0 | `skip-line target: <path>` と `skip-line-contract: run N` | 名指しされたパスを記録し、`skip-line-contract` を単体で回す。未登録の理由は suite が「ファイル:行: 未分類の部分 skip: <理由>」で名指しし、commit へ進まない |
 | 0 | `skip-line-contract: none` | 対象なし。H の suite は回さず、A〜G の判定は変えない |
 | 2 | `skip-line 未検査: <理由>` | 一覧・blob の取得失敗、走査不能、未解決の衝突。「違反なし」とも「対象なし」とも書かず、commit へ進まない |
+
+#### 公開配置の判定（種別 I）
+
+種別 I は `precommit_suites_scan` の中で判定する。staged（ACDMRT）の `plugins/ff-dev-toolkit/tests/<suite>/`（`lib/` を除く 1 階層）を suite ごとにまとめ、index の blob と HEAD の blob を比べる。`*.sh` / `*.bash` は行頭（字下げを除く）が `#` の行と空行を除いて比べ（1 行目の `#!` と heredoc の本文は残す — heredoc の `#` 行は fixture のデータでありうる）、それ以外のファイルと種別変更は変更があれば対象にする。除外名簿は公開 workflow（`oss/ff-dev-toolkit/.github/workflows/weekly-public-run-all.yml`）の `EXCLUDED_SSOT_SUITES` を **index** から読み、載っている suite と、index に `verify.sh` が無い（削除した）suite は渡さない。同期スクリプトも `docs/` も無い公開 checkout では適用外とする（`public-layout` 自身と同じ判定）。
+
+`public-layout` は作業ツリーでも index でもなく **HEAD** を展開して公開配置を合成する。commit 前にそのまま回すと、staged の変更を含まない前の commit を検査して緑になる。そこで `--run` は index を一時 commit（ref は動かさない）に固め、その detached worktree（`${XDG_CACHE_HOME:-$HOME/.cache}/ff-dev-toolkit/` の下。`mcp/node_modules` はコピーする）から対象の suite 名だけを渡して回し、終わったら worktree を外す。判定器を通さず手で回すなら、commit した後に回す。
+
+| 出力 | 報告 |
+|---|---|
+| `public-layout target: <suite>` と `public-layout suites: <名…>` | 対象。`--run` が一時 commit の worktree で回す |
+| `public-layout excluded: <suite>`・`public-layout comment-only: N suite`・`public-layout skipped: <suite>` | 除外名簿に載った・コメントと空行だけ・削除した suite。渡さない |
+| `public-layout: none` | 対象なし（公開 checkout の適用外を含む） |
+| `precommit-suites 未検査: …除外名簿（EXCLUDED_SSOT_SUITES）…` | 除外名簿を index から読めない・0 件・引用符が閉じていない・複数定義・名前の書式外。「対象なし」とは書かず、commit へ進まない |
+| `FAIL rc=N`（`public-layout` の行） | 合成した公開配置で対象 suite が赤。出力の末尾で対象 suite が名指しした違反を列挙し、commit へ進まない |
+| `NOT-RUN public-layout の検査不成立`・`NOT-RUN mcp/node_modules がありません` | 実行できなかった（`public-layout` 自身の前提の破損）。違反なしとは書かず、`npm ci --prefix plugins/ff-dev-toolkit/mcp` などの前提を整えて回し直す |
+| `NOT-RUN 合成配置で suite 全体が skip した`・`NOT-RUN public-layout の完了行が無い` | 実行できなかった。公開配置で検査していないので違反なしとは書かず、skip した suite と理由を名指しする |
+
+判定は `public-layout` 自身の行（行頭の `✗ public-layout: ` / `✓ public-layout: `）と、合成配置の run-all の要約行だけで行う。合成配置の run-all は対象 suite の出力もそのまま流すので、対象 suite が出した「検査不成立」などの文言では分類しない。
 
 #### version claim と changelog 断片
 
@@ -393,7 +435,7 @@ tests を持たない消費側プロジェクトでは「対象なし」。tests
 - ❌ 判定不能（手順 6 の一致確認が不一致。「違反なし」とは書かない、commit へ進まない）
 
 ### 静的 suite プリフライト
-- ✅ 違反なし（実行した suite 名を列挙: docs-gates / plugin-root-contract ...）
+- ✅ 違反なし（`precommit-suites: ok N`。実行した suite 名を列挙: docs-gates / plugin-root-contract / public-layout（対象の suite 名） ...）
   または
 - ❌ 違反あり（`suite 名` が名指しした `ファイル:行` を列挙、commit へ進まない）
   または

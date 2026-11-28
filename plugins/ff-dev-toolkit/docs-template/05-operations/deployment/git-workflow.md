@@ -705,7 +705,7 @@ rm -f "${SURFACE}"
 
 #### セルフレビューの実行方法
 
-Claude Code / Codex / grok は [主担当ホストのネイティブセルフレビュー](./self-review.md#主担当ホストのネイティブセルフレビュー)で起動経路を選ぶ。固定した比較元・対象 SHA・diff・観点・read-only 制約を別のネイティブサブエージェントへ渡し、親が対象 SHA と完了状態を照合する。外部 CLI の実行例を主担当側レビューの起動前提にしない。
+Claude Code / Codex / grok / Google Antigravity は [主担当ホストのネイティブセルフレビュー](./self-review.md#主担当ホストのネイティブセルフレビュー)で起動経路を選ぶ。固定した比較元・対象 SHA・diff・観点・read-only 制約を別のネイティブサブエージェントへ渡し、親が対象 SHA と完了状態を照合する。外部 CLI の実行例を主担当側レビューの起動前提にしない。
 
 **レビュー用サブエージェントは read-only で起動する（必須）**: 起動プロンプトに、編集・ファイル作成・ビルド・テスト実行・git 書き込み（checkout / commit / push / reset / stash）の禁止を明示的に列挙する（「気をつけて」ではなく禁止事項を列挙する）。理由: (1) 複数エージェントが同じ worktree でビルドすると成果物ディレクトリを奪い合い、失敗するファイルが実行ごとに変わる形で壊れる、(2) read-only 指示の無いレビューエージェントは working tree・ブランチを書き換えうる（変異テストによる巻き戻し・checkout でのブランチ切り替えの実測あり）。read-only にしても指摘の質は落ちない。ビルドを伴う検証（変異テスト等）はオーケストレータが 1 つだけ実行する — 並列化するのは読解であって実行ではない。
 
@@ -1161,24 +1161,24 @@ esac
 
 ゲート通過後にマージする。**Issue を閉じてよいか（`Closes` 運用）／open のまま維持するか（`Refs` 運用）でテンプレートを使い分ける**:
 
-**マージ前に `git worktree list` で base / head ブランチの保持を確認する**。`finish.sh precheck` は保持を `git worktree list --porcelain` で実測し、保持されていれば既存の worktree 互換経路として `--delete-branch` を付けない merge と、成功時だけ走る head 削除処理を `&&` で繋いだ 1 コマンドを生成する（`DELETE_BRANCH_MODE=separate-push`）。この経路では照合済み head OID の lease を明示する。生成コマンドは `--repo` を明示するため、gh v2.102.0 はローカルブランチの切替・削除を行わず、その後始末は `/merge-cleanup` が担当する。**gh 経路は `MERGE_COMMAND_BEGIN` 〜 `MERGE_COMMAND_END` の出力をそのまま実行する**。MCP 経路は下の条件付き例外に従う。他セッションの worktree は削除せず、保持者のパスと状態を報告して処分はユーザー判断に委ねる。
+**マージ前に `git worktree list` で base / head ブランチの保持を確認する**。`finish.sh precheck` は保持を `git worktree list --porcelain` で実測し、保持されていれば `--delete-branch` を付けず head 削除の本文も埋め込まない `gh pr merge` の 1 コマンドだけを生成する（`DELETE_BRANCH_MODE=separate-cleanup`）。同一リポジトリの非保護 head では `HEAD_DELETE=merge-cleanup` と `DELETE_BRANCH_NOTE` でマージ後の `/merge-cleanup <PR番号>` を案内し、リモート head の削除は `/merge-cleanup` が同じ安全条件（MERGED・same-repo・head OID 照合の `--force-with-lease`・保護ブランチ除外）で実行する。生成コマンドは `--repo` を明示するため、gh v2.102.0 はローカルブランチの切替・削除を行わず、その後始末も `/merge-cleanup` が担当する。**gh 経路は `MERGE_COMMAND_BEGIN` 〜 `MERGE_COMMAND_END` の出力をそのまま実行する**。MCP 経路は下の条件付き例外に従う。他セッションの worktree は削除せず、保持者のパスと状態を報告して処分はユーザー判断に委ねる。
 
-merge 対象は取得済みのホストを含むリポジトリ URL を引用した `--repo` へ固定する。実行時の cwd・`GH_REPO`・`GH_HOST`・gh の既定ホストへ選び直さない。同一リポジトリの PR では、削除処理が生成時に固定した consumer root の `origin` へ exact ref を照会する。リポジトリの `delete_branch_on_merge` 設定から削除の要否を推測せず、ref が既に無ければ push せず成功、PR head と同じ OID なら `--force-with-lease=refs/heads/<head>:<OID>` 付きで削除、別 OID なら警告して保全する。削除 push が拒否された回も再照会し、自動削除との競合による不在や別 OID への更新を区別する。照会不能・応答不正・期待 OID が残ったままの削除失敗、実行時の `FF_MERGE_CLEANUP_PROTECT_BRANCHES` が不正な回（rc 2、ref はそのまま）は非 0 で終わるため、その終了コードだけで merge の失敗とは読まず、PR の state と残存 ref を確認する。保護設定は precheck の時点と削除本文の実行時点でそれぞれの環境変数から読む。fork / 判定不能の PR は、separate-push の回は従来どおり `HEAD_DELETE=skipped-fork` で削除本文を生成しない。head 名が merge-cleanup と同じ保護（`develop` / `main` / `master` / `staging/*` は設定でも外れない。追加分は `FF_MERGE_CLEANUP_PROTECT_BRANCHES` で、未設定時は `release/*`、`none` は追加なし）に当たる回は、worktree の保持に関わらず `--delete-branch` も削除本文も付けない。同一リポジトリの PR では出力が `HEAD_DELETE=skipped-protected` と `HEAD_DELETE_RESULT=skipped-protected` になり、削除 script も照会せず同じ結果を rc 0 で返す。fork / 判定不能の PR は `HEAD_DELETE` を変えず（separate-push は `skipped-fork`、delete-branch 経路は行なし）、`--delete-branch` だけを外す。保護設定が不正な回は precheck が rc 2 で止まり、MERGE_COMMAND を出さない。
+merge 対象は取得済みのホストを含むリポジトリ URL を引用した `--repo` へ固定する。実行時の cwd・`GH_REPO`・`GH_HOST`・gh の既定ホストへ選び直さない。fork / 判定不能の PR は、`separate-cleanup` の回は `HEAD_DELETE=skipped-fork` で削除案内を出さない。head 名が merge-cleanup と同じ保護（`develop` / `main` / `master` / `staging/*` は設定でも外れない。追加分は `FF_MERGE_CLEANUP_PROTECT_BRANCHES` で、未設定時は `release/*`、`none` は追加なし）に当たる回は、worktree の保持に関わらず `--delete-branch` も削除案内も付けない。同一リポジトリの PR では出力が `HEAD_DELETE=skipped-protected` と `HEAD_DELETE_RESULT=skipped-protected` になり、MCP merge 用の削除 script（`scripts/lib/finish-delete-merged-head.sh`）も照会せず同じ結果を rc 0 で返す。fork / 判定不能の PR は `HEAD_DELETE` を変えず（`separate-cleanup` は `skipped-fork`、`delete-branch` 経路は行なし）、`--delete-branch` だけを外す。保護設定が不正な回は precheck が rc 2 で止まり、MERGE_COMMAND を出さない。
 
-| `HEAD_DELETE_RESULT` | 削除処理の結果（いずれも exit 0） |
+| `HEAD_DELETE_RESULT` | MCP merge 用削除 script / 保護 head 判定の結果（いずれも exit 0） |
 | --- | --- |
 | `deleted` | 期待 OID の ref を lease 付きで削除した |
 | `already-missing` | ref は既に存在しない（GitHub の自動削除を含む） |
 | `preserved-different-oid` | 同名 ref が別 OID のため削除せず保全した |
 | `skipped-protected` | 保護ブランチのため削除していない（ref はそのまま） |
 
-削除本文は生成済みコマンドに含まれるため、実行時の cwd やマージ後の plugin 更新・除去に依存しない。`SKIP_SIMPLE_GIT_HOOKS=1 HUSKY=0` は削除 push だけに付く。`FF_MERGE_DELETE_SEPARATE=1` の回は worktree の保持を見ず、生成コマンドを `gh pr merge` だけにする（`DELETE_BRANCH_MODE=separate-consumer`）。`FF_DELETE_PUSH_SKIP_HOOKS=0` の回は、生成する削除 push と `/merge-cleanup` の削除 push からこの代入を外す。完了報告には「リモートブランチを削除したか」を merge の成否とは**別項目**で明示し、上の結果を載せる（`/merge-cleanup` のサマリーも同じ項目を出す）。
+`FF_MERGE_DELETE_SEPARATE=1` の回は worktree の保持を見ず、非保持時も含めて生成コマンドを `gh pr merge` だけにする（`DELETE_BRANCH_MODE=separate-consumer`）。`/merge-cleanup` の削除 push には既定で `SKIP_SIMPLE_GIT_HOOKS=1 HUSKY=0` が付き、`FF_DELETE_PUSH_SKIP_HOOKS=0` の回だけこの代入を外す。完了報告には「リモートブランチを削除したか」を merge の成否とは**別項目**で明示する（`/merge-cleanup` のサマリーも同じ項目を出す）。
 
 #### gh 不在時の MCP merge
 
 Closes / Refs とも最初から subject / body 原文を両方保持し、`finish.sh precheck <PR> --subject "$MERGE_SUBJECT" --body "$MERGE_BODY" --github-input /absolute/index.json` に渡す（件名は空不可、本文の明示空文字は可）。gh 経路の生成 block 原文要求は維持する。MCP 経路だけは、同じ最終 precheck の `TARGET_REPO` / 入力 PR / `headRefOid` と元の subject / body を、既存 `merge_pull_request` の `repository_full_name` / `pr_number` / `expected_head_sha` / `commit_title` / `commit_message` に直接渡し、`merge_method` は同じ最終 precheck の `MERGE_METHOD`（`--merge-method` 省略時は `"squash"`）を明示する。origin の完全 URL の host・port と MCP 接続先の一致が確認できなければ停止する（owner/repo だけでは host を表せない）。生成 shell の parse/eval/unquote と tool default/null からの再構成は禁止。Closes の原文が未指定なら、最初の precheck より前に fresh PR title と番号から `<title> (#<PR>)` を件名、fresh PR body 全文を本文として一度だけ確定する。既に明示した原文は変更せず、Refs は2a/2bを通す意図した原文を両方指定する。body が null / 欠落なら空文字へ補わず、明示原文が無ければ停止する。以後は同じ原文を保持し、再取得した PR title/body や tool default/null から merge 引数を作り直さない。Refs の 2a/2b・snapshot・鮮度を迂回しない。checks → 全 thread pages → 別取得 after-threads PR の最終 head を freshness の `--remote-head` と expected SHA に揃える。必須 raw / 能力不足は operation / field / page を示して停止する。
 
-merge 後の fresh PR で `merged=true` と結果 SHA、Issue の Closes=CLOSED / Refs=OPEN を後読し、不一致は復旧・再後読する。MCP merge に削除引数は無い。**merge 成功と fresh merged read-back 後だけ**、同一 repository の head と確認して、merge 前に実体を固定した canonical `scripts/lib/finish-delete-merged-head.sh` を consumer root / head branch / expected OID の3引数で呼ぶ（helper 自身は fork / merge 状態を判定しない）。fork / 不明 / 別 OID は保全し、一致だけ lease 削除、不在は成功とする。一般 ref-delete API や生成 shell 尾部の切出しで置換しない。helper / Git 不足なら削除未実施とし、merge / delete / cleanup は別状態で報告する。値の取得形・write / read-back は plugin 正本の `/close-issue` と [MCP merge 契約](../../../skills/close-issue/references/merge-gate.md#mcp-merge)を読む。MCP-only live 完走を未実施のまま成功と報告しない。
+merge 後の fresh PR で `merged=true` と結果 SHA、Issue の Closes=CLOSED / Refs=OPEN を後読し、不一致は復旧・再後読する。MCP merge に削除引数は無い。**merge 成功と fresh merged read-back 後だけ**、同一 repository の head と確認して、merge 前に実体を固定した canonical `scripts/lib/finish-delete-merged-head.sh` を consumer root / head branch / expected OID の3引数で呼ぶ（helper 自身は fork / merge 状態を判定しない）。fork / 不明 / 別 OID は保全し、一致だけ lease 削除、不在は成功とする。一般 ref-delete API で lease を置換しない。helper / Git 不足なら削除未実施とし、merge / delete / cleanup は別状態で報告する。値の取得形・write / read-back は plugin 正本の `/close-issue` と [MCP merge 契約](../../../skills/close-issue/references/merge-gate.md#mcp-merge)を読む。MCP-only live 完走を未実施のまま成功と報告しない。
 
 #### `--delete-branch` の部分失敗の読み方とリモート個別削除
 

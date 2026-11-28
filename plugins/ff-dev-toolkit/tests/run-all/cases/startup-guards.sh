@@ -233,7 +233,7 @@ _dg_runner="$_dg_fx/repo/tests/run-all.sh"
 # 別モードになる）。オプトアウトの有無だけを呼び出し側が "$@" で与える。
 _dg_run() { # <env のオプション or 代入>...
   if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP "$@" \
-    FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" bash "$_dg_runner" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
+    FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" bash "$_dg_runner" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
 }
 
 # 同じ実行を stdout / stderr を**分けて**捕まえる版。統合してしまうと「警告を stdout へ出す」
@@ -241,7 +241,7 @@ _dg_run() { # <env のオプション or 代入>...
 # 隔離リポジトリの**外**に置く（捕捉そのものが fixture の木を汚さないように）。
 _dg_run_split() { # <env のオプション or 代入>...
   if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP "$@" \
-    FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" bash "$_dg_runner" \
+    FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_dg_rec" bash "$_dg_runner" \
     >"$_dg_fx/run.out" 2>"$_dg_fx/run.err"; then RUN_RC=0; else RUN_RC=$?; fi
   RUN_STDOUT="$(cat "$_dg_fx/run.out")"
   RUN_ERR="$(cat "$_dg_fx/run.err")"
@@ -277,6 +277,8 @@ else
   expect_has 'dirty-guard-probe/scratch.txt' "未コミットのパスを名指しする（未追跡ファイルも汚れに数える）"
   expect_has '変更をコミットしてから再実行してください' "コミットしてから再実行する旨を出す"
   expect_has 'FF_RUN_ALL_ALLOW_DIRTY=1' "オプトアウトの名前を案内する"
+  expect_lacks '未追跡の計画書（\.claude/plans/\*\.md）だけです' "計画書以外の未追跡ファイルでは計画書に限った 2 択を出さない（AC3）"
+  expect_lacks '別の作業の計画書なら触れずに' "計画書以外の未追跡ファイルでは計画書専用 2 択の語を出さない（AC3）"
   expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "suite を 1 つも実行しない"
   expect_lacks '^suites: total=' "サマリー行を出さない（実行が成立していない）"
   if [ -e "$_dg_rec" ]; then
@@ -313,6 +315,122 @@ else
   else
     ok "確認不能で停止した実行は鮮度記録を作成・更新しない"
   fi
+
+  # 39-E: 未追跡の .claude/plans/<名>.md 1 件だけで起動したとき（AC1）。
+  # .claude/plans/ 配下に追跡ファイルが 0 件だと `git status --porcelain`（normal）は
+  # `?? .claude/plans/` に畳むが、ガードは --untracked-files=all で実ファイル単位に展開して判定する。
+  _dg_runner="$_dg_fx/repo/tests/run-all.sh"
+  rm -f "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt" "$_dg_rec"
+  mkdir -p "$_dg_fx/repo/.claude/plans"
+  printf '# other session plan\n' > "$_dg_fx/repo/.claude/plans/sample-plan.md"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc 1 "未追跡の計画書 1 件だけでも rc=1 で止める（AC1）"
+  expect_has '^✗ 未コミットの変更がある作業ツリーでは既定一覧のゲートを実行しません' "計画書のみでも停止理由を出す（AC1）"
+  expect_has '\.claude/plans/sample-plan\.md' "計画書のみ時は展開した実ファイル名を名指しする（AC1）"
+  expect_has '計画書はリポジトリの方針で版管理の対象であり、\.gitignore へは追加しません' "計画書の版管理方針を名指しする（AC1）"
+  expect_has '(1) この作業の計画書なら、commit に含めてから再実行する' "選択肢 (1) commit に含めるを名指しする（AC1）"
+  expect_has '(2) 別の作業の計画書なら触れずに.*clean な detached worktree.*--gate-record' "選択肢 (2) clean な detached worktree と --gate-record 照合を名指しする（AC1）"
+  expect_lacks '変更をコミットしてから再実行してください' "計画書のみのときは従来の単文案内へ落とさない（AC1）"
+  expect_lacks '^FIXTURE-DIRTY-GUARD-EXECUTED$' "計画書のみ停止でも suite を 1 つも実行しない（AC1）"
+  expect_lacks '^suites: total=' "計画書のみ停止でもサマリー行を出さない（AC1）"
+  if [ -e "$_dg_rec" ]; then
+    bad "計画書のみで停止した実行が鮮度記録を作っている"
+  else
+    ok "計画書のみで停止した実行は鮮度記録を作成・更新しない"
+  fi
+
+  # 39-F: 複数件かつ非 ASCII（日本語）・空白含むファイル名の計画書でも、core.quotePath=true /
+  # status.showUntrackedFiles=no の設定下で計画書のみの 2 択が出る。
+  rm -f "$_dg_rec"
+  _dg_git -C "$_dg_fx/repo" config --local core.quotePath true
+  _dg_git -C "$_dg_fx/repo" config --local status.showUntrackedFiles no
+  printf '# jp plan\n' > "$_dg_fx/repo/.claude/plans/計画-別作業.md"
+  printf '# spaced plan\n' > "$_dg_fx/repo/.claude/plans/review notes.md"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc 1 "複数・日本語・空白入りファイル名の未追跡計画書でも status.showUntrackedFiles=no 下で rc=1 停止する"
+  expect_has '\.claude/plans/計画-別作業\.md' "core.quotePath=true 下でも非 ASCII の計画書ファイル名をクォートせず名指しする"
+  expect_has '\.claude/plans/review notes\.md' "空白を含む計画書ファイル名もクォートせず名指しする"
+  expect_has '別の作業の計画書なら触れずに.*--gate-record' "複数・日本語・空白入りファイル名でも計画書 2 択を出す"
+  rm -f "$_dg_fx/repo/.claude/plans/計画-別作業.md" "$_dg_fx/repo/.claude/plans/review notes.md"
+  _dg_git -C "$_dg_fx/repo" config --local --unset core.quotePath >/dev/null 2>&1 || true
+  _dg_git -C "$_dg_fx/repo" config --local --unset status.showUntrackedFiles >/dev/null 2>&1 || true
+
+  # 39-G: 未追跡が .claude/plans/ の外にもある場合は従来どおり（AC3: 計画書に限った 2 択を出さない）。
+  rm -f "$_dg_rec"
+  : > "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc nz "計画書と外ファイルの混在でも非 0 で止める（AC3）"
+  expect_has '変更をコミットしてから再実行してください' "混在時は従来どおりの案内を出す（AC3）"
+  expect_lacks '未追跡の計画書（\.claude/plans/\*\.md）だけです' "混在時は計画書に限った判定文を出さない（AC3）"
+  expect_lacks '別の作業の計画書なら触れずに' "混在時は計画書に限った 2 択を出さない（AC3）"
+  expect_lacks '--gate-record' "混在時は計画書専用の --gate-record 案内を出さない（AC3）"
+  rm -f "$_dg_fx/repo/tests/dirty-guard-probe/scratch.txt"
+
+  # 39-H: .claude/plans/ 内の非 .md・サブディレクトリ・.md 単体・stage 済みはいずれも計画書のみ扱いしない。
+  rm -f "$_dg_rec"
+  printf 'memo\n' > "$_dg_fx/repo/.claude/plans/note.txt"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc nz ".claude/plans/ 内の非 .md 混在で非 0"
+  expect_lacks '別の作業の計画書なら触れずに' ".claude/plans/ 内の非 .md 混在では計画書 2 択を出さない"
+  rm -f "$_dg_fx/repo/.claude/plans/note.txt"
+
+  mkdir -p "$_dg_fx/repo/.claude/plans/sub"
+  printf '# nested\n' > "$_dg_fx/repo/.claude/plans/sub/nested.md"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc nz ".claude/plans/ サブディレクトリ配下の混在で非 0"
+  expect_lacks '別の作業の計画書なら触れずに' ".claude/plans/ サブディレクトリ配下の混在では計画書 2 択を出さない"
+  rm -rf "$_dg_fx/repo/.claude/plans/sub"
+
+  printf '# dotmd\n' > "$_dg_fx/repo/.claude/plans/.md"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc nz ".claude/plans/.md（ベース名空）混在で非 0"
+  expect_lacks '別の作業の計画書なら触れずに' ".claude/plans/.md（ベース名空）では計画書 2 択を出さない"
+  rm -f "$_dg_fx/repo/.claude/plans/.md"
+
+  _dg_esc=$'\033'
+  printf '# esc\n' > "$_dg_fx/repo/.claude/plans/bad${_dg_esc}[2J.md"
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc 1 "端末制御文字（ESC）を含む計画書名でも rc=1 で止まる"
+  expect_lacks '別の作業の計画書なら触れずに' "制御文字（ESC）を含む計画書名では計画書 2 択へ通さず従来案内へ倒す"
+  if [[ "$RUN_OUT" == *"$_dg_esc"* ]]; then
+    bad "制御文字（ESC）が停止時の出力へ生で流れている"
+  else
+    ok "制御文字（ESC）が停止時の出力へ生で流れない"
+  fi
+  rm -f "$_dg_fx/repo/.claude/plans/bad${_dg_esc}[2J.md"
+
+  _dg_git -C "$_dg_fx/repo" add .claude/plans/sample-plan.md >/dev/null 2>&1
+  _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+  expect_rc nz "stage 済み計画書で非 0"
+  expect_lacks '別の作業の計画書なら触れずに' "stage 済み計画書は未追跡でないため計画書 2 択を出さない"
+  _dg_git -C "$_dg_fx/repo" reset -q -- .claude/plans/sample-plan.md >/dev/null 2>&1
+  rm -rf "$_dg_fx/repo/.claude"
+
+  # 39-I: 判定分岐の変異検出（ff_collect_untracked_plans_only を常に偽へ変えた写しで 39-E が落ちる対照）。
+  mkdir -p "$_dg_fx/mut-plans-off/tests" "$_dg_fx/mut-plans-off/scripts"
+  cp -R "$_dg_fx/repo/tests/dirty-guard-probe" "$_dg_fx/mut-plans-off/tests/"
+  cp -R "$_dg_fx/repo/tests/dirty-guard-required-probe" "$_dg_fx/mut-plans-off/tests/"
+  cp "$_dg_fx/repo/scripts/record-gate-head.sh" "$_dg_fx/mut-plans-off/scripts/"
+  awk '
+    /^ff_collect_untracked_plans_only\(\)/ { print; print "  return 1"; next }
+    { print }
+  ' "$_dg_fx/repo/tests/run-all.sh" > "$_dg_fx/mut-plans-off/tests/run-all.sh"
+  if cmp -s "$_dg_fx/repo/tests/run-all.sh" "$_dg_fx/mut-plans-off/tests/run-all.sh"; then
+    bad "39-I: 変異注入が空振りした（ff_collect_untracked_plans_only が見つからない）"
+  else
+    _dg_git -C "$_dg_fx/mut-plans-off" init -q . >/dev/null 2>&1
+    _dg_git -C "$_dg_fx/mut-plans-off" add -A >/dev/null 2>&1
+    _dg_git -C "$_dg_fx/mut-plans-off" commit -qm "mut-fixture" >/dev/null 2>&1
+    mkdir -p "$_dg_fx/mut-plans-off/.claude/plans"
+    printf '# plan\n' > "$_dg_fx/mut-plans-off/.claude/plans/sample-plan.md"
+    _dg_runner="$_dg_fx/mut-plans-off/tests/run-all.sh"
+    _dg_run -u FF_RUN_ALL_ALLOW_DIRTY
+    expect_rc 1 "変異写しでも dirty 停止（rc=1）自体は維持する"
+    expect_has '^✗ 未コミットの変更がある作業ツリーでは既定一覧のゲートを実行しません' "変異写しでも未コミット変更ガードまで到達して停止する（構文エラー停止ではない）"
+    expect_has '変更をコミットしてから再実行してください' "変異写しでは従来の単文案内へ戻る"
+    expect_lacks '別の作業の計画書なら触れずに' "計画書判定を無効化した変異写しでは計画書 2 択が消える（39-E の検出力確認）"
+  fi
+  rm -rf "$_dg_fx/mut-plans-off"
 
 
   echo ""
@@ -579,7 +697,7 @@ _mg_git -C "$_mg_fx/repo" commit -qm "fixture" >/dev/null 2>&1 || _mg_setup_rc=1
 _mg_run() { # <env のオプション or 代入>...
   rm -f "$_mg_rec"
   if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP \
-    -u FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS -u FIXTURE_MCP_GUARD_PROBE_RC -u FIXTURE_MCP_GUARD_REQUIRED_SKIP -u FF_GATE_RECORD -u FF_RUN_ALL_ALLOW_DIRTY -u FF_RUN_ALL_CHECK_REGISTRATION "$@" FF_RUN_ALL_JOBS=1 FF_RUN_ALL_MCP_DIR="$_mg_mcp" \
+    -u FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS -u FIXTURE_MCP_GUARD_PROBE_RC -u FIXTURE_MCP_GUARD_REQUIRED_SKIP -u FF_GATE_RECORD -u FF_RUN_ALL_ALLOW_DIRTY -u FF_RUN_ALL_CHECK_REGISTRATION "$@" FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_RUN_ALL_MCP_DIR="$_mg_mcp" \
     FF_GATE_RECORD_FILE="$_mg_rec" bash "$_mg_fx/repo/tests/run-all.sh" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
 }
 
@@ -924,7 +1042,7 @@ _c54_run() {
   local graph="$1"; shift
   if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
     -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS -u FF_RUN_ALL_WAIT_POLL_INTERVAL \
-    FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c54_rec" FF_RUN_ALL_WAIT_DIR="$_c54_fx/wait" \
+    FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c54_rec" FF_RUN_ALL_WAIT_DIR="$_c54_fx/wait" \
     C54_GRAPH="$graph" C54_SLEEPER_PID=4194303 C54_REAL_PS="$_c54_real_ps" \
     PATH="$_c54_fx/bin:$PATH" \
     bash "$_c54_runner" "$@" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
@@ -1349,7 +1467,7 @@ _c55_run() {
   fi
   if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
     -u FF_RUN_ALL_WAIT -u FF_RUN_ALL_WAIT_MAX_SECONDS \
-    FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" \
+    FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" \
     FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
     C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" \
     PATH="$_c55_fx/bin:$PATH" \
@@ -1733,7 +1851,7 @@ _c55_prepare_log
 _c55_bg_pids="$!"
 _c55_run_log_prepared=0
 if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
-  FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
   FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
   C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
   bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
@@ -1745,6 +1863,69 @@ expect_rc 1 "55-L: 待機中に作業ツリーが汚れると終了せず rc=1 �
 expect_has '待機中に作業ツリーが変更された' "55-L: 待機中の作業ツリー変更を検出して診断する"
 expect_lacks 'FIXTURE-C55-OK' "55-L: 汚れた場合は suite を実行しない"
 [ -e "$_c55_sync_ok" ] && ok "55-L(dirty): 待機ログ出力後に dirty 注入・解除が同期実行された" || bad "55-L(dirty): 同期が成立しなかった"
+rm -f "$_c55_sync_ok"
+
+# 55-L2: 待機中に未追跡の計画書（.claude/plans/<名>.md）だけが追加された場合は計画書 2 択を出す
+_c55_sync_ok="$_c55_fx/l2p-synced"
+rm -f "$_c55_sync_ok" "$_c55_rec"
+printf '4194307|1|bash /x/run-all.sh\n' > "$_c55_fake_ps"
+_c55_prepare_log
+(
+  if _c55_wait_for_log "4194307:/x/run-all.sh" 160 "$_c55_run_log"; then
+    mkdir -p "$_c55_fx/repo/.claude/plans"
+    printf '# plan added during wait\n' > "$_c55_fx/repo/.claude/plans/wait plan.md"
+    : > "$_c55_sync_ok"
+    : > "$_c55_fake_ps"
+  fi
+) &
+_c55_bg_pids="$!"
+_c55_run_log_prepared=0
+if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
+  bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
+RUN_OUT="$(cat "$_c55_run_log" 2>/dev/null || true)"
+_c55_kill_bg
+: > "$_c55_fake_ps"
+rm -rf "$_c55_fx/repo/.claude"
+expect_rc 1 "55-L2: 待機中に未追跡の計画書だけが追加されると rc=1 で止まる"
+expect_has '\.claude/plans/wait plan\.md' "55-L2: 待機中に追加された空白入り計画書ファイル名を名指しする"
+expect_has '別の作業の計画書なら触れずに.*--gate-record' "55-L2: 待機明け dirty 再評価でも計画書 2 択を出す"
+expect_lacks '変更をコミットしてから再実行してください' "55-L2: 計画書のみ時は従来の単文案内へ落とさない"
+expect_lacks 'FIXTURE-C55-OK' "55-L2: 待機中計画書追加時は suite を実行しない"
+[ -e "$_c55_sync_ok" ] && ok "55-L2(plans): 待機ログ出力後に計画書注入・解除が同期実行された" || bad "55-L2(plans): 同期が成立しなかった"
+rm -f "$_c55_sync_ok"
+
+# 55-L3: 待機中に計画書と外ファイルが混在追加された場合は従来案内のみ（2 択を出さない）
+_c55_sync_ok="$_c55_fx/l3m-synced"
+rm -f "$_c55_sync_ok" "$_c55_rec"
+printf '4194307|1|bash /x/run-all.sh\n' > "$_c55_fake_ps"
+_c55_prepare_log
+(
+  if _c55_wait_for_log "4194307:/x/run-all.sh" 160 "$_c55_run_log"; then
+    mkdir -p "$_c55_fx/repo/.claude/plans"
+    printf '# plan added during wait\n' > "$_c55_fx/repo/.claude/plans/wait-plan.md"
+    printf 'outside\n' > "$_c55_fx/repo/wait-outside.txt"
+    : > "$_c55_sync_ok"
+    : > "$_c55_fake_ps"
+  fi
+) &
+_c55_bg_pids="$!"
+_c55_run_log_prepared=0
+if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
+  C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
+  bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
+RUN_OUT="$(cat "$_c55_run_log" 2>/dev/null || true)"
+_c55_kill_bg
+: > "$_c55_fake_ps"
+rm -rf "$_c55_fx/repo/.claude" "$_c55_fx/repo/wait-outside.txt"
+expect_rc 1 "55-L3: 待機中に計画書と外ファイルが混在追加されると rc=1 で止まる"
+expect_has '変更をコミットしてから再実行してください' "55-L3: 混在時は従来どおりの単文案内を出す"
+expect_lacks '別の作業の計画書なら触れずに' "55-L3: 混在時は計画書 2 択を出さない"
+[ -e "$_c55_sync_ok" ] && ok "55-L3(mixed): 待機ログ出力後に混在注入・解除が同期実行された" || bad "55-L3(mixed): 同期が成立しなかった"
 rm -f "$_c55_sync_ok"
 
 rm -f "$_c55_rec"
@@ -1767,7 +1948,7 @@ _c55_prepare_log
 _c55_bg_pids="$!"
 _c55_run_log_prepared=0
 if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
-  FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
   FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
   C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
   bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
@@ -1894,7 +2075,7 @@ _c55_prepare_log
 _c55_bg_pids="$!"
 _c55_run_log_prepared=0
 if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_DIRTY \
-  FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
+  FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_c55_rec" FF_RUN_ALL_WAIT=1 FF_RUN_ALL_WAIT_MAX_SECONDS=10 \
   FF_RUN_ALL_WAIT_DIR="$_c55_wdir" FF_RUN_ALL_WAIT_POLL_INTERVAL=0.1 \
   C55_FAKE_PS_FILE="$_c55_fake_ps" C55_REAL_PS="$_c55_real_ps" PATH="$_c55_fx/bin:$PATH" \
   bash "$_c55_runner" > "$_c55_run_log" 2>&1; then RUN_RC=0; else RUN_RC=$?; fi
@@ -2701,5 +2882,8 @@ fi
 
 rm -rf "$_c56_fx"
 fi
+
+# case 58: 一時領域配下リポジトリルートの起動ガード（Issue `#3070` / OBS-507）
+suite_cases_source "$SCRIPT_DIR/cases" tmpdir-root-guard.sh
 
 # suite-cases-end: startup-guards.sh

@@ -43,6 +43,7 @@
 # 空振り検出: 名簿空/実体不在/正本不在は (2)/(3)/(1) が赤。追加節の欠落/空、規定・参照欠落、照合無効化、値ファイル経路の欠落・改行正規化など17変異を各rc=1で検出し、無害対照1件はrc=0を実測。値ファイル不在・空/0件/複数アンカーは文書内の例を実行して対象不変で停止することを確認。
 # 空振り検出: 永続状態ディレクトリ `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/tmp/` のみを除外する `/tmp/` 検査は、create-issue/references/filing.md の単独 `/tmp/draft.md`・永続状態パス同行混在・multi-implement/SKILL.md の `/tmp/` 化の各変異で rc=1（1 fail / 48 pass）、無害追記で rc=0（49 pass）を mutation-harness.sh で実測（2026-11-15。SURVIVED 0）。
 # 空振り検出: 改行をまたぐ一致（bundle 2905）。文書内の例から混在の停止・単独 CR の混在判定・値の改行合わせ・改行の判定・値の正規化（CRLF と CR）・件数の assert・重なる一致の assert・書き込み後の読み戻しを外す 9 変異、例の境界・節・小節の改名、`.gitattributes` の規則・本文を正規化しない規定・行単位の照合の削除、git-workflow からの参照の削除、リテラル節の落とし穴 2 件と読み戻しの規定の削除の計 19 変異が各 rc=1（1 fail / 60 pass）、無害な追記は rc=0（61 pass）を mutation-harness.sh で実測（2026-11-21 Git Bash。SURVIVED 0 / NOT-APPLIED 0）。
+# 空振り検出: TEMP_DIR_REFERRERS へ追加した skills/ace-curate/SKILL.md から `#一時ファイルの置き場所` アンカーを外す変異が rc=1（1 fail / 61 pass）、無変異対照が rc=0（62 pass）を mutation-harness.sh で実測（2026-11-26 macOS。SURVIVED 0 / NOT-APPLIED 0）。
 
 set -euo pipefail
 
@@ -77,6 +78,7 @@ REQUIRED_SECTIONS=(
 TEMP_DIR_ANCHOR='markdown-patch-discipline.md#一時ファイルの置き場所'
 TEMP_DIR_REFERRERS=(
   docs-template/05-operations/deployment/git-workflow.md
+  skills/ace-curate/SKILL.md
   skills/asdd-init/SKILL.md
   skills/asdd-work/SKILL.md
   skills/close-issue/references/effort.md

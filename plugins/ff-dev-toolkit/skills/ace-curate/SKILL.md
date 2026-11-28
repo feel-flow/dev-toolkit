@@ -88,10 +88,10 @@ fi
 
 ### 2. Phase 1: Generate（知見抽出）
 
-read-only の抽出用 subagent があれば [references/extract-prompt.md](references/extract-prompt.md) で委譲し要約のみ受ける（探索型は不使用）。応答が空・途中終了・必須欄欠落の場合はその応答を成功として扱わず、下の fallback（メイン収集）で抽出をやり直します。domain確認の欠落・未実施もfallback対象です。domainが評価済みで必須欄が揃っている場合だけ「候補: 0 件」の明示報告は成功です。subagent が無いホストでは、従来どおりメインで対象PRの以下の情報を収集し、同じ 7 観点で抽出する: `gh pr diff $PR_NUMBER` / `gh pr view $PR_NUMBER --json body,comments,reviews` / 関連 Issue・資料（fallbackでもdomain確認を必ず記録する）。
+read-only の抽出用 subagent があれば、**委譲前に親が**収集対象（PR は `gh pr diff "$PR_NUMBER"`・`gh pr view "$PR_NUMBER" --json body,comments,reviews`・PR 本文が参照する関連 Issue を `gh issue view`、資料単独は指定 Issue 本文、さらに `--source` 指定時は PR 併用時も含め明示指定資料）を取得して作業ツリー外のスクラッチパッド（または `mktemp -d` の一時ディレクトリ。Windows は [一時ファイルの置き場所](../../docs-template/05-operations/deployment/markdown-patch-discipline.md#一時ファイルの置き場所) のとおり `cygpath -m` 変換後のパス）へ保存し（親は保存した全文をコンテキストへ読み込まず、取得できなかった資料は未確認と記す）、保存先のパスだけを [references/extract-prompt.md](references/extract-prompt.md) に埋めて委譲し要約のみ受ける（探索型は不使用。抽出用 subagent には `gh` と `git` を実行させない）。応答が空・途中終了・必須欄欠落（`domain確認`・`関連 Issue 番号`・`Reuse 記録`・`実行したコマンドと書いたファイル` のいずれかが欠落）の場合はその応答を成功として扱わず、下の fallback（メイン収集）で抽出をやり直します（親が保存済みの資料があればそれを読み、二重取得しない）。「実行したコマンドと書いたファイル」が「なし」以外なら、親が不要ファイルの削除と作業ツリーへの影響を確認する。domain確認の欠落・未実施もfallback対象です。domainが評価済みで必須欄が揃っている場合だけ「候補: 0 件」の明示報告は成功です。subagent が無いホストでは、従来どおりメインで対象PRの以下の情報を収集し、同じ 7 観点で抽出する: `gh pr diff $PR_NUMBER` / `gh pr view $PR_NUMBER --json body,comments,reviews` / 関連 Issue・資料（fallbackでもdomain確認を必ず記録する）。
 
-<!--d90c1de375daed24-->
-MCP: 取得値: MCP の PR diff/body/全comments/reviews と関連Issue本文。形式: diff text/JSON を scratch保存。渡し先: read-only 抽出者へ原文（write禁止、domain確認必須）。不足時: MCP必須不足は停止。
+<!--4725a23e3eb046c5-->
+MCP: 取得値: MCP の PR diff/body/全comments/reviews と関連Issue本文。形式: diff text/JSON を作業ツリー外の scratch へ保存。渡し先: 保存先のパスだけを read-only 抽出者へ渡す（gh/git・write禁止、domain確認・実行記録必須）。不足時: MCP必須不足は停止。
 
 ### 3. Phase 2: Reflect（評価・分類）
 

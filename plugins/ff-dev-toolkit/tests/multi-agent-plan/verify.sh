@@ -14,17 +14,19 @@
 # 空振り検出: sandbox probe の増分を数えられない入力（イベントログの置き場がディレクトリ・親ディレクトリを検索できない・probe 中にログが縮む・GROK_HOME も HOME も無い・probe の mktemp が失敗する）を黙る側へ倒すと「undetermined」系が赤になる。2026-09-25 実測（123 件中）: 不活性判定を目印 grep だけの旧形へ戻す（rc=0・目印なしで即 return 0）と 9 件（inert 4 件 + undetermined 5 件）、増分ではなく「ログに ProfileApplied があるか」で判定すると 1 件、未作成の判定から親ディレクトリの検索可否の確認を外すと 1 件、ProfileApplied 以外の行も数えると 1 件、縮みを合計でしか見ないと 1 件（旧置き場だけが縮むケース）、mktemp 失敗で黙ると 1 件が赤になる。親ディレクトリ検索不可のケースは root 等 chmod 000 を越えて検索できる実行者では部分 skip になる。
 # 空振り検出（Issue `#2113`）: --route の拒否は exit 2 だけでなく注記を要求する — 拒否メッセージから「nothing was run」の行か部分再検証の形の行を消した変異、部分再検証の形を委譲の拒否にも出す変異は、どれも注記照合が赤（実測）。注記が 1 形でも欠ければ、その形の名前を赤の理由に並べる。
 # 空振り検出（Issue `#2490`）: 正の整数の位置引数を Unknown option に戻す変異で、PR 番号を受理する検査が 13 件赤。空文字・非数字・未知オプション・0 と先頭 0 の 4 件は緑のまま。対照 159 件は緑（2026-11-02 Linux、実測）。
+# 空振り検出（Issue `#3012`）: `should_inherit_continued_review_plan` の無効化変異は 19 件失敗、`exhausted)` 理由設定の削除変異は 2 件失敗、`run_continue_review_cases` の改名変異は関数不在で途中中断（rc=1）。`mutation-harness.sh` の無変異対照は全 205 件 pass（2026-11-26 macOS、実測）。
 #
 # run-all-required: no — 一時領域が無い環境の skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。必須へ昇格するなら REQUIRED_SUITES へ移す）
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: scripts/multi-agent.sh scripts/multi-review.sh scripts/lib/multi-agent-*.sh
+# run-all-depends: scripts/multi-agent.sh scripts/multi-review.sh scripts/lib/multi-agent-*.sh scripts/review-evidence.py
 # run-all-depends: scripts/adapters/ scripts/lib/adapter-common-*.sh scripts/lib/knowledge-read-acl.ps1
 # run-all-depends: scripts/agent-config.yaml scripts/perspectives/
 # run-all-depends: tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh tests/lib/multi-agent-sources.sh
 # run-all-not-depends: /docs/04-quality/TESTING.md ヘッダの案内（git 障害時の切り分け手順の参照先）。中身は読まない
 # run-all-not-depends: scripts/templates/codex-review.sh 検査名の文言でエラー文の出所として名前を出すだけ。読まない
 # run-all-not-depends: scripts/review-route.sh 接続の説明コメント。suite は multi-review.sh へ --route を直接渡し起動しない
+# run-all-not-depends: scripts/mutation-harness.sh 説明の言及（変異の実測に使った道具で、suite は実行しない）
 
 set -euo pipefail
 
@@ -2059,6 +2061,33 @@ else
   bad "gh 不在の扱いが期待どおりでない rc=${pr_rc}"
   cat "$PR_LOG" >&2
 fi
+
+# continue-review-cases:start
+CR_CLEAN_REPO="$TMP/continue-review-clean-repo"
+mkdir -p "$CR_CLEAN_REPO"
+ff_git_fixture_init "$CR_CLEAN_REPO" "multi-agent-plan-test" "test@example.com"
+git -C "$CR_CLEAN_REPO" config commit.gpgsign false
+git -C "$CR_CLEAN_REPO" switch -q -c develop
+printf '%s\n' base > "$CR_CLEAN_REPO/app.txt"
+git -C "$CR_CLEAN_REPO" add app.txt
+git -C "$CR_CLEAN_REPO" commit -qm "init"
+git -C "$CR_CLEAN_REPO" switch -q -c feature/cr-test
+printf '%s\n' changed > "$CR_CLEAN_REPO/app.txt"
+git -C "$CR_CLEAN_REPO" add app.txt
+git -C "$CR_CLEAN_REPO" commit -qm "change"
+
+CONTINUE_REVIEW_CASES_FILE="$SCRIPT_DIR/continue-review-cases.sh"
+[[ ! -L "$CONTINUE_REVIEW_CASES_FILE" && -f "$CONTINUE_REVIEW_CASES_FILE" && -r "$CONTINUE_REVIEW_CASES_FILE" && -s "$CONTINUE_REVIEW_CASES_FILE" ]] \
+  || { echo '✗ continue-review cases missing/unreadable/empty' >&2; exit 1; }
+# shellcheck source=continue-review-cases.sh
+. "$CONTINUE_REVIEW_CASES_FILE"
+[[ "$(type -t run_continue_review_cases)" == function ]] \
+  || { echo '✗ continue-review case function missing' >&2; exit 1; }
+CONTINUE_REVIEW_BEFORE=$((PASS + FAIL))
+run_continue_review_cases
+[[ $((PASS + FAIL - CONTINUE_REVIEW_BEFORE)) -ge 30 ]] \
+  || { echo '✗ continue-review assertion collection empty/incomplete' >&2; exit 1; }
+# continue-review-cases:end
 
 echo ""
 if [[ "$FAIL" -gt 0 ]]; then

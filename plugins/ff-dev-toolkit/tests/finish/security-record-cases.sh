@@ -34,6 +34,23 @@ _ff_finish_security_record_cases() {
     bad "R1: 記録の無い該当 PR で止まっていない（rc=${RC}）: ${OUT} / ${ERR}"
   fi
 
+  # ── 主担当 claude-code（ゲート security-review）の回だけ、/security-review の委譲の形を次の一手に出す ──
+  # Skill で直接呼ぶとスキルの「最終応答はレポートだけ」の指定でターンが閉じ、記録と再実行の手前で止まる
+  CLAUDECODE=1 CODEX_THREAD_ID='' GROK_AGENT='' ANTIGRAVITY_AGENT='' run_finish "$WORK" precheck 7
+  if _ff_sr_stopped && has_text "$ERR" "Skill で直接呼ばず" && has_text "$ERR" "サブエージェント" \
+    && has_text "$ERR" "diff origin/HEAD...HEAD" && has_text "$ERR" "同じターンで結果の行を本文へ書いて再実行へ進む" \
+    && has_text "$ERR" "絶対パスで読ませ" && has_text "$ERR" "review-route.sh --git --base <base>"; then
+    ok "R1b: 主担当 claude-code の回は、/security-review をサブエージェントへ委譲して同じターンで記録・再実行する形を出す"
+  else
+    bad "R1b: 主担当 claude-code の回に委譲の形が出ていない（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+  CLAUDECODE='' CODEX_THREAD_ID='' GROK_AGENT=1 GROK_SUBAGENTS='' ANTIGRAVITY_AGENT='' run_finish "$WORK" precheck 7
+  if _ff_sr_stopped && ! has_text "$ERR" "Skill で直接呼ばず"; then
+    ok "R1c: 主担当 grok-cli の回は、Claude のサブエージェントへの委譲を案内しない（止める判定は同じ）"
+  else
+    bad "R1c: 主担当 grok-cli の回の次の一手が違う（rc=${RC}）: ${OUT} / ${ERR}"
+  fi
+
   # ── 記録として認める形 ──
   for line in \
     '- 専用セキュリティゲート: /security-review 実施（指摘 0 件）' \

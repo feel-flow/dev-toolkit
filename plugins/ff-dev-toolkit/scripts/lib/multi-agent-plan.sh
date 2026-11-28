@@ -76,6 +76,11 @@ detect_available_clis() {
   done
 
   if [[ -z "$AVAILABLE_CLIS" ]]; then
+    # --continue-review の引き継ぎ計画は、証跡の担当 CLI ごとに未導入・設定除外・
+    # --exclude-cli を名指しして exit 2 で止める（ここで汎用 exit 1 にすると到達しない）。
+    if [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" == "true" ]]; then
+      return 0
+    fi
     # 「1 本も入っていない」と「入っているが全部外した」は利用者の次の一手が違う。
     # 除外で空になった回に install を案内しても指し先が誤っている。逆に、除外を
     # 書いただけで**元から 1 本も入っていない**回に「全部外した」と言うと、唯一
@@ -936,6 +941,9 @@ show_plan() {
   fi
   echo "   Timeout: ${TIMEOUT}s per CLI" >&2
   echo "   Resume: ${RESUME}" >&2
+  if [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" == "true" ]]; then
+    echo "   Continued evidence: ${REVIEW_EVIDENCE_PARENT}" >&2
+  fi
   echo "   Runtime fallback: none — a CLI that fails or times out is reported as" >&2
   echo "                     failed, never retried on another model (see --help)" >&2
   if [[ -n "$DESCRIPTION" ]]; then
@@ -1063,6 +1071,7 @@ show_plan() {
   local available_cli_count
   available_cli_count="$(wc -w <<<"$AVAILABLE_CLIS" | tr -d '[:space:]')"
   if [[ "$TASK_TYPE" == "review" && -z "$CLI_FILTER" && "$planned_cli_count" -eq 1 ]] \
+     && [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" != "true" ]] \
      && [[ "$MODE" == "distributed" && "$available_cli_count" -eq 1 ]] \
      && [[ -z "$EXCLUDED_INSTALLED_CLIS" ]]; then
     echo "" >&2
@@ -1072,6 +1081,7 @@ show_plan() {
     echo "   ℹ️  Plan runs on a single CLI (${planned_clis}) — no other AI CLI is available (installed or delegated to the host)." >&2
     echo "       A single-reviewer run is the baseline; install another CLI to add a cross-model review." >&2
   elif [[ "$TASK_TYPE" == "review" && -z "$CLI_FILTER" && "$planned_cli_count" -eq 1 ]] \
+     && [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" != "true" ]] \
      && { [[ "$MODE" == "distributed" ]] \
           || [[ "$MODE" == "pair" && "$PAIR_SUB_DROPPED" == "true" ]]; }; then
     echo "" >&2

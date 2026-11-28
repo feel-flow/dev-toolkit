@@ -296,7 +296,8 @@ if [[ -f "$RELEASE_RT_STATE/runall.advance" ]]; then
     git -C "$self" push -q origin HEAD:refs/heads/develop
   fi
   if [[ ! -d "$side/.git" ]]; then
-    git clone -q "$RELEASE_RT_SSOT_ORIGIN" "$side" || { echo "✗ run-all stub: side の clone に失敗" >&2; exit 1; }
+    # ローカルコピー clone は bare origin 側の自動 GC/repack と競合しうるため --no-local で pack 転送する
+    git clone --no-local -q "$RELEASE_RT_SSOT_ORIGIN" "$side" || { echo "✗ run-all stub: side の clone に失敗" >&2; exit 1; }
     # 別 clone から呼ぶリリーススクリプトも、Issue 更新のロックを commit-tree で作るので作者情報を持たせる
     # shellcheck source=/dev/null
     . "$RELEASE_RT_FIXTURE_LIB" || { echo "✗ run-all stub: fixture の helper を読めない" >&2; exit 1; }
@@ -472,6 +473,10 @@ git -C "$SSOT" commit -qm baseline
 git -C "$SSOT" branch -M develop
 BASE_SHORT="$(git -C "$SSOT" rev-parse --short HEAD)"
 git init -q --bare "$SSOT_ORIGIN"
+# 連続 push で receive-pack がバックグラウンド gc/repack を起動し直後の clone と競合するのを防ぐ
+git -C "$SSOT_ORIGIN" config --local gc.auto 0
+git -C "$SSOT_ORIGIN" config --local receive.autogc false
+git -C "$SSOT_ORIGIN" config --local maintenance.auto false
 git -C "$SSOT" remote add origin "$SSOT_ORIGIN"
 git -C "$SSOT" push -q origin develop
 git -C "$SSOT" branch -q --set-upstream-to=origin/develop develop
@@ -488,6 +493,9 @@ git -C "$PUB_SEED" commit -qm "sync: ${SSOT_NAME} ${BASE_SHORT} を反映"
 git -C "$PUB_SEED" branch -M main
 git -C "$PUB_SEED" tag v0.31.0
 git init -q --bare "$PUB_ORIGIN"
+git -C "$PUB_ORIGIN" config --local gc.auto 0
+git -C "$PUB_ORIGIN" config --local receive.autogc false
+git -C "$PUB_ORIGIN" config --local maintenance.auto false
 git -C "$PUB_SEED" remote add origin "$PUB_ORIGIN"
 git -C "$PUB_SEED" push -q origin main v0.31.0
 ff_git_fixture_init "$PUB" "$ID_NAME" "$ID_MAIL"
@@ -1474,7 +1482,7 @@ exit 0
 HK
 chmod +x "$SSOT_ORIGIN/hooks/pre-receive"
 side_approve="$TMP/side-approve"
-git clone -q "$SSOT_ORIGIN" "$side_approve"
+git clone --no-local -q "$SSOT_ORIGIN" "$side_approve"
 side_fresh() { git -C "$side_approve" fetch -q origin && git -C "$side_approve" checkout -q -B develop origin/develop; }
 side_push() { # $1=メッセージ（別セッションの作業 clone の変更を develop へ push する）
   git -C "$side_approve" add -A
@@ -1753,7 +1761,7 @@ else
   bad "（前提）footer 段で止まる状態を作れない (rc=$RC)"; dump
 fi
 side_resume="$TMP/side-resume"
-git clone -q "$SSOT_ORIGIN" "$side_resume"
+git clone --no-local -q "$SSOT_ORIGIN" "$side_resume"
 git -C "$side_resume" checkout -q -B develop origin/develop
 printf '%s\n' '- 別セッションの修正' >"$side_resume/changelog.d/141.fixed.side-resume.md"
 printf '%s\n' '- side resume' >>"$side_resume/plugins/ff-dev-toolkit/scripts/changes.txt"

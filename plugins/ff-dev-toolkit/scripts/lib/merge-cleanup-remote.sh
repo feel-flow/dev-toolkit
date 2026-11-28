@@ -87,8 +87,19 @@ if [ "$NO_SWITCH_MODE" != "1" ] && [ -n "$BASE_WORKTREE" ] && [ "$BASE_WORKTREE"
   report_ignored_changes "$BASE_WORKTREE" "（${BASE_WORKTREE}）"
 
   if [ -n "$BASE_WORKTREE_STATUS" ]; then
+    BASE_WORKTREE_ALL_STATUS=""
+    BASE_WORKTREE_PLANS_ONLY=0
+    if BASE_WORKTREE_ALL_STATUS="$(guarded_status_untracked_plans_only "$BASE_WORKTREE")"; then
+      BASE_WORKTREE_PLANS_ONLY=1
+    fi
     echo "❌ $PR_BASE を保持する別 worktree に未コミット変更があります: $BASE_WORKTREE"
-    printf '%s\n' "$BASE_WORKTREE_STATUS"
+    if [ "$BASE_WORKTREE_PLANS_ONLY" = "1" ]; then
+      printf '%s\n' "$BASE_WORKTREE_ALL_STATUS"
+      echo ""
+      print_untracked_plans_cleanup_guidance "$BASE_WORKTREE_ALL_STATUS"
+    else
+      printf '%s\n' "$BASE_WORKTREE_STATUS"
+    fi
     die "変更を保護するため、base ブランチの退避と cleanup を中断します。"
   fi
 

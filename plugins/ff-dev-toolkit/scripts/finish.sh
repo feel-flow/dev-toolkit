@@ -7,6 +7,7 @@
 # 使い方:
 #   finish.sh precheck <PR番号> [--subject <件名> --body <本文>] [--gate-record <記録のパス>] [--merge-method squash|merge] [--ack-unchecked <owner/repo#N>] [--ack-post-merge <owner/repo#N> --ack-post-merge-reason <理由>]
 #   finish.sh security-record --body-file <パス> [--base <ref>]
+#   finish.sh clean-gate [--worktree-root <DIR>] [--gate-record <絶対パス>] [--pr <PR番号>] [--gate-cmd <コマンド>] [-- <ゲート引数...>]
 #   finish.sh cleanup [--dry-run] [--verbose] <PR番号>
 #   finish.sh knowledge-commit add    [--claim <文書>] [--ace-playbook <PLAYBOOK>] [--pr <PR番号> | --issue <Issue番号>] <knowledge-commit.sh add の引数>
 #   finish.sh knowledge-commit commit [--pr <PR番号> | --issue <Issue番号>] [--type <type>] [--force]
@@ -74,23 +75,17 @@
 #      方式は `--merge-method`（squash / merge。省略時は squash）で、`--squash` / `--merge` の
 #      どちらかだけを載せる。不正値・空値・2 回目の指定は gh を呼ぶ前に rc 2 で拒否する。
 #      base ブランチまたは head ブランチが別の worktree に保持されていれば `--delete-branch` を
-#      付けず、取得済み TARGET_REPO を --repo に固定した merge と削除を `&& bash -c …` で繋ぐ（merge が
-#      失敗した回に削除だけが走らない）。削除は同一リポジトリの PR に限り
-#      （fork の PR は `HEAD_DELETE=skipped-fork`）、照合した先端 OID を lease に載せる
-#      （生成時に固定した consumer root で exact ref を照会する。既に無ければ成功、別 OID なら
-#      保全し、一致する ref だけを lease 付きで削除する。削除拒否後も再照会し、自動削除との
-#      race を不在として扱う。通信失敗・応答不正・期待 OID が残る削除失敗は非 0）。
-#      `SKIP_SIMPLE_GIT_HOOKS=1 HUSKY=0` はコード変更を運ばない削除 push だけに付け、consumer の
-#      simple-git-hooks / husky のフルゲートを起動しない。`FF_DELETE_PUSH_SKIP_HOOKS=0` の回は
-#      生成する削除本文からこの代入を外し、consumer の hook を残す（未設定と 1 は従来どおり）。
-#      `FF_MERGE_DELETE_SEPARATE=1` の回は worktree の保持を見ず、MERGE_COMMAND を gh pr merge
-#      だけにする（`--delete-branch` も削除の尾も付けない）。0 と 1 以外は PR を読む前に rc 2。
-#      削除本文はコマンドへ埋め込み、マージ後の
-#      plugin 更新・除去に依存しない（merge-cleanup.sh と同じ lease 方針。公開 ff-dev-toolkit#137）
+#      付けず、取得済みの完全な repository URL を --repo に固定した `gh pr merge` の 1 コマンドだけを
+#      生成する（`DELETE_BRANCH_MODE=separate-cleanup`。同一リポジトリの非保護 head は
+#      `HEAD_DELETE=merge-cleanup` と `DELETE_BRANCH_NOTE` でマージ後の `/merge-cleanup <PR>` を案内し、
+#      fork の PR は `HEAD_DELETE=skipped-fork`）。リモート head の削除とローカル後始末は、
+#      マージ後の `/merge-cleanup` が同じ安全条件（MERGED・same-repo・head OID 照合・保護ブランチ・
+#      lease）で担当する。
+#      `FF_MERGE_DELETE_SEPARATE=1` の回は worktree の保持を見ず、非保持時も含めて MERGE_COMMAND を
+#      `gh pr merge` だけにする（`DELETE_BRANCH_MODE=separate-consumer`）。0 と 1 以外は PR を読む前に rc 2。
 #      merge 対象は取得済みの完全な repository URL を --repo へ固定する。gh v2.102.0 は明示した
 #      --repo の下でローカルの切替・削除を行わないため、後始末は /merge-cleanup へ委譲する。
-#      保持 worktree の互換経路と明示的な OID lease は維持する。件名・本文は単引用で包み、`printf '%q'` は使わない
-#      （非 UTF-8 ロケールで日本語を壊す）
+#      件名・本文は単引用で包み、`printf '%q'` は使わない（非 UTF-8 ロケールで日本語を壊す）
 #
 # precheck の出力（stdout、`KEY=値` は行頭一致。複数値のキーは行を繰り返す）:
 #   PR_NUMBER= PR_STATE= PR_IS_DRAFT= PR_HEAD_REF= PR_HEAD_OID= PR_BASE_REF= PR_TITLE=
@@ -141,16 +136,16 @@
 #   FRESH_STATUS=0|2  FRESH_REPORT=<報告へ貼る文言>  FRESH_REASON= FRESH_ACTION=（2 のとき）
 #   RERUN_FULL_GATE=no|yes|see-action  RERUN_REASON=
 #   BASE_HELD_BY=<path> HEAD_HELD_BY=<path>（別 worktree が保持しているとき）
-#   DELETE_BRANCH_MODE=delete-branch|separate-push|separate-consumer
+#   DELETE_BRANCH_MODE=delete-branch|separate-cleanup|separate-consumer
 #     保護 head では delete-branch でも --delete-branch を付けない（モード名は保持の有無だけを表す）
-#   HEAD_DELETE=lease|skipped-fork|skipped-protected
-#     lease は separate-push で同一リポジトリの非保護 head。skipped-fork は separate-push の fork / 判定不能。
-#     skipped-protected は同一リポジトリの保護 head（保持の有無を問わない。--delete-branch も削除の尾も付けない）。
+#   HEAD_DELETE=merge-cleanup|skipped-fork|skipped-protected
+#     merge-cleanup は separate-cleanup で同一リポジトリの非保護 head（マージ後の /merge-cleanup で lease 削除）。
+#     skipped-fork は separate-cleanup の fork / 判定不能。
+#     skipped-protected は同一リポジトリの保護 head（保持の有無を問わない。--delete-branch を付けず削除案内も出さない）。
 #     fork / 判定不能の delete-branch 経路も、保護名なら --delete-branch を外す（HEAD_DELETE 行は出さない）
 #   HEAD_DELETE_RESULT=skipped-protected（同一リポジトリの保護 head のとき。削除 script も同じ名前を照会せず rc 0 で同じ結果を出す）
-#   DELETE_BRANCH_NOTE=（separate-consumer のとき。削除を付けない理由）
-#   DELETE_PUSH_HOOKS=skipped|kept（lease の削除尾があるとき。kept はフック回避を外した生成）
-#   MERGE_COMMAND_BEGIN … MERGE_COMMAND_END（そのまま実行できる形。書き写さずに貼る）
+#   DELETE_BRANCH_NOTE=（separate-consumer、または HEAD_DELETE=merge-cleanup のとき。削除を付けない理由と案内）
+#   MERGE_COMMAND_BEGIN … MERGE_COMMAND_END（そのまま実行できる 1 コマンドの形。書き写さずに貼る）
 #   PRECHECK=ready|undetermined|blocked|no-target
 #
 # 終了コード（precheck）:
@@ -181,6 +176,14 @@
 #   precheck と同じ関数（scripts/lib/finish-precheck-security-record.sh）で SECURITY_RECORD_GATE= を判定する。
 #   終了コード: 0 = recorded / not-required / off、1 = missing（理由と書き方の案内を stderr へ）、
 #   2 = 判定不能・引数の誤り（ファイル不在・git 外など）。
+#
+# clean-gate（clean な detached worktree でゲートを実行し gate-record を返す 1 コマンド入口。Issue `#3074`）:
+#   元作業ツリーに触れず、$TMPDIR 外の永続領域（既定 ${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/worktrees/clean-gate）
+#   へ HEAD の detached worktree を作り、同梱 MCP（mcp/package.json があるとき）を npm ci で整備してゲートを実行する。
+#   gate-record は worktree 外のセッションディレクトリへ保持し、finish.sh precheck <PR> --gate-record <パス> へ
+#   そのまま渡せるパスと安全な後始末コマンドを出力する。本体は lib/finish-clean-gate.sh。
+#   終了コード: ゲート起動後の終了コードをそのまま伝搬（0 成功 / 非 0 ゲート失敗）、
+#   2 = 前提崩れ・異常系（$TMPDIR 配下・リポジトリ内指定の拒否、worktree 作成失敗、npm ci 失敗、引数不正）。
 #
 # cleanup: PR の実在と gh の到達を確かめてから scripts/merge-cleanup.sh へ委譲する（終了コードは
 #   委譲先のまま: 0 完了 / 1 中断 / 2 PARTIAL）。未コミット変更ガードの除外指定
@@ -402,6 +405,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: finish.sh precheck <PR番号> [--subject <件名> --body <本文>] [--gate-record <記録のパス>] [--merge-method squash|merge] [--ack-unchecked <owner/repo#N>] [--ack-post-merge <owner/repo#N> --ack-post-merge-reason <理由>]
        finish.sh security-record --body-file <パス> [--base <ref>]
+       finish.sh clean-gate [--worktree-root <DIR>] [--gate-record <絶対パス>] [--pr <PR番号>] [--gate-cmd <コマンド>] [-- <ゲート引数...>]
        finish.sh cleanup [--dry-run] [--verbose] <PR番号>
        finish.sh knowledge-commit add [--claim <文書>] [--ace-playbook <PLAYBOOK>] [--pr <PR番号> | --issue <Issue番号>] --source ace|obs --id <ID> --summary <要約> [--category <c>] [--type <t>] -- <path>...
        finish.sh knowledge-commit commit [--pr <PR番号> | --issue <Issue番号>] [--type <t>] [--force]
@@ -720,6 +724,24 @@ case "$cmd" in
     unset _finish_precheck_loading _finish_precheck_loaded _finish_precheck_security_record_loaded
     cmd_security_record "$@" ;;
   cleanup) cmd_cleanup "$@" ;;
+  clean-gate)
+    need_bundled lib/abs-path.sh
+    assert_bundled_shebang_lf "$plugin_root/scripts/lib/abs-path.sh"
+    # shellcheck source=lib/abs-path.sh
+    . "$plugin_root/scripts/lib/abs-path.sh" || die_env "abs-path helper を読めません" "ff-dev-toolkit を再導入してから呼び直す"
+    need_bundled lib/wsl-notice.sh
+    assert_bundled_shebang_lf "$plugin_root/scripts/lib/wsl-notice.sh"
+    # shellcheck source=lib/wsl-notice.sh
+    . "$plugin_root/scripts/lib/wsl-notice.sh" || die_env "wsl-notice helper を読めません" "ff-dev-toolkit を再導入してから呼び直す"
+    cg_lib="$plugin_root/scripts/lib/finish-clean-gate.sh"
+    need_bundled lib/finish-clean-gate.sh
+    assert_bundled_shebang_lf "$cg_lib"
+    _finish_clean_gate_loading=1; _finish_clean_gate_loaded=0
+    # shellcheck source=lib/finish-clean-gate.sh
+    . "$cg_lib" || die_env "clean-gate 構成ファイルを読み込めません" "ff-dev-toolkit を再導入してから呼び直す"
+    [[ "$_finish_clean_gate_loaded" == "1" ]] || die_env "clean-gate 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから呼び直す"
+    unset _finish_clean_gate_loading _finish_clean_gate_loaded
+    cmd_clean_gate "$@" ;;
   knowledge-commit)
     kc_lib="$plugin_root/scripts/lib/finish-knowledge-commit-functions.sh"
     need_bundled lib/finish-knowledge-commit-functions.sh

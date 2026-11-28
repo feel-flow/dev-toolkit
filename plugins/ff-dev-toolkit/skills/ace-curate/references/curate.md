@@ -91,7 +91,57 @@ default_ref="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD)" || {
 }
 [[ "$default_ref" == origin/* ]] || { echo "default branch ref が不正です: $default_ref" >&2; exit 1; }
 default_branch="${default_ref#origin/}"
-[[ -z "$(git status --porcelain --untracked-files=all)" ]] || { echo "PLAYBOOK 追記前に作業ツリーを clean にしてください" >&2; exit 1; }
+_curate_dirty="$(git status --porcelain --untracked-files=all)" || {
+  echo "作業ツリーの状態を確認できません（git status が失敗。PLAYBOOK 追記前に状態を確認してください）" >&2
+  exit 1
+}
+if [[ -n "$_curate_dirty" ]]; then
+  _curate_plans_only=0
+  _curate_plans_list=""
+  if _curate_plans_list="$( ( git status --porcelain -z --untracked-files=all 2>&1 && printf '__FF_STATUS_OK__\0' ) | {
+    _c_ok=1
+    _c_found=0
+    _c_saw_ok=0
+    _c_list=""
+    _c_nl=$'\n'
+    while IFS= read -r -d '' _c_rec || [[ -n "$_c_rec" ]]; do
+      if [[ "$_c_saw_ok" -eq 1 ]]; then _c_ok=0; continue; fi
+      if [[ "$_c_rec" == "__FF_STATUS_OK__" ]]; then _c_saw_ok=1; continue; fi
+      if [[ "$_c_rec" == '?? .claude/plans/'?*'.md' ]]; then
+        _c_rel="${_c_rec#'?? .claude/plans/'}"
+        if [[ "$_c_rel" == */* || "$_c_rel" == *[[:cntrl:]]* ]]; then
+          _c_ok=0
+        else
+          _c_found=1
+          if [[ -n "$_c_list" ]]; then
+            _c_list="${_c_list}${_c_nl}${_c_rec}"
+          else
+            _c_list="$_c_rec"
+          fi
+        fi
+      else
+        _c_ok=0
+      fi
+    done
+    [[ "$_c_saw_ok" -eq 1 && "$_c_ok" -eq 1 && "$_c_found" -eq 1 ]] || exit 1
+    printf '%s\n' "$_c_list"
+  })"; then
+    _curate_plans_only=1
+  fi
+  if [[ "$_curate_plans_only" -eq 1 ]]; then
+    {
+      echo "PLAYBOOK 追記前に作業ツリーを clean にしてください（未追跡の計画書 .claude/plans/*.md のみ残存）"
+      printf '%s\n' "$_curate_plans_list" | sed 's/^/  /'
+      echo "計画書はリポジトリの方針で版管理の対象であり、.gitignore へは追加しません。"
+      echo "次のどちらかを選んでください:"
+      echo "  (1) この作業の計画書なら、commit に含めてから再実行する"
+      echo "  (2) 別の作業の計画書なら触れずに、最新 origin/${default_branch} の clean な detached worktree で知見を追記する"
+    } >&2
+  else
+    echo "PLAYBOOK 追記前に作業ツリーを clean にしてください" >&2
+  fi
+  exit 1
+fi
 if ! _fetch_err="$(git fetch origin "+refs/heads/${default_branch}:refs/remotes/origin/${default_branch}" 2>&1 >/dev/null)"; then
   _fetch_err="$(sed -E 's#(://)[^/[:space:]]*@#\1***@#g' <<<"${_fetch_err:-（原因は出力されませんでした）}")"
   echo "origin/${default_branch} を取得できません（stale 値で版を確定しない。認証・通信・remote 設定を確認）: ${_fetch_err}" >&2

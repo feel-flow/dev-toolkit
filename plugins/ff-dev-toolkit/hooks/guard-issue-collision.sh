@@ -74,14 +74,21 @@ note() { # <本文>
   exit 0
 }
 
-deny_collision() { # <詳細>
+deny_collision() { # <詳細> [<書き換え案>]
+  local detail="$1" rewrite="${2-}" guidance
+  if [ -n "$rewrite" ]; then
+    guidance="別の作業が同じ Issue を進めている可能性があります。見つかった PR とブランチを確かめてから、続ける場合の書き換え案（止めたコマンドの直前へ FF_ISSUE_COLLISION_ACK=1 を付けた形）で再実行してください:
+${rewrite}"
+  else
+    guidance="別の作業が同じ Issue を進めている可能性があります。見つかった PR とブランチを確かめてから、続けるなら止めたコマンドの直前へ FF_ISSUE_COLLISION_ACK=1 を付けて再実行してください。"
+  fi
   deny "⚠️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: 同じ Issue を閉じる open PR、または同じ番号のリモートブランチが見つかりました。この Bash 呼び出しは未実行です。
-${1}
-別の作業が同じ Issue を進めている可能性があります。見つかった PR とブランチを確かめてから、続けるなら区間先頭へ FF_ISSUE_COLLISION_ACK=1 を付けて再実行してください。
+${detail}
+${guidance}
 ガード全体の無効化: FF_DEV_TOOLKIT_SKIP=issue-collision。" \
     issue-collision tests/lib/issue-collision-scan.sh \
     "同じ Issue を閉じる open PR、または同じ番号のリモートブランチが既にあるため、ブランチ作成または PR 作成を止めました" \
-    "見つかった PR 番号とリモートブランチ名を確かめる。続けるときはその区間の先頭へ FF_ISSUE_COLLISION_ACK=1 を付ける（無効化は FF_DEV_TOOLKIT_SKIP=issue-collision）"
+    "見つかった PR 番号とリモートブランチ（最後のコミット作成者・worktree 有無）を確かめる。続けるときは書き換え案のとおり止めたコマンドの直前へ FF_ISSUE_COLLISION_ACK=1 を付けて再実行する（無効化は FF_DEV_TOOLKIT_SKIP=issue-collision）"
 }
 
 rc=0
@@ -118,6 +125,8 @@ case "$line" in
   note) note "ℹ️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: ${rest%%$'\n'*}" ;;
   deny)
     detail=""
+    rewrite=""
+    has_rewrite=0
     while IFS= read -r row; do
       [ -n "$row" ] || continue
       case "$row" in
@@ -125,8 +134,31 @@ case "$line" in
 " ;;
         'pr '*) detail="${detail}open PR #${row#pr }
 " ;;
-        'branch '*) detail="${detail}リモートブランチ ${row#branch }
+        'branch '*)
+          bpayload="${row#branch }"
+          bname="${bpayload%%$'\t'*}"
+          bauthor=""
+          bwt=""
+          case "$bpayload" in
+            *$'\t'*)
+              brest="${bpayload#*$'\t'}"
+              bauthor="${brest%%$'\t'*}"
+              case "$brest" in
+                *$'\t'*) bwt="${brest#*$'\t'}" ;;
+              esac ;;
+          esac
+          [ -n "$bauthor" ] || bauthor="不明"
+          [ -n "$bwt" ] || bwt="不明"
+          detail="${detail}リモートブランチ ${bname}（最後のコミット作成者: ${bauthor} / worktree: ${bwt}）
 " ;;
+        'rewrite '*)
+          if [ "$has_rewrite" -eq 1 ]; then
+            rewrite="${rewrite}
+${row#rewrite }"
+          else
+            rewrite="${row#rewrite }"
+            has_rewrite=1
+          fi ;;
         'side pr-query-failed') detail="${detail}PR の照会は失敗しましたが、ブランチの実在は確認できました。
 " ;;
         'side branch-query-failed') detail="${detail}ブランチの照会は失敗しましたが、PR の実在は確認できました。
@@ -136,6 +168,6 @@ case "$line" in
 $rest
 EOF
     [ -n "$detail" ] || detail="一致の詳細を取り出せませんでした。"
-    deny_collision "$detail" ;;
+    deny_collision "$detail" "$rewrite" ;;
   *) note "ℹ️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: 走査結果を解釈できないため、止めずに通しました。" ;;
 esac

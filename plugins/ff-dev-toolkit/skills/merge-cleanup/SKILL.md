@@ -64,7 +64,7 @@ MCP: 取得値: MCP で同じ PR の state / head / base / fork / OID と merged
 
 - **処理と環境変数**: [references/steps.md](references/steps.md)（MERGED・same-repo・head OID・保護枝・clean 照合、リモート削除は exact ref lease 付き。削除 push は既定 `SKIP_SIMPLE_GIT_HOOKS=1 HUSKY=0`、`FF_DELETE_PUSH_SKIP_HOOKS=0` のみ解除）。
 - **switch なし掃除モード**: 呼び出し元が base でも PR head でもないブランチ（または detached の linked worktree）にいる場合、switch・pull せず `git fetch origin <base>:<base>` のみ試行し、リモート削除・`[gone]` 掃除・worktree 削除・トランスクリプト回収・取り残し検証を続行する（dirty でも中断しない）。
-- **base / head が他 worktree に保持されている場合**: `finish.sh precheck` は `--delete-branch` を外し、`--repo` URL 固定で merge 後に ref を lease 削除して `HEAD_DELETE_RESULT` を別項目で報告する（[Git Workflow ステップ 8](../../docs-template/05-operations/deployment/git-workflow.md#ステップ8-マージmerge)）。他セッションの worktree は削除せず報告のみ。
+- **base / head が他 worktree に保持されている場合**: `finish.sh precheck` は `--delete-branch` を外し、削除本文も埋め込まない `--repo` URL 固定の merge 1 コマンドだけを生成する（`DELETE_BRANCH_MODE=separate-cleanup`・`HEAD_DELETE=merge-cleanup`）。マージ後のリモート head 削除は本スキルが head OID 照合の lease 付きで行い、別 OID へ進んでいれば保全する（[Git Workflow ステップ 8](../../docs-template/05-operations/deployment/git-workflow.md#ステップ8-マージmerge)）。他セッションの worktree は削除せず報告のみ。
 
 ## `--delete-branch` の部分失敗の読み方とリモート個別削除
 

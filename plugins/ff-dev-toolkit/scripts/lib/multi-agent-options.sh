@@ -77,6 +77,9 @@ REVIEW_EVIDENCE=false
 REVIEW_EVIDENCE_PRIOR=""
 REVIEW_EVIDENCE_PARENT=""
 REVIEW_EVIDENCE_START=""
+CONTINUED_PLAN_FROM_EVIDENCE=false
+CONTINUED_PRECHECK_CACHE=""
+CONTINUED_EVIDENCE_SHA256=""
 # --evidence の producer（review-evidence.py）を開始時に読んだバイト列と、その sha256。
 # pin_review_evidence_producer が埋め、begin / finish はどちらもこのバイト列を実行する。
 REVIEW_EVIDENCE_PRODUCER_PATH=""

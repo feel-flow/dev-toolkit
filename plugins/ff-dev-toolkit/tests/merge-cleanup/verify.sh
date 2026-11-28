@@ -11,6 +11,7 @@
 # 空振り検出: msys で ignored のリンクを外す工程を除いた mutant は、long-paths.sh の「worktree remove の時点のリンク数」が 1 になって赤になる（リンクを数えられない回は印の行で 0 にならない）。Windows の実機では windows-junctions.sh の outside の回が参照先の keep.txt の消失で、pnpm の回が単独でも「Directory not empty」で赤になる。残ったリンクの確認を除いた mutant は long-paths.sh の hidden-untracked の回が赤にする。ジャンクションを作れない回と、登録の照合が実行前に当たらない回も赤（2026-10-31 実測、Issue `#2557`）。
 # 空振り検出: 入口の「ファイルが無い」分岐を外した写しを与えると、「構成ファイルを読めない入口が削除前に止まっていない（mode=missing）」の 1 件だけが赤になる（2026-10-21 実測。成功は残り全部。判定は exit 1 のまま、針「がありません」が外れ、次の分岐の「が 0 バイトです」になる。削除へは進まない）。
 # 空振り検出: merge-cleanup-local.sh の WT_MERGED_MATCH != 1 ガードを `if false; then` に無効化した変異では、46.3 / 46.3b / 46.8 / 46.11a (GUARDS_OK=0) / 46.11b (先祖 OID 不一致) / 46.11c (mutant 対照) の 6 件が失敗し rc=1 になる（2026-11-14 macOS 実測、`#2791`）。
+# 空振り検出: 未追跡計画書ガード案内（32.13a〜32.13h、Issue `#3034`）は、計画書のみ（空白・日本語名・core.quotePath=true・status.showUntrackedFiles=no 含む）・検出パス限定除外による Step 3 保護・単引用符含む既存除外値の安全引用・外ファイル / 非 .md / サブディレクトリ / `.md` 単体 / staged / stderr 警告の fail-closed を固定し、`guarded_status_untracked_plans_only` を常時偽にする変異写し（32.13h）で 2 択が消えることを本 suite 内で常時実測する（2026-11-27 macOS 実測）。
 # worktree一覧の不在・空・警告とremote照合失敗はfixtureでskip理由と残存を実測する。
 #
 # 一時 git リポジトリ（bare origin + clone）と mock gh で以下を検証する:
@@ -117,6 +118,10 @@
 #            変更を持ち越して完走する（実運用の中心経路）
 #      32.5e stderr の無い status 失敗でも「詳細不明」の診断を出して中断する
 #      32.7d base 所有 worktree のガード status だけが失敗する経路は Step 3 で中断する
+#      32.13 (Issue `#3034`) 未追跡の計画書（.claude/plans/*.md）だけで止まるとき（Step 1 / Step 3）は
+#            版管理方針と 2 択（commit に含める／検出パス限定の FF_MERGE_CLEANUP_IGNORE_PATHS で除外、
+#            ff_shell_quote で安全引用）を名指しし、空白・日本語名・status.showUntrackedFiles=no に対応、
+#            外ファイル・非 .md・サブディレクトリ・`.md` 単体・staged・stderr 警告時は従来案内のみとする（変異対照 32.13h 含む）
 #      なお guarded_status の正の :(top) pathspec は、現行 git（2.49 実測）では
 #      外しても挙動が変わらないため本 suite では回帰検出できない。古いバージョン差に
 #      対する防御として実装側コメントに理由を残してある（テスト不在 = 不要ではない）。

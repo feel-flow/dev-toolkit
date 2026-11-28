@@ -2,7 +2,7 @@
 # finish/verify.sh から呼ぶ。保護ブランチの head は生成コマンドでも削除 script でも消えない。
 # headRefOid は origin の develop の実 OID にする。別 OID だと削除 script が
 # preserved-different-oid で ref を残し、保護を外しても緑になる。
-# gh stub は --delete-branch があると origin の対象 ref を消す。尾だけを落としても
+# gh stub は --delete-branch があると origin の対象 ref を消す。削除案内だけを落としても
 # --delete-branch が残っていれば develop が消えて赤になる。
 
 _ff_finish_protected_head_cases() {
@@ -71,8 +71,9 @@ GH
     && has_line "$OUT" "HEAD_DELETE_RESULT=skipped-protected" \
     && has_line "$OUT" "DELETE_BRANCH_MODE=delete-branch" \
     && has_text "$p_cmd" "gh pr merge" && ! has_text "$p_cmd" "--delete-branch" \
-    && ! has_text "$p_cmd" "ff-delete-merged-head" && ! has_text "$OUT" "HEAD_DELETE=lease"; then
-    ok "P1: head=develop で保持が無ければ --delete-branch も削除の尾も付けない"
+    && ! has_text "$p_cmd" "ff-delete-merged-head" && ! has_text "$p_cmd" "bash -c" \
+    && ! has_text "$OUT" "DELETE_BRANCH_NOTE=" && ! has_line "$OUT" "HEAD_DELETE=merge-cleanup"; then
+    ok "P1: head=develop で保持が無ければ --delete-branch も /merge-cleanup 削除案内も付けない"
   else
     bad "P1: 保護 head の生成が違う（rc=${RC}）: ${OUT} / ${ERR}"
   fi
@@ -91,12 +92,13 @@ GH
   g -C "$WORK" worktree add -q "$TMP/wt-protect-develop" develop
   run_finish "$WORK" precheck 7
   p_cmd="$(printf '%s\n' "$OUT" | awk '/^MERGE_COMMAND_BEGIN$/ { c=1; next } /^MERGE_COMMAND_END$/ { c=0 } c')"
-  if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-push" \
+  if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-cleanup" \
     && has_line "$OUT" "HEAD_HELD_BY=" && has_line "$OUT" "HEAD_DELETE=skipped-protected" \
     && has_line "$OUT" "HEAD_DELETE_RESULT=skipped-protected" \
     && ! has_text "$p_cmd" "--delete-branch" && ! has_text "$p_cmd" "ff-delete-merged-head" \
-    && ! has_line "$OUT" "HEAD_DELETE=lease"; then
-    ok "P2: develop を別 worktree が保持していても削除の尾を付けない"
+    && ! has_text "$p_cmd" "bash -c" && ! has_text "$OUT" "DELETE_BRANCH_NOTE=" \
+    && ! has_line "$OUT" "HEAD_DELETE=merge-cleanup"; then
+    ok "P2: develop を別 worktree が保持していても削除も /merge-cleanup 削除案内も付けない"
   else
     bad "P2: 保持中の保護 head の生成が違う（rc=${RC}）: ${OUT} / ${ERR}"
   fi
@@ -113,10 +115,12 @@ GH
 
   PR_CROSS=true write_pr_json "Closes #${PRN}" '[]'
   run_finish "$WORK" precheck 7
-  if [ "$RC" -eq 0 ] && has_line "$OUT" "HEAD_DELETE=skipped-fork" \
+  if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-cleanup" \
+    && has_line "$OUT" "HEAD_DELETE=skipped-fork" \
     && ! has_line "$OUT" "HEAD_DELETE=skipped-protected" \
+    && ! has_text "$OUT" "DELETE_BRANCH_NOTE=" \
     && ! has_text "$OUT" "ff-delete-merged-head" && has_text "$ERR" "fork の PR"; then
-    ok "P3: fork の head 名が develop でも skipped-fork のまま削除を生成しない"
+    ok "P3: fork の head 名が develop でも skipped-fork のまま削除案内を出さない"
   else
     bad "P3: fork × 保護名の生成が違う（rc=${RC}）: ${OUT} / ${ERR}"
   fi
@@ -168,17 +172,6 @@ GH
   fi
   unset PR_CROSS
   write_pr_json "Closes #${PRN}" '[]'
-
-  # bash -c 埋め込み形（BASH_SOURCE が空）でも保護名は照会せずに skipped-protected で返す
-  p_rc=0
-  p_out="$(bash -c "$(cat "$PLUGIN_ROOT/scripts/lib/finish-delete-merged-head.sh")" ff-delete-merged-head "$WORK" develop "$p_develop" 2>"$p_err")" || p_rc=$?
-  p_after="$(g --git-dir="$TMP/origin.git" rev-parse --verify refs/heads/develop 2>/dev/null || true)"
-  if [ "$p_rc" -eq 0 ] && [ "$p_out" = "HEAD_DELETE_RESULT=skipped-protected" ] && [ "$p_after" = "$p_develop" ]; then
-    ok "P4a: bash -c 埋め込み形でも develop は skipped-protected で残る"
-  else
-    bad "P4a: 埋め込み形の保護が違う（rc=${p_rc} out=${p_out} after=${p_after}）: $(cat "$p_err")"
-    g --git-dir="$TMP/origin.git" update-ref refs/heads/develop "$p_develop"
-  fi
 
   for p_branch in develop main master staging/x release/1.0; do
     p_rc=0

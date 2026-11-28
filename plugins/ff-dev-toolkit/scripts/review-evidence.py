@@ -44,6 +44,11 @@ def load(path):
     return json.loads(Path(path).read_text(encoding='utf-8'))
 
 
+def load_with_digest(path):
+    raw = Path(path).read_bytes()
+    return json.loads(raw.decode('utf-8')), hashlib.sha256(raw).hexdigest()
+
+
 def write(path, value):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -233,19 +238,61 @@ def verify(record, args, historical=False):
     return coverage
 
 
+def is_safe_token(value):
+    return (bool(value) and value not in ('.', '..')
+            and all(c in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-'
+                    for c in value))
+
+
+def extract_owners(record, seen=None):
+    """Return ordered {perspective: [cli, ...]} from a review evidence lineage."""
+    seen = set() if seen is None else set(seen)
+    if not isinstance(record, dict) or record.get('schema') != 1:
+        raise ValueError('missing/unknown review evidence schema')
+    rid = record['id']
+    if not isinstance(rid, str) or not rid:
+        raise ValueError('invalid review evidence id')
+    if rid in seen:
+        raise ValueError('cyclic review evidence')
+    seen.add(rid)
+    plan = record['plan']
+    if (not isinstance(plan, list) or not plan
+            or any(not isinstance(task, str) for task in plan)
+            or len(set(plan)) != len(plan)):
+        raise ValueError('review evidence has missing/duplicate planned tasks')
+    parent = record.get('parent')
+    if parent is not None:
+        if not isinstance(parent, dict):
+            raise ValueError('invalid parent review evidence')
+        owners = extract_owners(parent, seen)
+    else:
+        owners = {}
+    current = {}
+    for task in plan:
+        parts = task.split(':')
+        if len(parts) != 2 or not all(is_safe_token(part) for part in parts):
+            raise ValueError('invalid planned task in review evidence: ' + task)
+        cli, perspective = parts
+        current.setdefault(perspective, []).append(cli)
+    owners.update(current)
+    return owners
+
+
 def main():
     # The producer runs this file from bytes pinned at start, fed on stdin (`python3 -I -`),
     # where argv[0] is '-'; keep usage messages naming the file in both forms.
     parser = argparse.ArgumentParser(prog='review-evidence.py', description=__doc__)
-    parser.add_argument('action', choices=['begin', 'finish', 'verify'])
+    parser.add_argument('action', choices=['begin', 'finish', 'verify', 'owners'])
     parser.add_argument('--file', required=True)
-    parser.add_argument('--output', required=True)
+    parser.add_argument('--output', default='')
     parser.add_argument('--base', default='')
     parser.add_argument('--plan', default='')
     parser.add_argument('--main', default='')
     parser.add_argument('--results', default='')
     parser.add_argument('--prior', default='')
     parser.add_argument('--parent', default='')
+    parser.add_argument('--parent-sha256', default='')
+    parser.add_argument('--print-sha256', action='store_true')
     parser.add_argument('--required', default='')
     parser.add_argument('--prior-required', default='')
     # begin / finish only (verify ignores both). Digest of the producer bytes the
@@ -255,12 +302,31 @@ def main():
     # Digest of integrated-report.md taken right after the orchestrator generated it.
     parser.add_argument('--report-sha256', default='')
     args = parser.parse_args()
+    if args.action != 'owners' and not args.output:
+        parser.error('the following arguments are required: --output')
     if args.action != 'verify':
         sha256_arg(args.producer_sha256, 'producer digest')
         sha256_arg(args.report_sha256, 'report digest')
+        sha256_arg(args.parent_sha256, 'parent digest')
+    if args.action == 'owners':
+        record, file_digest = load_with_digest(args.file)
+        owners = extract_owners(record)
+        if args.print_sha256:
+            print('sha256:' + file_digest)
+        for perspective, clis in owners.items():
+            for cli in clis:
+                print(cli + ':' + perspective)
+        return
     if args.action == 'begin':
         prior = load(args.prior) if args.prior else None
-        parent = load(args.parent) if args.parent else None
+        if args.parent:
+            parent, parent_digest = load_with_digest(args.parent)
+            if args.parent_sha256 and parent_digest != args.parent_sha256:
+                raise ValueError('continued review evidence changed between plan and begin')
+        else:
+            if args.parent_sha256:
+                raise ValueError('parent digest requires --parent')
+            parent = None
         if prior:
             verify(prior, args)
         if parent:

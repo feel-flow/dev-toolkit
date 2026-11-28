@@ -501,6 +501,7 @@ changelog-fragments/cases/footer.sh
 changelog-fragments/cases/parallel-branches.sh
 changelog-public-tags-selftest/verify.sh
 claude-hooks-path/verify.sh
+clean-gate/verify.sh
 decision-tree/verify.sh
 docs-gates-runtime/ci-example-cases.sh
 effort-contract/verify.sh
@@ -513,6 +514,7 @@ guard-checkout-restore/verify.sh
 guard-default-branch-commit/verify.sh
 guard-exit-code/git-write-chain.sh
 guard-gate-in-flight/verify.sh
+guard-issue-collision/verify.sh
 guard-review-in-flight/lane-private-cases.sh
 guard-review-in-flight/verify.sh
 knowledge-delivery/verify.sh
@@ -562,6 +564,7 @@ shared-version-convergence/cases/adr-collision.sh
 shared-version-convergence/cases/base-guard-fetch-stderr.sh
 shared-version-convergence/cases/claim-helper-failures.sh
 shared-version-convergence/cases/claim-root.sh
+shared-version-convergence/cases/curate-plans-guard.sh
 shared-version-convergence/cases/merge-races.sh
 shared-version-convergence/verify.sh
 stop-block-contract/verify.sh

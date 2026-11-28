@@ -216,7 +216,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 
 - `FF_EXIT_CODE_GUARD_GATES`（終了コードガードへ追加する導入先ゲート。改行区切りの literal command prefix。hook プロセスの環境へ export する。未設定時は既定互換）
 
-- `FF_DEV_TOOLKIT_STATE_DIR`（工数の実測記録、Antigravity 管理クローンと `auto-update` の日次スタンプ、finish.sh cleanup のログの親。既定 `$HOME/.config/ff-dev-toolkit`）
+- `FF_DEV_TOOLKIT_STATE_DIR`（工数の実測記録、Antigravity 管理クローンと `auto-update` の日次スタンプ、finish.sh cleanup のログおよび finish.sh clean-gate の既定 worktree 親。既定 `$HOME/.config/ff-dev-toolkit`）
 - `FF_DEV_TOOLKIT_UPDATE_TTL_NOTIFIED`
 - `FF_LONG_GATE_FOREGROUND_TIMEOUT_MS`
 - `FF_REVIEW_ROUND_LIMIT`（レビュー巡回の上限。既定 2、0 で無効）
@@ -239,7 +239,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_MERGE_CLEANUP_PROTECT_BRANCHES`
 - `FF_MERGE_CLEANUP_TRANSCRIPTS`
 - `FF_MERGE_CLEANUP_TRANSCRIPT_ARCHIVE_DIR`
-- `FF_MERGE_DELETE_SEPARATE`（`1` のとき `finish.sh precheck` は `gh pr merge` だけを出し、ブランチ削除を付けない。未設定と `0` は従来どおり）
+- `FF_MERGE_DELETE_SEPARATE`（`1` のとき `finish.sh precheck` は worktree の保持を見ず、`gh pr merge` だけを出し `--delete-branch` を付けない。未設定と `0` は非保持時のみ `--delete-branch` を付け、別 worktree 保持時は `gh pr merge` だけを出して `/merge-cleanup` を案内する）
 - `FF_MULTI_AGENT_IGNORE_PATHS`
 - `FF_MULTI_AGENT_LOAD_PER_CORE`（`multi-agent.sh` がレーン起動前に load average と比べる閾値の係数。閾値は論理コア数 × 係数、既定 10、`0` で負荷判定を無効化）
 - `FF_POST_MERGE_PATHS`（`finish.sh precheck` のマージ後工程の判定で見るパス。`:` 区切りの glob。`FF_POST_MERGE_TERMS` と対で設定し、両方未設定なら判定しない）
@@ -315,7 +315,6 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_FIXTURE_PART`
 - `FF_FIXTURE_SEAM`
 - `FF_FROM`
-- `FF_GATE_RECORD`
 - `FF_GATE_START_BRANCH`
 - `FF_GATE_START_EPOCH`
 - `FF_GATE_START_HEAD`
@@ -351,6 +350,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_PIPEFAIL_GREP_Q_AWK`
 - `FF_PIPEFAIL_GREP_Q_GIT`
 - `FF_PLUGIN_DESC_EXEMPTIONS`
+- `FF_PLUGIN_DESC_EXTERNAL_GITHUB`
 - `FF_PLUGIN_DESC_GREP`
 - `FF_PLUGIN_DESC_NON_ENUM`
 - `FF_PLUGIN_DESC_ROOT`
@@ -378,8 +378,8 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_RETRO_PROFILE`
 - `FF_RETRO_SELFTEST_JOBS`
 - `FF_RG_STDIN_AWK`
-- `FF_RUN_ALL_ALLOW_DIRTY`
 - `FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS`
+- `FF_RUN_ALL_ALLOW_TMPDIR_ROOT`（一時領域配下リポジトリルートの起動ガードを隔離 fixture 等で明示解除する内部オプトアウト。`1` のみ有効）
 - `FF_RUN_ALL_CHANGED_FILES_FROM`（試算モードへ渡す変更一覧のファイル。変更ベースの部分ゲートの指定があるときだけ読む。`FF_RUN_ALL_SELECT_ONLY=1` と組でだけ使え、試算モードでない回に与えると全件へ倒す）
 - `FF_RUN_ALL_CHECK_REGISTRATION`
 - `FF_RUN_ALL_DUMP_DECLARATIONS`
@@ -394,7 +394,6 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_RUN_ALL_LOAD_SAMPLE`（起動時負荷の検査用注入口）
 - `FF_RUN_ALL_MCP_DIR`
 - `FF_RUN_ALL_MCP_NODE_MODULES`
-- `FF_RUN_ALL_NESTED`
 - `FF_RUN_ALL_PROBE_LOG`
 - `FF_RUN_ALL_PROBE_RENDEZVOUS`
 - `FF_RUN_ALL_SELECT_ONLY`（`1` で変更ベースの選択だけを `select-only:` 行で出し、suite を回さず記録もせずに終わる試算モード。`tests/changed-select/simulate.sh` が使う）
@@ -500,6 +499,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_DEV_TOOLKIT_UPDATE_TTL_FAIL`
 - `FF_DEV_TOOLKIT_UPDATE_TTL_OK`
 - `FF_EFFORT_ACTUAL_GUARD_MAX_ISSUES`
+- `FF_GATE_RECORD`
 - `FF_JEV`
 - `FF_JEV_DECISION_LOG`
 - `FF_JEV_ENABLED`
@@ -524,7 +524,9 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_REVIEW_OUTPUT_SUGGESTING`（出力境界の案内が、案内先の再検査から同じ案内を重ねて出さないための内部フラグ。利用者が設定する値ではない）
 - `FF_ROOT_SIDECAR_NAME`
 - `FF_ROOT_SIDECAR_PATH`
+- `FF_RUN_ALL_ALLOW_DIRTY`
 - `FF_RUN_ALL_ALLOW_SKIP`
+- `FF_RUN_ALL_NESTED`
 - `FF_GROK_PROFILE`（Grok適用イベント検証の内部受渡し）
 - `FF_GROK_TREE`（物理checkoutの内部受渡し）
 - `FF_GROK_CHECK_GRANTS`（非inline implementとの検査分岐）

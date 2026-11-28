@@ -163,9 +163,9 @@ MCP: 取得値: MCPで全 comments id/body と report marker。形式: 全 page 
 <!--76dcdf137fab83c4-->
 MCP: 取得値: MCPでPR title/headRefOid。形式: title 原文の構造化引数。渡し先: update_pull_request.title → fresh後読 → precheck。不足時: MCP 必須不足は停止。
 
-gh 経路は `MERGE_COMMAND_BEGIN`〜`END` を**書き写さない**（2b は何も保証しなくなる）でそのまま**単独の Bash 呼び出しで実行**する（`cd`・リダイレクト・変数・終了コード受け・読み戻しを混ぜず、読み戻しは別呼び出しで行う）。MCP 経路は[6 引数契約](references/merge-gate.md#mcp-merge)、merge commit 規約時は全 precheck に `--merge-method merge`（[方式](references/merge-gate.md#merge-method)）、`HEAD_DELETE_RESULT` と非 0 は [Git Workflow ステップ 8](../../docs-template/05-operations/deployment/git-workflow.md#ステップ8-マージmerge) に従う。
+gh 経路は `MERGE_COMMAND_BEGIN`〜`END` を**書き写さない**（2b は何も保証しなくなる）でそのまま**単独の Bash 呼び出しで実行**する（`cd`・リダイレクト・変数・終了コード受け・読み戻しを混ぜず、読み戻しは別呼び出しで行う）。MCP 経路は[6 引数契約](references/merge-gate.md#mcp-merge)、merge commit 規約時は全 precheck に `--merge-method merge`（[方式](references/merge-gate.md#merge-method)）、別 worktree 保持時のリモート head 削除はマージ後の `/merge-cleanup` で行う（[Git Workflow ステップ 8](../../docs-template/05-operations/deployment/git-workflow.md#ステップ8-マージmerge)）。
 
-<!--8e5705561c74af25-->
+<!--eee47644d63107ef-->
 MCP: 取得値: MCPで最終 headRefOid と元 subject/body。形式: merge_pull_request の6引数。渡し先: 同じ TARGET_REPO/PR/方式のMCP merge → fresh merged/state。不足時: MCP 必須不足は停止。
 
 ### 8. 完了報告と read-back

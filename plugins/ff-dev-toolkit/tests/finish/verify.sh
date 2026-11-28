@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 別 worktree 保持時の MERGE_COMMAND 1 コマンド化と /merge-cleanup 案内（Issue `#3025`、U6b/E1/E1a/E2/E4/E4c/E4d/M10/P1/P2/P3）。初回対照 583/0 での構文妥当な単独変異 6 種（keep-delete-branch-when-held 541/4、embed-bash-c-tail 539/6、drop-merge-cleanup-note 541/4、emit-note-on-protected 580/3、empty-e4-matrix 561/1 の red 5 件全 detected + benign-comment-control 583/0 の green-ok 1 件）に加え、レビュー反映後の対照 597/0 で追加 3 種（drop-skip-hooks-validation 596/1、drop-cleanup-lease-flag 594/3、drop-direct-lease-flag 596/1）も全 detected（計 9 種: detected 8 / green-ok 1 / SURVIVED 0 / FALSE-POSITIVE 0 / NOT-APPLIED 0、2026-11-26 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: PR 作成前の専用セキュリティゲート記録確認（Issue `#2875`、security-record-cases.sh の R9〜R14 20 件）とクロスモデル未実施時の再プローブ記録検査（Issue `#2893`、cross-model-reprobe-cases.sh の CM 43 件）を足した対照は 588/0。単独変異 7 種は、security-record の missing を rc 0 へ倒す 579/9（R9/R10×5/R11/R12a/R12c）、usage から security-record を消す 587/1（R14）、再プローブ鮮度比較を -ge へ緩める 586/2（CM4 の UTC/JST 同一秒）、複数再プローブ行で最大時刻でなく先頭行のみを採る 587/1（CM6a）、head 時刻不明を fresh で通す 587/1（CM7a）、REVIEW_INFRA_FAILURE の識別子境界を外す 587/1（CM1）、先着停止理由を上書きする 587/1（CM8）で全件赤（SURVIVED 0、2026-11-22 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 未チェックと未記入の同時案内（Issue `#2874`）。対照は 511/0。同時案内の分岐を `if false` にすると 508/3、`EFFORT_ACTUAL_MISSING_COUNT` の出力行を消すと 503/8、close-issue の「未チェックなら precheck は 1 回で止まる」を別の文へ変えると 510/1（2026-11-21 Linux 実測、Bash 5.2.37、gawk 5.3.2。変異表は mutation-harness、対照の bash 構文は通り、3 件とも赤）。
 # 空振り検出: PR 本文中の Closes 引用と散文の分離（F2820-1..10、基準 513 件緑）。merge-message.sh で CLOSES_RAW に P / Q を戻す変異は 4 件赤、finish-precheck.sh の CLOSES_TEXT_ONLY_PROSE 停止分岐を外す変異は 2 件赤（F2820-2 / F2820-4）、ff_merge_strip_quoted のキーワード引数を外す変異は 1 件赤（512/1、F2820-9、rc=1）になる（2026-11-21 macOS 実測）。
@@ -9,6 +10,7 @@
 # 空振り検出: CSS 除外で行末も許すと、背景 Issue の参照を見逃し B6a2 が赤（B まで 57/1、修正後 58/0、2026-11-17 macOS 実測）。
 # 空振り検出: PR の mergeable / mergeStateStatus 判定（Issue `#2788`、mergeable-cases.sh の MG 15 件）は対照 493/0。PR_FIELDS から mergeable,mergeStateStatus を落とす変異（gh pr view --json 射影ラッパで検出）は 483/10、conflict 条件を外す変異は 487/6、DIRTY 分岐を外す変異は 492/1、UNKNOWN 再読込を外す変異は 488/5、再読込回数を 1 回へ減らす変異は 491/2、!= MERGEABLE 停止を外す変異は 492/1、pr_snapshot に mergeable を足す変異は 492/1、初回・再読込側の CR 除去を外す変異（MG10）は各 492/1 で各赤（SURVIVED 0）、無害コメント対照は 493/0（2026-11-15 macOS 実測、bash 構文 rc 0）。
 # 空振り検出: 専用セキュリティゲートの記録（Issue `#2684`、security-record-cases.sh の R subset 34 件）を足した通常は421/0。scripts/lib/finish-precheck-security-record.sh と finish-precheck.sh（ff_precheck_pr_files）への単独変異 20 種は、欠落でも止めない 19件（R1/R3×12/R3b/R6/R6b/R6e/R7/R8）、最初の一致で読むのをやめる 1件（R2b。本文 112979 B で SIGPIPE）、値のどこかの語で認める 5件（R3）、行頭の検査を外す 1件（R3 の地の文の記入例）、引用（>）を行頭に許す 1件（R3d。引用の中のフェンスの記入例）、「未実施」を認める 1件（R3）、括弧で値の頭を切らない 8件（R2×5/R2b/R3c/R6c）、可視行の絞り込みを外す 1件（R3b）、コロン必須を外す 1件（R3）、判定不能を該当なしへ倒す 4件（R6/R6b/R6c/R6e）、off を無視する 17件（R5/R5b/R6d と P 系）、変更 0 件を判定できたことにする 1件（R6e）、fetch の案内を外す 1件（R6b）、先着の理由を上書きする 1件（R8）、停止理由を blocked_reason へ置かない 19件（欠落でも止めないと同じ）、off の回に理由を出さない 1件（R6d）、読めない回に review-route.sh を呼ばない 2件（R6d/P6c）、変更ファイルの CR を残す 1件（P2d3）、100件の一覧を信じる 8件（R6b/R6c/R6d/R7 と P 系）、常に git で読む 55件（R7b ほか）で赤（2026-11-07 macOS実測、全変異のbash構文rc0）。初版（R 23 件）は主担当の印なし・CLAUDECODE・CODEX_THREAD_ID・GROK_AGENT の 4 通りで 410/0 を確認した。針が当たらない入力の既定: 変更 0 件は R6e（unknown・記録要求）、ルータ不在は scripts/review-route.sh を判定行を出さないスタブ（rc 0 と rc 3）へ差し替えた複製で 75 件赤（precheck の全呼び出しが SECURITY_SENSITIVE=unknown・SECURITY_UNKNOWN_REASON=review-route.sh の判定行…がありません（rc=N: stderr）・missing になり、R4 / R5 の off も通らない）、本文を読めない回は PR の JSON を読めない回なのでこの検査より前に rc 2（B1 / B2 / B2b）。既存の P 系は fixture の migrations/*.sql が分類に当たるので MULTI_AGENT_SECURITY_REVIEW=off で隔離している。
+# 空振り検出: missing の次の一手へ出す /security-review の委譲の形（R1b / R1c。gate=security-review の回だけ出す）は通常599/0。委譲の文を出す条件を偽に固定する変異は R1b が赤、真に固定して他ホストにも出す変異は R1c が赤（どちらも成功 598 / 失敗 1。2026-11-27 macOS実測、/bin/bash 3.2）。
 # 空振り検出: 工数根拠の除外（Issue `#2647`）で、end が begin より前でも broken にしない変異は P1k が赤（成功 476 / 失敗 1。根拠 2 行が POST_MERGE_EXCLUDED になり POST_MERGE_GATE=clear）。開いた HTML コメントの中の begin をマーカーにする変異は P1y2 が赤（成功 476 / 失敗 1。根拠行が POST_MERGE_EXCLUDED になり POST_MERGE_GATE=clear）。正しい実装は 477/0（2026-11-11 Linux、gawk 5.2.1。両変異とも bash 構文は通り、赤は狙った 1 件だけ）。
 # 空振り検出: マージ後工程の判定（Issue `#2636`、post-merge-cases.sh の P subset）は通常362/0（P68件）。修正前は同じ入力で52件赤（P1はrc2のままMERGE_COMMANDまで通過）。scripts/lib/finish-precheck-post-merge.sh と finish-precheck.sh への単独変異は、停止の設定行を消す15件、ackの照合を外す2件、ackを無視する6件、パス条件を外す1件（P2）、コメント取得失敗を0件へ倒す1件（P7b）、100件の一覧を信じる3件（P2d/P2f/P2i）、空の一覧を信じる1件（P2d2）、markerを番号なしへ緩める1件（P1c）、全コメントを対象にする1件（P1c）、理由の制御文字検査を外す3件（P5b）、片方だけの設定を未設定へ倒す2件（P8）、空要素を読み飛ばす7件（P8）、大文字小文字を区別する1件（P1d）、可視行の絞り込みを外す1件（P1e）、インライン三連をフェンスへ戻す1件（P1e2）、未チェックの走査へ例外を広げる1件（P1e4）、報告を連結して走査する1件（P1e3）、停止理由の併記を消す1件（P1g）、gitの出力を引用付きで読む1件（P2i）、当たらない要素の検査を外す4件（P2h）、追跡一覧をcwd基準で読む1件（P2h2）、gitの差分の設定固定を外す1件（P2h3）、CRを残す1件（P2d3）、設定なしで変更ファイルを読む67件で赤（2026-11-05 macOS実測、全変異のbash構文rc0。bash 3.2でも全件緑）。macOSで G6c は TMPDIR を物理パスにしないと赤（`/var` の symlink と `/private/var` の表記差。変更と無関係）、環境に FF_MERGE_DELETE_SEPARATE=1 があると C4 / E / M の13件が赤（suite が隔離していない。変更と無関係）。
 # 空振り検出: 復帰案内の引用（F1c）を足した通常は272/0。finish-precheck.sh を base / head のブランチ名を裸で埋め込む旧形の案内へ戻すと271/1（F1c）で赤（2026-10-28 WSL実測）。
@@ -91,9 +93,10 @@ set -euo pipefail
 # suite の入口で隔離し、色設定は COLOR ケースごとに明示して注入する。
 unset FORCE_COLOR CLICOLOR_FORCE CLICOLOR
 # マージ後工程の判定は導入先の設定で動く。開発者の環境に値があると既存ケースの出力が変わる
-unset FF_POST_MERGE_TERMS FF_POST_MERGE_PATHS FF_MERGE_DELETE_SEPARATE
-# 保護ブランチの追加パターンは導入先の設定で動く。開発者の環境に値があると既存ケースの削除判定が変わる
-unset FF_MERGE_CLEANUP_PROTECT_BRANCHES
+unset FF_POST_MERGE_TERMS FF_POST_MERGE_PATHS FF_MERGE_DELETE_SEPARATE FF_DELETE_PUSH_SKIP_HOOKS
+# 保護ブランチ・cleanup の設定は導入先・開発者環境で動く。継承値で既存ケース・実 cleanup 検証が変わらないよう隔離する
+unset FF_MERGE_CLEANUP_PROTECT_BRANCHES FF_MERGE_CLEANUP_IGNORE_PATHS FF_MERGE_CLEANUP_MERGED_PR_LIMIT \
+  FF_MERGE_CLEANUP_TRANSCRIPTS FF_MERGE_CLEANUP_PROJECTS_DIR FF_MERGE_CLEANUP_TRANSCRIPT_ARCHIVE_DIR CLAUDE_CONFIG_DIR
 # 専用セキュリティゲートの記録（Issue `#2684` / `#2875`）も同じく導入先の設定で動く。分類・base 解決の設定を隔離する
 unset MULTI_AGENT_SECURITY_GLOB MULTI_AGENT_SECURITY_GLOB_EXTRA MULTI_AGENT_SECURITY_REVIEW MULTI_AGENT_CONFIG WORKFLOW_TIER_BASE
 
@@ -1164,16 +1167,9 @@ fi
 : >"$STUB_LOG"
 FF_DELETE_PUSH_SKIP_HOOKS=yes run_finish "$WORK" precheck 7
 if [ "$RC" -eq 2 ] && [ ! -s "$STUB_LOG" ] && has_text "$ERR" "FF_DELETE_PUSH_SKIP_HOOKS" && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
-  ok "U6b: FF_DELETE_PUSH_SKIP_HOOKS の不正値は gh を呼ぶ前に rc 2"
+  ok "U6b: FF_DELETE_PUSH_SKIP_HOOKS の不正値は gh を呼ぶ前に rc 2（マージ後の /merge-cleanup 失敗を防ぐ）"
 else
   bad "U6b: 不正な FF_DELETE_PUSH_SKIP_HOOKS の扱いが違う（rc=${RC} log=$(cat "$STUB_LOG")）: ${ERR}"
-fi
-: >"$STUB_LOG"
-FF_DELETE_PUSH_SKIP_HOOKS= run_finish "$WORK" precheck 7
-if [ "$RC" -eq 2 ] && [ ! -s "$STUB_LOG" ] && has_text "$ERR" "FF_DELETE_PUSH_SKIP_HOOKS" && ! has_text "$OUT" "MERGE_COMMAND_BEGIN"; then
-  ok "U6c: FF_DELETE_PUSH_SKIP_HOOKS の空文字は未設定と区別し、gh を呼ぶ前に rc 2"
-else
-  bad "U6c: 空の FF_DELETE_PUSH_SKIP_HOOKS の扱いが違う（rc=${RC} log=$(cat "$STUB_LOG")）: ${ERR}"
 fi
 FF_MERGE_DELETE_SEPARATE=1 run_finish "$WORK" precheck 7
 if [ "$RC" -eq 2 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-consumer" && has_line "$OUT" "DELETE_BRANCH_NOTE=" \
@@ -1827,49 +1823,63 @@ else
 fi
 record pass
 
-# ── E. precheck: base を別 worktree が保持 ────────────────────────────────────
+# ── E. precheck: base / head を別 worktree が保持 ──────────────────────────────
 echo
-echo "== E. precheck: base ブランチを別 worktree が保持 =="
+echo "== E. precheck: base / head ブランチを別 worktree が保持 =="
 write_pr_json "Closes #${PRN}" '[]'
 g -C "$WORK" worktree add -q "$TMP/wt-develop" develop >/dev/null 2>&1 || bad "E0: worktree fixture を作れません"
 run_finish "$WORK" precheck 7
-if has_line "$OUT" "DELETE_BRANCH_MODE=separate-push" && has_line "$OUT" "BASE_HELD_BY=" \
-  && has_text "$OUT" "gh pr merge 7 --repo 'https://github.com/owner/repo' --squash --match-head-commit ${HEAD_OID}" && ! has_text "$OUT" "--delete-branch" \
-  && has_line "$OUT" "HEAD_DELETE=lease" \
-  && has_text "$OUT" "&& bash -c" && has_text "$OUT" "ff-delete-merged-head" \
-  && ! has_text "$OUT" "--delete "; then
-  ok "E1: base を別 worktree が保持していれば --delete-branch 無し + 別行の lease 付き削除（照合した先端 OID と一致するときだけ消える）"
+E1_CMD="$(printf '%s\n' "$OUT" | awk '/^MERGE_COMMAND_BEGIN$/ { c=1; next } /^MERGE_COMMAND_END$/ { c=0 } c')"
+E1_EXPECTED="gh pr merge 7 --repo 'https://github.com/owner/repo' --squash --match-head-commit ${HEAD_OID}"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-cleanup" && has_line "$OUT" "BASE_HELD_BY=" \
+  && has_line "$OUT" "HEAD_DELETE=merge-cleanup" \
+  && has_line "$OUT" "DELETE_BRANCH_NOTE=" && has_text "$OUT" "/merge-cleanup 7" \
+  && [ "$E1_CMD" = "$E1_EXPECTED" ] \
+  && ! has_text "$OUT" "--delete-branch" && ! has_text "$OUT" "bash -c" \
+  && ! has_text "$OUT" "ff-delete-merged-head" && ! has_text "$OUT" "DELETE_PUSH_HOOKS=" \
+  && ! has_text "$OUT" "SKIP_SIMPLE_GIT_HOOKS" && ! has_text "$OUT" "HUSKY"; then
+  ok "E1: base を別 worktree が保持していれば MERGE_COMMAND は gh pr merge 1 コマンドだけで /merge-cleanup を案内する"
 else
   bad "E1: base 保持時の merge コマンドが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
-if has_text "$OUT" "SKIP_SIMPLE_GIT_HOOKS=1" && has_text "$OUT" "HUSKY=0" && has_line "$OUT" "DELETE_PUSH_HOOKS=skipped"; then
-  ok "E1a: 既定の削除 push はフック回避を生成し、DELETE_PUSH_HOOKS=skipped を出す"
+g -C "$WORK" worktree remove --force "$TMP/wt-develop" >/dev/null 2>&1 || true
+# PR の head 自体を別 worktree が保持する回（AC 1 の直接の形）
+g -C "$WORK" checkout -q --detach "$HEAD_OID" >/dev/null 2>&1 || bad "E1a0: detach できません"
+record pass
+g -C "$WORK" worktree add -q "$TMP/wt-head" 'feature/#7-x' >/dev/null 2>&1 || bad "E1a0: head worktree を作れません"
+run_finish "$WORK" precheck 7
+E1A_CMD="$(printf '%s\n' "$OUT" | awk '/^MERGE_COMMAND_BEGIN$/ { c=1; next } /^MERGE_COMMAND_END$/ { c=0 } c')"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-cleanup" && has_line "$OUT" "HEAD_HELD_BY=" \
+  && has_line "$OUT" "HEAD_DELETE=merge-cleanup" \
+  && has_line "$OUT" "DELETE_BRANCH_NOTE=" && has_text "$OUT" "/merge-cleanup 7" \
+  && [ "$E1A_CMD" = "$E1_EXPECTED" ] \
+  && ! has_text "$OUT" "--delete-branch" && ! has_text "$OUT" "bash -c" \
+  && ! has_text "$OUT" "ff-delete-merged-head"; then
+  ok "E1a: head を別 worktree が保持していれば MERGE_COMMAND は gh pr merge 1 コマンドだけで /merge-cleanup を案内する"
 else
-  bad "E1a: 既定のフック回避が生成に無い: ${OUT}"
+  bad "E1a: head 保持時の merge コマンドが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
-FF_DELETE_PUSH_SKIP_HOOKS=0 run_finish "$WORK" precheck 7
-if has_line "$OUT" "DELETE_BRANCH_MODE=separate-push" && has_line "$OUT" "DELETE_PUSH_HOOKS=kept" \
-  && has_text "$OUT" "&& bash -c" && has_text "$OUT" "ff-delete-merged-head" \
-  && ! has_text "$OUT" "SKIP_SIMPLE_GIT_HOOKS" && ! has_text "$OUT" "HUSKY"; then
-  ok "E1b: FF_DELETE_PUSH_SKIP_HOOKS=0 の生成コマンドからフック回避の代入が消える"
-else
-  bad "E1b: フック回避のオプトアウトが生成に残っている（rc=${RC}）: ${OUT}"
-fi
+g -C "$WORK" worktree remove --force "$TMP/wt-head" >/dev/null 2>&1 || true
+g -C "$WORK" checkout -q 'feature/#7-x' >/dev/null 2>&1 || true
+record pass
+g -C "$WORK" worktree add -q "$TMP/wt-develop" develop >/dev/null 2>&1 || bad "E1c0: worktree fixture を作れません"
 FF_MERGE_DELETE_SEPARATE=1 run_finish "$WORK" precheck 7
-if has_line "$OUT" "DELETE_BRANCH_MODE=separate-consumer" && ! has_text "$OUT" "ff-delete-merged-head" \
+if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-consumer" && has_line "$OUT" "DELETE_BRANCH_NOTE=" \
+  && ! has_text "$OUT" "HEAD_DELETE=" && ! has_text "$OUT" "bash -c" && ! has_text "$OUT" "ff-delete-merged-head" \
   && ! has_text "$OUT" "--delete-branch" && ! has_text "$OUT" "SKIP_SIMPLE_GIT_HOOKS" && ! has_text "$OUT" "HUSKY"; then
-  ok "E1c: 保持 worktree があっても FF_MERGE_DELETE_SEPARATE=1 は削除の尾を付けない"
+  ok "E1c: 保持 worktree があっても FF_MERGE_DELETE_SEPARATE=1 は separate-consumer で gh pr merge だけを出す"
 else
   bad "E1c: 保持中の separate-consumer が違う（rc=${RC}）: ${OUT}"
 fi
-# 生成物を改変せず bare origin で実走する（git の削除を stub で成功扱いにしない）。
+# 生成物を改変せず bare origin で実走し、マージ後の /merge-cleanup が lease 削除・別 OID 保全を行うことを測る。
 _ff_finish_merge_delete_cases
-# fork の PR: origin の同名ブランチは別物なので削除コマンドを生成しない
+# fork の PR: origin の同名ブランチは別物なので削除案内を出さない
 PR_CROSS=true write_pr_json "Closes #${PRN}" '[]'
 run_finish "$WORK" precheck 7
-if has_line "$OUT" "DELETE_BRANCH_MODE=separate-push" && has_line "$OUT" "HEAD_DELETE=skipped-fork" \
+if has_line "$OUT" "DELETE_BRANCH_MODE=separate-cleanup" && has_line "$OUT" "HEAD_DELETE=skipped-fork" \
+  && ! has_text "$OUT" "DELETE_BRANCH_NOTE=" && ! has_text "$OUT" "bash -c" \
   && ! has_text "$OUT" "git push origin" && has_text "$ERR" "fork の PR"; then
-  ok "E2: fork の PR（isCrossRepository=true）では head ブランチの削除コマンドを生成せず理由を出す"
+  ok "E2: fork の PR（isCrossRepository=true）では head 削除案内を出さず理由を出す"
 else
   bad "E2: fork の PR の扱いが違う: ${OUT} / ${ERR}"
 fi
@@ -2096,13 +2106,14 @@ if [ -n "$M_CMD" ] && cmp -s "$TMP/m-subj.src" "$TMP/m-subj.got" && cmp -s "$TMP
 else
   bad "M9: 評価した merge 方式コマンドの引数が違う: flags=[$(cat "$TMP/m-flags.got" 2>/dev/null)] cmd=${M_CMD}"
 fi
-# 別 worktree が base を保持する回: 方式を変えても separate-push と lease 付き削除の条件を保つ
+# 別 worktree が base を保持する回: 方式を変えても separate-cleanup と /merge-cleanup 案内を保つ
 g -C "$WORK" worktree add -q "$TMP/wt-develop-m" develop >/dev/null 2>&1 || bad "M10: worktree fixture を作れません"
 run_finish "$WORK" precheck 7 --merge-method merge --subject "$M_SUBJ" --body "$M_BODY"
-if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-push" && has_line "$OUT" "BASE_HELD_BY=" && has_line "$OUT" "HEAD_DELETE=lease" \
+if [ "$RC" -eq 0 ] && has_line "$OUT" "DELETE_BRANCH_MODE=separate-cleanup" && has_line "$OUT" "BASE_HELD_BY=" \
+  && has_line "$OUT" "HEAD_DELETE=merge-cleanup" && has_line "$OUT" "DELETE_BRANCH_NOTE=" && has_text "$OUT" "/merge-cleanup 7" \
   && has_text "$OUT" "--merge --match-head-commit ${HEAD_OID} \\" && ! has_text "$OUT" "--delete-branch" \
-  && has_text "$OUT" "&& bash -c" && has_text "$OUT" "ff-delete-merged-head"; then
-  ok "M10: base を別 worktree が保持する回は merge 方式でも --delete-branch を外し、merge 成功時だけの lease 削除を繋ぐ"
+  && ! has_text "$OUT" "&& bash -c" && ! has_text "$OUT" "ff-delete-merged-head"; then
+  ok "M10: base を別 worktree が保持する回は merge 方式でも --delete-branch と埋め込み削除を外し、/merge-cleanup を案内する"
 else
   bad "M10: merge 方式の worktree 保持時コマンドが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi

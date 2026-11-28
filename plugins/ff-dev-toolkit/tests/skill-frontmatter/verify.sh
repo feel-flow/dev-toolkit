@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: 実体の無い github エントリを下限ガードから外す分岐（Issue `#3033`）は、実体の有無を見ずに外さない形へ戻すと、実物の marketplace の該当エントリ（配布専用の別リポジトリから配るもの）が「skills/ がありません」で rc=1（2026-11-26 実測。正常 272 件 pass）。外すのは名簿（scripts/marketplace-external-github.tsv）に宣言した名前だけなので、ff-work-toolkit の生成元を消した写しでは「skills/ がありません」で rc=1（レビュー対応の後に実測）。
+# 空振り検出: 固定表と一括判定器の写しの双方向照合（Issue `#3027`）は、表に行 J を足す（表だけにある組で 1 件失敗）・写しから skill-references-existence を消す（1 件）・写しの suite 名を置換する（1 件）・写しの種別 E の判定関数を消す（判定の無い種別で 1 件）・表から種別 I の行を消す（行数・pin 2 件・判定器だけにある組の 4 件）の 5 変異と、ラベルに「種別」を含む行 J（「新しい検査（種別 C への条件付き追加）」）を表だけに足す変異（見出し行は見出しセルの完全一致で判定するので読み飛ばさない。1 件失敗）の計 6 変異がすべて rc=1。既存の種別 D の行を条件だけ変えて重複させる変異（組の照合では集約されて見えない）も種別の重複照合で rc=1（1 件失敗）。無害なコメント追記 1 件は rc=0（正常 272 件 pass、2026-11-26 実測）。
 # 空振り検出: 断片内容の条件行Eを消すと208件中2件、条件付き実行例の注記を消すと1件が赤。正常対照と無害なhelperコメントの追加は緑（2026-10-23、変異ハーネス実測）。
 # 空振り検出: 読み直しWARNの規定だけ/最終報告だけを別内容へ変える各変異もrc1で検出（2026-10-24実測、正常210件pass）。
 # 空振り検出: 種別 G の固定表行削除（3 件失敗）・docs-fact-drift 除去（1 件）・adapter-env-isolation-selftest 除去（1 件）・非実在 suite 名置換（2 件、実在照合含む）・既存 M/D 非追加規定削除（1 件）・diff-filter=A を ACMR へ弱める変異（1 件）・実行手順 G コメント削除（1 件）の 7 変異がすべて rc=1、無害追記 1 件のみ rc=0（SURVIVED=0 / FALSE-POSITIVE=0 / NOT-APPLIED=0、正常 227 件 pass、2026-11-14 mutation-harness 実測）。
@@ -395,8 +397,8 @@ fi
 # 持たない行があるときは「照合対象ゼロで緑」にならないよう fail-closed で赤にする。
 # 外部コマンドは awk だけを使う（本 suite は一時領域も jq 以外の外部コマンドも要らない
 # 純粋なファイル検査である。here-doc / here-string は一時ファイルを要求するので使わない）。
-# 種別 A〜H（断片内容・fixture consumer・新規 suite・skip 理由行の判定）。
-PRE_COMMIT_TABLE_MIN_ROWS=8
+# 種別 A〜I（断片内容・fixture consumer・新規 suite・skip 理由行・公開配置の判定）。
+PRE_COMMIT_TABLE_MIN_ROWS=9
 
 # want=rows: データ行数 / want=empty: suite 名を 1 つも持たない行番号 / want=names:
 # 重複除去した suite 名（空白区切り）。いずれも 1 行だけを返す。
@@ -404,7 +406,8 @@ pre_commit_table_field() {
   printf '%s\n' "$2" | awk -F'|' -v want="$1" '
     /^[[:space:]]*\|/ {
       if ($0 ~ /^[[:space:]]*\|[[:space:]]*[-:][-:[:space:]|]*$/) next
-      if ($2 ~ /種別/) next
+      h = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", h)
+      if (h == "種別") next
       rows++
       n = split($4, parts, "`")
       hits = 0
@@ -468,6 +471,105 @@ else
   fi
 fi
 
+# 手順 8 の一括判定器（Issue `#3027` / OBS-461 / OBS-224 / OBS-304）。固定表の「種別 suite」の組を
+# 判定器の写し（tests/lib/precommit-suites.sh の precommit_suites_table）と双方向に照合し、写しの種別ごとに
+# 判定（_precommit_kind_hit_<種別>）があることを確かめる。表に行・suite を足したのに判定器が拾わない回、
+# 判定器だけが持つ組がある回、判定の無い種別がある回を赤にする。判定器の振る舞い（振り分け・--run の
+# 集計・種別 I の一時 commit）は tests/precommit-exec-bit の precommit-suites-cases.sh が fixture で固定する。
+PRECOMMIT_SUITES_LIB="$PLUGIN_ROOT/tests/lib/precommit-suites.sh"
+PRE_COMMIT_PUBLIC_HEADING='#### 公開配置の判定（種別 I）'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| I. 公開配置（判定器で決まる条件付き追加） |' \
+  '固定表の種別 I（公開配置の条件付き追加）'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" '| `public-layout` |' \
+  '種別 I が public-layout を名指しする'
+check_pre_commit_shell_step "$PRE_COMMIT_TABLE_HEADING" 'コメント・空行だけの変更（依存の宣言の追加など）と、除外名簿に載った suite' \
+  '種別 I がコメントだけの変更と除外名簿の suite を対象にしない規定'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '. "$f" || exit 2; precommit_suites_scan "$r"'"'" \
+  '固定表の一覧を一括判定器で出す呼び出し'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '. "$f" || exit 2; precommit_suites_scan "$r" --run'"'" \
+  '固定表の suite を一括判定器で回す呼び出し'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '当たった suite を手で選ばない' \
+  '当たった suite を手で選ばない規定（固定表の一部を落とさない）'
+check_pre_commit_shell_step "$PRE_COMMIT_STEPS_HEADING" '| 2 | `precommit-suite result: NOT-RUN <理由> <path>`' \
+  '一括判定器の「実行できなかった」を違反なしへ倒さない規定'
+check_pre_commit_shell_step "$PRE_COMMIT_PUBLIC_HEADING" '**HEAD** を展開して' \
+  'public-layout が HEAD を展開する前提（commit 前にそのまま回すと前の commit を検査する）'
+check_pre_commit_shell_step "$PRE_COMMIT_PUBLIC_HEADING" 'index を一時 commit（ref は動かさない）に固め' \
+  '--run が staged を一時 commit に固めて public-layout を回す規定'
+check_pre_commit_shell_step "$PRE_COMMIT_PUBLIC_HEADING" '`EXCLUDED_SSOT_SUITES` を **index** から読み' \
+  '除外名簿を index から読む規定'
+check_pre_commit_shell_step "$PRE_COMMIT_PUBLIC_HEADING" '「対象なし」とは書かず' \
+  '除外名簿を読めない回を「対象なし」へ倒さない規定'
+
+# 表の「種別 suite」の組を 1 行ずつ出す（種別は表の 1 列目＝awk の $2 の先頭の英大文字 1 字。見出し行は
+# 見出しセルが「種別」と完全一致する行だけ — ラベルに「種別」を含むデータ行を読み飛ばさない。書式外の行は ?KIND 行にして赤へ）
+pre_commit_table_pairs() {
+  printf '%s\n' "$1" | awk -F'|' '
+    /^[[:space:]]*\|/ {
+      if ($0 ~ /^[[:space:]]*\|[[:space:]]*[-:][-:[:space:]|]*$/) next
+      k = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+      if (k == "種別") next
+      if (k !~ /^[A-Z]\./) { print "?KIND " k; next }
+      k = substr(k, 1, 1)
+      n = split($4, parts, "`")
+      for (i = 2; i <= n; i += 2) if (parts[i] != "") print k " " parts[i]
+    }'
+}
+
+if [ ! -s "$PRECOMMIT_SUITES_LIB" ]; then
+  bad "pre-commit-check — 手順 8 が呼ぶ一括判定器がありません: tests/lib/precommit-suites.sh"
+elif [ -z "${pre_commit_table:-}" ]; then
+  bad "pre-commit-check — 固定表を切り出せないので一括判定器の写しと照合できません"
+else
+  ok "pre-commit-check — 手順 8 が呼ぶ一括判定器が実在する: tests/lib/precommit-suites.sh"
+  pre_commit_lib_pairs="$( . "$PRECOMMIT_SUITES_LIB" && precommit_suites_table )" || pre_commit_lib_pairs=''
+  pre_commit_md_pairs="$(pre_commit_table_pairs "$pre_commit_table")"
+  pre_commit_pair_diff="$(printf '%s\n@@SEP@@\n%s\n' "$pre_commit_md_pairs" "$pre_commit_lib_pairs" | awk '
+    $0 == "@@SEP@@" { s = 1; next }
+    NF == 0 { next }
+    !s { md[$0] = 1; nmd++; next }
+    { lib[$0] = 1; nlib++ }
+    END {
+      if (nmd == 0) out = out "表から組を読めません; "
+      if (nlib == 0) out = out "判定器の写しから組を読めません; "
+      for (k in md) if (!(k in lib)) out = out "表だけにある: " k "; "
+      for (k in lib) if (!(k in md)) out = out "判定器だけにある: " k "; "
+      printf "%s", out
+    }')"
+  if [ -z "$pre_commit_pair_diff" ]; then
+    ok "pre-commit-check — 固定表の種別と suite の組が一括判定器の写し（precommit_suites_table）と一致する"
+  else
+    bad "pre-commit-check — 固定表と一括判定器の写しが食い違います（${pre_commit_pair_diff}）"
+  fi
+  # 同じ種別の行を足して既存と同じ suite を名指すと、組の照合では集約されて見えない（判定器が新しい条件を
+  # 拾わないまま緑になる）。種別は 1 行ずつに限る
+  pre_commit_dup_kinds="$(printf '%s\n' "$pre_commit_table" | awk -F'|' '
+    /^[[:space:]]*\|/ {
+      if ($0 ~ /^[[:space:]]*\|[[:space:]]*[-:][-:[:space:]|]*$/) next
+      k = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+      if (k == "種別" || k !~ /^[A-Z]\./) next
+      k = substr(k, 1, 1)
+      if (seen[k]++ == 1) out = out k " "
+    }
+    END { printf "%s", out }')"
+  if [ -z "$pre_commit_dup_kinds" ]; then
+    ok "pre-commit-check — 固定表の種別はそれぞれ 1 行だけ"
+  else
+    bad "pre-commit-check — 固定表に同じ種別の行が複数あります（判定器の写しとの照合で集約されて見えない）: ${pre_commit_dup_kinds}"
+  fi
+  pre_commit_missing_kinds="$( . "$PRECOMMIT_SUITES_LIB" || exit 2
+    for pre_commit_kind in $(printf '%s\n' "$pre_commit_lib_pairs" | awk 'NF { if (!($1 in s)) { s[$1] = 1; printf "%s ", $1 } }'); do
+      declare -F "_precommit_kind_hit_${pre_commit_kind}" >/dev/null || printf '%s ' "$pre_commit_kind"
+    done )" || pre_commit_missing_kinds='（判定器を読めません）'
+  if [ -z "$pre_commit_lib_pairs" ]; then
+    bad "pre-commit-check — 一括判定器の写しが空なので種別ごとの判定を確かめられません"
+  elif [ -z "$pre_commit_missing_kinds" ]; then
+    ok "pre-commit-check — 一括判定器の写しの種別すべてに判定（_precommit_kind_hit_<種別>）がある"
+  else
+    bad "pre-commit-check — 一括判定器に判定の無い種別があります: ${pre_commit_missing_kinds}"
+  fi
+fi
+
 # frontmatter（先頭 `---` から 2 つ目の `---` まで）を stdout へ出す。
 # CR は落とす（CRLF ファイルで `/^---$/` が一致せず、抽出が静かに空になるのを防ぐ）。
 extract_frontmatter() {
@@ -495,16 +597,45 @@ fi
 # リポジトリから配る）のエントリは、スキルの実体が本リポジトリに無いので下限ガードの対象外にする。
 # 名前は出力に残す（黙って名簿から消えたように見せない）。url / path の書式と同名の実体が plugins/ に
 # 無いことは plugin-description-enumeration が見る。
-MARKET_PLUGIN_NAMES="$(jq -r '.plugins[] | select(((.source | type) == "object" and .source.source == "git-subdir") | not) | .name' "$MARKET")"
+# source が github で plugins/<name> を持たないエントリ（配布専用の別リポジトリのルートから配る。
+# Issue `#3033`）も同じく対象外にする。実体を持つ github
+# エントリ（ff-work-toolkit の生成元）は今までどおり下限ガードに掛ける。github エントリのうち実体を
+# 置かないものはリポジトリルートの scripts/marketplace-external-github.tsv で宣言し、宣言した名前だけを
+# 外す。宣言の書式・repo の照合は plugin-description-enumeration が見る。
 MARKET_EXTERNAL_NAMES="$(jq -r '.plugins[] | select((.source | type) == "object" and .source.source == "git-subdir") | .name' "$MARKET")"
+# 外すのは、リポジトリルートの scripts/marketplace-external-github.tsv に宣言した名前だけ（宣言の無い
+# github エントリは実体が消えると下限ガードで赤。ff-work-toolkit の生成元を消した形を外部扱いにしない）。
+EXT_GH_FILE="$REPO_ROOT/scripts/marketplace-external-github.tsv"
+DECLARED_GH_NAMES=''
+if [ -e "$EXT_GH_FILE" ]; then
+  if ! DECLARED_GH_NAMES="$(awk -F'\t' '!/^[[:space:]]*(#|$)/ { print $1 }' "$EXT_GH_FILE")"; then
+    echo "✗ 外部 github 名簿を読めません: $EXT_GH_FILE" >&2
+    exit 1
+  fi
+fi
+MARKET_EXTERNAL_GH_NAMES=''
+while IFS= read -r gh_name; do
+  [ -n "$gh_name" ] || continue
+  [ -e "$PLUGINS_DIR/$gh_name" ] && continue
+  case $'\n'"$DECLARED_GH_NAMES"$'\n' in
+    *$'\n'"$gh_name"$'\n'*) ;;
+    *) continue ;;
+  esac
+  MARKET_EXTERNAL_GH_NAMES="${MARKET_EXTERNAL_GH_NAMES}${gh_name}"$'\n'
+done <<< "$(jq -r '.plugins[] | select((.source | type) == "object" and .source.source == "github") | .name' "$MARKET")"
+MARKET_PLUGIN_NAMES="$(comm -23 <(jq -r '.plugins[].name' "$MARKET" | sort -u) <(printf '%s\n%s\n' "$MARKET_EXTERNAL_NAMES" "$MARKET_EXTERNAL_GH_NAMES" | sed '/^$/d' | sort -u))"
 if [ -z "$MARKET_PLUGIN_NAMES" ]; then
-  echo "✗ marketplace.json の plugins[]（git-subdir 以外）が空です: $MARKET" >&2
+  echo "✗ marketplace.json の plugins[]（git-subdir・実体の無い github 以外）が空です: $MARKET" >&2
   exit 1
 fi
 while IFS= read -r external_name; do
   [ -n "$external_name" ] || continue
   echo "  ○ ${external_name}: source が git-subdir（別リポジトリから配布）のため、本リポジトリの skills/ は走査対象外"
 done <<< "$MARKET_EXTERNAL_NAMES"
+while IFS= read -r external_name; do
+  [ -n "$external_name" ] || continue
+  echo "  ○ ${external_name}: source が github で plugins/${external_name} を持たない（別リポジトリのルートから配布）ため、本リポジトリの skills/ は走査対象外"
+done <<< "$MARKET_EXTERNAL_GH_NAMES"
 
 # skills/ を持たないプラグインの明示除外リスト（"理由" 付きで追加する）。
 # 現状は marketplace.json 掲載の全 9 プラグインが skills/ を持つため空。
@@ -550,7 +681,7 @@ while IFS= read -r plugin_name; do
       ;;
   esac
 done <<< "$MARKET_PLUGIN_NAMES"
-echo "  ○ marketplace.json の全プラグイン（git-subdir を除く）が走査対象に 1 件以上寄与（下限ガード）"
+echo "  ○ marketplace.json の全プラグイン（git-subdir・実体の無い github を除く）が走査対象に 1 件以上寄与（下限ガード）"
 
 for file in "${SKILL_FILES[@]}"; do
   skill_dir_name="$(basename "$(dirname "$file")")"

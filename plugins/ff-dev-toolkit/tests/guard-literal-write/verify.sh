@@ -40,6 +40,9 @@
 # 空振り検出: 判定ヘルパが存在しない配置（対象の不在）・走査の awk が失敗する（FF_LITERAL_WRITE_AWK=false）・awk が何も出さずに 0 で終わる（FF_LITERAL_WRITE_AWK=true。完了印が無い）・関数が無い（名前だけ残って中身が変わる）のいずれを与えても、候補コマンドは無音の素通しではなく判定不能の deny になり C1〜C3 が赤→緑を分ける。どの入力にも 0 件を返すヘルパでは F 系がすべて素通しになり M4 が赤を要求する。引用・heredoc が閉じない入力（未終端）と入れ子が 3 段を超える入力は走査未完了の rc 4 として C5〜C7 が判定不能の deny を要求する（実測 2026-09-28）。
 # 変異検出: U（書き換え先が一意な形。公開 https://github.com/feel-flow/ff-dev-toolkit/issues/163）: hook の A / B / H / P の除外を外す（UM1）と A と Q の混ざる呼び出し（U4 と同形）に、H / B / P の除外を 1 つずつ外す（UM4〜UM6）とそれぞれ H / B / P と Q の混ざる呼び出し（U5 / U8 / U9 と同形）に、区切りの行との衝突の除外を外す（UM7）と区切りの行を含むコマンド（U10 と同形）に、CR の照合を外す（UM2）と CR を含むコマンド（U6 と同形）に、長さの上限を外す（UM3）と 4000 バイトを超えるコマンド（U7 と同形）に本文が載る（2026-11-25 Windows Git Bash 実測）。
 # 空振り検出: U は本文の有無だけでなく、本文がコマンドと同じバイト列であること（U1・U3）と、本文をファイルから bash で実行した値が \\ を保つこと（U2）まで測る — 区切りの行の書式が変わって本文を取り出せない回は U1 が赤になる。
+# 変異検出: Unicode エスケープ案内と unique_block 分岐: has_u_escape の Unicode エスケープ判定を外す（UM8）と U11・U12 と同形の呼び出しに本文や Q 直接書き込み案内が載り、16 進 4 桁の制約を 1 桁へ緩める（UM10）と U15a（4 桁未満）の本文が消え、共通書き直し案内の Unicode エスケープ行を消す（UM9）と deny 維持のまま案内針（chr(92) / markdown-patch-discipline.md）が両方消える（2026-11-27 macOS / Bash 3.2.57 実測）。
+# 空振り検出: Unicode エスケープ案内の期待値（バックスラッシュ + u + E838 の 6 文字）はコードポイント（8 進 134）から独立に組み立てて照合し、生の私用領域文字（UTF-8 ee a0 b8）が混入していないこともバイト列で確認する。
+# 変異検出: 純粋スキャナ判定およびスキャナ側変異の同一プロセス単体化と hook 入力 jq 統合後、無変異対照 323/323 PASS に対して 7 変異（rule_a エスケープ判定削除 / rule_d 無効化 / rule_q bare 検出削除 / rule_p ヒアストリング削除 / rule_h dollar-paren 削除 / hook has("model") 固定偽 / hook contains("\r") 固定偽）を隔離コピーへ注入し、いずれも非 0（移設した QF3・PF8 や E2E の N1・DF1・HF2・DN15・U6 が赤）になることを実測。レビュー対応で C10・U7b 追加および HF3・HN5・DF17・PF14 の E2E 復元後、無変異対照 325/325 PASS に対して追加 5 変異（末尾改行保持削除 / 前置フィルタ dollar-paren 削除 / LC_ALL=C 削除 / jq 想定外形式 fail-closed 削除 / ACK 位置制限緩和）も隔離コピーへ注入し、いずれも非 0（HN5 / HF2・HF3 / U7b / C10 / DF17・PF14 が赤）になること、および CRLF 出力 jq shim 下で 325/325 PASS を実測（2026-11-27 macOS / Bash 3.2.57）。
 #
 # run-all-required: no — jq 不在での skip を許容する（兄弟の hook suite と同じ判断）
 set -euo pipefail
@@ -66,7 +69,13 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 # 利用者の環境（抜け道・opt-out・差し替え口・検査で使う変数名）を引き継いで偽緑 / 偽赤にしない。
-unset FF_LITERAL_WRITE_ACK FF_DEV_TOOLKIT_SKIP FF_LITERAL_WRITE_AWK ROW REPO FF_LW_PRESET
+unset FF_LITERAL_WRITE_ACK FF_DEV_TOOLKIT_SKIP FF_LITERAL_WRITE_AWK GROK_PLUGIN_ROOT ROW REPO FF_LW_PRESET
+
+# 判定ヘルパを同一プロセスへ読み込み、純粋判定ケースの hook 起動・jq フォークコストを省く。
+# 各述語の代表ケース・停止文契約・前置フィルタ境界・ホスト分岐・抜け道・判定不能・drain・unique_block は
+# 引き続き hook 入口（run_hook / run_on）を通して検証する。
+# shellcheck source=../lib/literal-write-scan.sh
+. "$SCAN_LIB"
 
 if _ff_mktemp_out="$(mktemp -d "${TMPDIR:-/tmp}/ff-guard-literal-write.XXXXXX" 2>&1)" && [ -d "$_ff_mktemp_out" ]; then
   TEST_TMP="$_ff_mktemp_out"
@@ -96,20 +105,78 @@ OUT=""
 RC=0
 DECISION=""
 REASON=""
+SCAN_OUT=""
+SCAN_RC=0
+_LW_STDIN=""
+
+# bash 組み込みで stdin を読み取り、コマンド置換 $(cat) と同じく末尾の改行を剥がす（cat fork を省く）。
+read_stdin_cmd() {
+  _LW_STDIN=""
+  IFS= read -r -d '' _LW_STDIN || true
+  while :; do
+    case "$_LW_STDIN" in
+      *"
+") _LW_STDIN="${_LW_STDIN%?}" ;;
+      *) break ;;
+    esac
+  done
+}
 
 # run_on <hook> <command> [NAME=VALUE ...] — RUN_EXTRA（JSON オブジェクト）を入力へ足せる（例: {"model":"codex"}）
 run_on() {
-  local hook="$1" cmd="$2" json extra="${RUN_EXTRA:-}"
+  local hook="$1" cmd="$2" json extra="${RUN_EXTRA:-}" parsed
   shift 2
   [ -n "$extra" ] || extra='{}'
   json="$(jq -n --arg c "$cmd" --arg d "$TEST_TMP" --argjson x "$extra" \
     '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d, hook_event_name: "PreToolUse"} + $x')"
   RC=0
-  OUT="$(printf '%s' "$json" | env -u GROK_PLUGIN_ROOT "$@" bash "$hook" 2>/dev/null)" || RC=$?
-  DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)"
-  REASON="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
+  if [ "$#" -eq 0 ]; then
+    OUT="$(printf '%s' "$json" | bash "$hook" 2>/dev/null)" || RC=$?
+  else
+    OUT="$(printf '%s' "$json" | env -u GROK_PLUGIN_ROOT "$@" bash "$hook" 2>/dev/null)" || RC=$?
+  fi
+  if [ -z "$OUT" ]; then
+    DECISION=""
+    REASON=""
+  else
+    parsed="$(printf '%s' "$OUT" | jq -rj '(.hookSpecificOutput.permissionDecision // ""), "\n", (.hookSpecificOutput.permissionDecisionReason // ""), "."' 2>/dev/null || true)"
+    parsed="${parsed//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+    case "$parsed" in
+      *"
+"*)
+        DECISION="${parsed%%
+*}"
+        REASON="${parsed#*
+}"
+        REASON="${REASON%.}"
+        ;;
+      *)
+        DECISION=""
+        REASON=""
+        ;;
+    esac
+  fi
 }
 run_hook() { run_on "$TARGET" "$@"; }
+
+run_scan() { # <command>
+  SCAN_RC=0
+  SCAN_OUT="$(ff_literal_write_scan_all "$1" 2>/dev/null)" || SCAN_RC=$?
+}
+
+run_mut_scan() { # <mutated_scan_lib> <command> [awk_override]
+  local mut_lib="$1" cmd="$2" awk_ovr="${3:-}"
+  SCAN_RC=0
+  SCAN_OUT="$(
+    # shellcheck disable=SC1090
+    . "$mut_lib"
+    if [ -n "$awk_ovr" ]; then
+      FF_LITERAL_WRITE_AWK="$awk_ovr" ff_literal_write_scan_all "$cmd" 2>/dev/null
+    else
+      ff_literal_write_scan_all "$cmd" 2>/dev/null
+    fi
+  )" || SCAN_RC=$?
+}
 
 assert_fire() { # <label>
   if [ "$RC" -eq 0 ] && [ "$DECISION" = "deny" ]; then
@@ -136,6 +203,30 @@ assert_unavailable() { # <label>
     esac
   else
     bad "$1: exit=$RC decision=[$DECISION] out=[$OUT]"
+  fi
+}
+assert_scan_fire() { # <label> [期待述語 A|B|D|H|P|Q（省略時は任意）]
+  local label="$1" kind="${2:-}"
+  if [ "$SCAN_RC" -ne 0 ] || [ -z "$SCAN_OUT" ]; then
+    bad "$label: scan rc=$SCAN_RC out=[$SCAN_OUT]"
+    return
+  fi
+  if [ -n "$kind" ]; then
+    case "
+$SCAN_OUT" in
+      *"
+${kind}	"*) ok "$label" ;;
+      *) bad "$label: 期待述語 ${kind} が無い: [$SCAN_OUT]" ;;
+    esac
+  else
+    ok "$label"
+  fi
+}
+assert_scan_pass() { # <label>
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then
+    ok "$1"
+  else
+    bad "$1: scan rc=$SCAN_RC out=[$SCAN_OUT]"
   fi
 }
 
@@ -243,13 +334,38 @@ echo "guard-literal-write: F 発火（シェルの値が別言語のプログラ
 fire_i=0
 for c in "${FIRE_CASES[@]}"; do
   fire_i=$((fire_i + 1))
-  run_hook "$c"
-  assert_fire "F${fire_i}: deny [$(printf '%s' "$c" | tr '\n' ' ')]"
+  case "$fire_i" in
+    1|2|6|9|11|14|40)
+      run_hook "$c"
+      assert_fire "F${fire_i}: deny [${c//$'\n'/ }]"
+      ;;
+    *)
+      run_scan "$c"
+      assert_scan_fire "F${fire_i}: deny [${c//$'\n'/ }]"
+      ;;
+  esac
 done
 run_hook 'FF_LW_PRESET=a; perl -i -pe '"'"'$_ = $ENV{FF_LW_PRESET}'"'"' f'
 assert_fire "F20: hook の環境に無い名前を export せずに代入して読む形は deny"
 
 echo "guard-literal-write: 停止文の契約（検出箇所・対処・抜け道を出力自体に案内する）"
+LW_BS="$(printf '\134')"
+LW_U_SPEC="${LW_BS}uXXXX"
+LW_U_EXAMPLE="${LW_BS}uE838"
+assert_unicode_guidance() { # <label>
+  local label="$1" needle reason_hex
+  for needle in "$LW_U_SPEC" "$LW_U_EXAMPLE" 'chr(92)' 'bytes([92])' 'markdown-patch-discipline.md' 'リテラル書き込みの既定経路'; do
+    case "$REASON" in
+      *"$needle"*) ok "${label} の停止文が [${needle}] を含む" ;;
+      *) bad "${label} の停止文に [${needle}] が無い: [${REASON}]" ;;
+    esac
+  done
+  reason_hex="$(printf '%s' "$REASON" | od -An -tx1 | tr -d ' \n')"
+  case "$reason_hex" in
+    *eea0b8*) bad "${label} の停止文に復号済みの私用領域文字（U+E838 / ee a0 b8）が混入している" ;;
+    *) ok "${label} の停止文は復号済みの私用領域文字（U+E838）を含まない" ;;
+  esac
+}
 run_hook "${FIRE_CASES[1]}"
 for needle in '$REPO' 'Write / Edit' "cat > <file> <<'EOF'" '\$NAME' 'FF_LITERAL_WRITE_ACK=1' 'FF_DEV_TOOLKIT_SKIP=literal-write' 'OBS-130' 'literal-write-scan.sh'; do
   case "$REASON" in
@@ -257,6 +373,7 @@ for needle in '$REPO' 'Write / Edit' "cat > <file> <<'EOF'" '\$NAME' 'FF_LITERAL
     *) bad "述語 A の停止文に [$needle] が無い: [$REASON]" ;;
   esac
 done
+assert_unicode_guidance '述語 A'
 run_hook "${FIRE_CASES[5]}"
 for needle in 'ROW' 'export NAME=' 'NAME=… perl'; do
   case "$REASON" in
@@ -269,8 +386,16 @@ echo "guard-literal-write: N 非発火（陰性）"
 pass_i=0
 for c in "${PASS_CASES[@]}"; do
   pass_i=$((pass_i + 1))
-  run_hook "$c"
-  assert_pass "N${pass_i}: 素通し [$(printf '%s' "$c" | tr '\n' ' ')]"
+  case "$pass_i" in
+    1|2|8|14)
+      run_hook "$c"
+      assert_pass "N${pass_i}: 素通し [${c//$'\n'/ }]"
+      ;;
+    *)
+      run_scan "$c"
+      assert_scan_pass "N${pass_i}: 素通し [${c//$'\n'/ }]"
+      ;;
+  esac
 done
 run_hook 'FF_LW_PRESET=a; perl -i -pe '"'"'$_ = $ENV{FF_LW_PRESET}'"'"' f' FF_LW_PRESET=x
 assert_pass "N21: 既に export 済み（hook の環境にある）名前への代入は環境へ反映されるので素通し"
@@ -311,6 +436,10 @@ make_tree "$NOLIB"
 rm -f "$NOLIB/tests/lib/literal-write-scan.sh"
 run_on "$NOLIB/hooks/guard-literal-write.sh" "${FIRE_CASES[0]}"
 assert_unavailable "C1: 判定ヘルパが無い配置では候補コマンドを判定不能の deny にする"
+case "$REASON" in
+  *"${LW_U_SPEC}"*'chr(92)'*) ok "C1: 判定不能時の停止文にも Unicode エスケープ時のコードポイント組み立て例外を添える" ;;
+  *) bad "C1: 判定不能時の停止文に Unicode エスケープ例外が無い: [$REASON]" ;;
+esac
 run_on "$NOLIB/hooks/guard-literal-write.sh" 'git status --short'
 assert_pass "C1': 判定ヘルパが無くても候補でないコマンドは素通し（復旧作業を止めない）"
 run_hook "${FIRE_CASES[0]}" FF_LITERAL_WRITE_AWK=false
@@ -360,6 +489,15 @@ case "$RC:$ERR" in
   2:*'検出した箇所'*) ok "C9: deny の JSON を組み立てられないときは exit 2 + stderr の理由でブロックする（黙って許可しない）" ;;
   *) bad "C9: jq -n 失敗時の経路: rc=$RC err=[$ERR]" ;;
 esac
+mkdir -p "$TEST_TMP/jq-empty-j"
+{
+  printf '#!/bin/bash\n'
+  printf 'case " $* " in *" -j "*) exit 0 ;; esac\n'
+  printf 'exec "%s" "$@"\n' "$REAL_JQ"
+} > "$TEST_TMP/jq-empty-j/jq"
+chmod +x "$TEST_TMP/jq-empty-j/jq"
+run_hook "${FIRE_CASES[0]}" "PATH=$TEST_TMP/jq-empty-j:$PATH"
+assert_unavailable "C10: jq -j が想定形式と一致しない空出力で rc=0 を返したときも候補コマンドを判定不能の deny にする"
 
 echo "guard-literal-write: O fail-open（対象外）"
 RC=0
@@ -494,10 +632,10 @@ run_hook "$H_CONTINUED"
 assert_fire 'HF3: Ruby の引用なし heredoc で継続行に分かれたドル括弧を拒否'
 run_hook "$H_QUOTED"
 assert_pass 'HN1: 区切り語を引用すると本文のバッククォートとドル括弧を通す'
-run_hook "$H_ESCAPED"
-assert_pass 'HN2: エスケープ済みの記号と PID 展開の後の括弧を通す'
-run_hook "${H_BACKTICK/python3 -/cat}"
-assert_pass 'HN3: cat へ渡す heredoc の扱いを維持する'
+run_scan "$H_ESCAPED"
+assert_scan_pass 'HN2: エスケープ済みの記号と PID 展開の後の括弧を通す'
+run_scan "${H_BACKTICK/python3 -/cat}"
+assert_scan_pass 'HN3: cat へ渡す heredoc の扱いを維持する'
 run_hook "$(cat <<'CASE'
 cat <<PY | python3 -
 print("`printf example`")
@@ -505,64 +643,64 @@ PY
 CASE
 )"
 assert_fire 'HF4: 引数なしの cat からパイプで渡すインタプリタの本文にも適用する'
-run_hook "$(cat <<'CASE'
+run_scan "$(cat <<'CASE'
 python3 tool.py <<PY
 `printf example`
 PY
 CASE
 )"
-assert_pass 'HN4: 外部スクリプトの標準入力データに送る heredoc は対象外'
+assert_scan_pass 'HN4: 外部スクリプトの標準入力データに送る heredoc は対象外'
 run_hook "$(cat <<'CASE'
 python3 - <<''
 print("`printf example`")
 CASE
 )"$'\n\n'
 assert_pass 'HN5: 引用された空の区切り語で終わる本文は展開しない'
-run_hook "$(cat <<'CASE'
+run_scan "$(cat <<'CASE'
 python3 - <<P\
 Y
 print("`printf example`")
 PY
 CASE
 )"
-assert_fire 'HF5: 継続行で構成した区切り語でも引用なしとして判定する'
-run_hook "$(cat <<'CASE'
+assert_scan_fire 'HF5: 継続行で構成した区切り語でも引用なしとして判定する' H
+run_scan "$(cat <<'CASE'
 python3 - <<PY
 print("\`example\`")
 P\
 Y
 CASE
 )"
-assert_pass 'HN6: 引用なし heredoc は論理行で区切り語に一致する'
-run_hook "$(cat <<'CASE'
+assert_scan_pass 'HN6: 引用なし heredoc は論理行で区切り語に一致する'
+run_scan "$(cat <<'CASE'
 python3 - 0<<$'P\x59'
 print("`printf example`")
 PY
 CASE
 )"
-assert_pass 'HN7: ANSI-C 引用の区切り語は引用解除して照合する'
+assert_scan_pass 'HN7: ANSI-C 引用の区切り語は引用解除して照合する'
 cat > "$TEST_TMP/quoted-delimiter.txt" <<'CASE'
 python3 - <<"P\"Y"
 print("`printf example`")
 P"Y
 CASE
-run_hook "$(cat "$TEST_TMP/quoted-delimiter.txt")"
-assert_pass 'HN8: 二重引用符で囲んだ区切り語にエスケープ済みの引用符を含められる'
-run_hook "$(cat <<'CASE'
+run_scan "$(cat "$TEST_TMP/quoted-delimiter.txt")"
+assert_scan_pass 'HN8: 二重引用符で囲んだ区切り語にエスケープ済みの引用符を含められる'
+run_scan "$(cat <<'CASE'
 bash -c 'python3 - <<""
 print("`printf example`")
 
 '
 CASE
 )"
-assert_pass 'HN9: 入れ子のシェルでも空の区切り語に必要な末尾改行が残る'
-run_hook "$(cat <<'CASE'
+assert_scan_pass 'HN9: 入れ子のシェルでも空の区切り語に必要な末尾改行が残る'
+run_scan "$(cat <<'CASE'
 python3 - 3<<DATA
 `printf example`
 DATA
 CASE
 )"
-assert_pass 'HN10: 標準入力以外に接続された heredoc はプログラム本文として扱わない'
+assert_scan_pass 'HN10: 標準入力以外に接続された heredoc はプログラム本文として扱わない'
 
 # ---- 述語 D / P（Issue `#2450` / `#2496`）の回避形行列 -------------------------------------
 # 各ケースは引用付き heredoc から読むので、suite のシェルはバックスラッシュ・バッククォートを解釈しない
@@ -574,17 +712,41 @@ assert_pass 'HN10: 標準入力以外に接続された heredoc はプログラ�
 # case パターンと [[ ]] の軸は、どちらもインタプリタ・pwsh の起動位置にならないので置かない。
 # LW_ENV: hook へ渡す環境（述語 D は Claude Code のホストだけで発火するので D の節は CLAUDECODE=1 を渡す）
 LW_ENV=()
-lw_fire() { # <label>  (stdin: コマンド文字列)
-  run_hook "$(cat)" ${LW_ENV[@]+"${LW_ENV[@]}"}
+LW_UNIT_KIND=""
+lw_hook_fire() { # <label>  (stdin: コマンド文字列。常に hook E2E)
+  read_stdin_cmd
+  run_hook "$_LW_STDIN" ${LW_ENV[@]+"${LW_ENV[@]}"}
   assert_fire "$1"
 }
-lw_pass() { # <label>  (stdin: コマンド文字列)
-  run_hook "$(cat)" ${LW_ENV[@]+"${LW_ENV[@]}"}
+lw_hook_pass() { # <label>  (stdin: コマンド文字列。常に hook E2E)
+  read_stdin_cmd
+  run_hook "$_LW_STDIN" ${LW_ENV[@]+"${LW_ENV[@]}"}
   assert_pass "$1"
+}
+lw_fire() { # <label>  (stdin: コマンド文字列。LW_UNIT_KIND があれば単体スキャン、空なら hook E2E)
+  read_stdin_cmd
+  if [ -n "$LW_UNIT_KIND" ]; then
+    run_scan "$_LW_STDIN"
+    assert_scan_fire "$1" "$LW_UNIT_KIND"
+  else
+    run_hook "$_LW_STDIN" ${LW_ENV[@]+"${LW_ENV[@]}"}
+    assert_fire "$1"
+  fi
+}
+lw_pass() { # <label>  (stdin: コマンド文字列。LW_UNIT_KIND があれば単体スキャン、空なら hook E2E)
+  read_stdin_cmd
+  if [ -n "$LW_UNIT_KIND" ]; then
+    run_scan "$_LW_STDIN"
+    assert_scan_pass "$1"
+  else
+    run_hook "$_LW_STDIN" ${LW_ENV[@]+"${LW_ENV[@]}"}
+    assert_pass "$1"
+  fi
 }
 
 echo "guard-literal-write: D 述語（インタプリタへ引用付き heredoc で渡すプログラムの二重バックスラッシュ）"
 LW_ENV=(CLAUDECODE=1)
+LW_UNIT_KIND=D
 D_FIRE_PY="$(cat <<'CASE'
 python3 - <<'PY'
 open('f', 'w').write('a\\nb')
@@ -599,6 +761,7 @@ for needle in 'python' 'OBS-324' 'Write / Edit' 'リテラル書き込みの既�
     *) bad "DF1 の停止文に [$needle] が無い: [$REASON]" ;;
   esac
 done
+assert_unicode_guidance 'DF1'
 lw_fire 'DF2: 区切り語を二重引用符で引用した heredoc（<<"PY"）の \\0' <<'CASE'
 python - f <<"PY"
 x = 'a\\0b'
@@ -677,7 +840,7 @@ python3 - <<-'PY'
 	x = '\\n'
 	PY
 CASE
-lw_fire 'DF17: 本文の中の ACK の綴りは免除にならない' <<'CASE'
+lw_hook_fire 'DF17: 本文の中の ACK の綴りは免除にならない' <<'CASE'
 python3 - <<'PY'
 # FF_LITERAL_WRITE_ACK=1
 x = '\\n'
@@ -734,7 +897,7 @@ echo "python3 - <<PY \\n"
 # python3 - <<'PY' \\n
 git commit -m "python3 - <<'PY' \\n"
 CASE
-lw_pass 'DN9: 先頭の ACK で通る' <<'CASE'
+lw_hook_pass 'DN9: 先頭の ACK で通る' <<'CASE'
 FF_LITERAL_WRITE_ACK=1 python3 - <<'PY'
 x = '\\n'
 PY
@@ -747,15 +910,15 @@ CASE
 )"
 run_hook "$D_FIRE_CATPIPE" CLAUDECODE=1
 assert_fire 'DF19: 引数なしの cat の引用付き heredoc をパイプで受けるインタプリタ（cat <<PY | python3 -）'
-run_hook "$(cat <<'CASE'
+run_scan "$(cat <<'CASE'
 cat <<'PY' | python3 - 3<<DATA
 print("a\\nb")
 PY
 extra
 DATA
 CASE
-)" CLAUDECODE=1
-assert_fire 'DF19b: 別のファイル記述子のデータは従来のパイプ先検査を妨げない'
+)"
+assert_scan_fire 'DF19b: 別のファイル記述子のデータは従来のパイプ先検査を妨げない' D
 D_FIRE_DEVSTDIN="$(cat <<'CASE'
 python3 /dev/stdin <<'PY'
 print("a\\nb")
@@ -793,9 +956,11 @@ assert_pass 'DN15: CLAUDECODE=1 を受け継いだ別ホスト（入力に model
 run_hook "$D_FIRE_PY" CLAUDECODE=1 GROK_PLUGIN_ROOT=/opt/grok
 assert_pass 'DN16: grok root がある環境では CLAUDECODE=1 でも発火させない'
 LW_ENV=()
+LW_UNIT_KIND=""
 
 echo "guard-literal-write: Q 述語（コマンド行の引数の二重バックスラッシュ）"
 LW_ENV=(CLAUDECODE=1)
+LW_UNIT_KIND=Q
 Q_FIRE_SQ="$(cat <<'CASE'
 printf '%s' 'a\\b'
 CASE
@@ -808,6 +973,7 @@ for needle in '単一引用符の中' 'OBS-324' 'bash <そのファイル>' 'gre
     *) bad "QF1 の停止文に [$needle] が無い: [$REASON]" ;;
   esac
 done
+assert_unicode_guidance 'QF1'
 lw_fire 'QF2: 二重引用符の中で \\ の次が \（Issue の AC の例。パターンの \\r が \r に変わる）' <<'CASE'
 grep -iE "x|\\\\r|y" notes.md
 CASE
@@ -831,7 +997,7 @@ CASE
 lw_fire 'QF8: 引用の外の末尾の \\' <<'CASE'
 printf '%s' end\\
 CASE
-lw_pass 'QN1: 二重引用符の中で \\ の次がふつうの文字（"D:\\data" は縮んでも bash が同じ D:\data を作る。Issue の例）' <<'CASE'
+lw_hook_pass 'QN1: 二重引用符の中で \\ の次がふつうの文字（"D:\\data" は縮んでも bash が同じ D:\data を作る。Issue の例）' <<'CASE'
 printf '%s\n' "D:\\data\\name\\project"
 CASE
 lw_pass 'QN2: 二重引用符の中の正規表現の \\.（縮んでも \. で同じ）' <<'CASE'
@@ -851,7 +1017,7 @@ CASE
 lw_pass 'QN7: コメントの中' <<'CASE'
 ls  # 'a\\b'
 CASE
-lw_pass 'QN8: 先頭の ACK で通る' <<'CASE'
+lw_hook_pass 'QN8: 先頭の ACK で通る' <<'CASE'
 FF_LITERAL_WRITE_ACK=1 printf '%s' 'a\\b'
 CASE
 run_hook "$Q_FIRE_SQ" -u CLAUDECODE
@@ -866,8 +1032,8 @@ printf '%s' 'a\\b'
 EOF
 CASE
 )"
-run_hook "$Q_NEST_PASS" CLAUDECODE=1
-assert_pass 'QN11: 入れ子の bash の本文の単一引用符の \\（Q はトップレベルのコマンド行だけを読む）'
+run_scan "$Q_NEST_PASS"
+assert_scan_pass 'QN11: 入れ子の bash の本文の単一引用符の \\（Q はトップレベルのコマンド行だけを読む）'
 lw_pass 'QN12: 引用の外で 3 本続いてふつうの文字が来る形（a\\\b は元も縮んだ後も a\b）' <<'CASE'
 printf '%s' a\\\b
 CASE
@@ -901,6 +1067,7 @@ chmod +x "$TEST_TMP/badjq-bin/jq"
 RUN_EXTRA='{"cwd":"D:\\data\\repo","transcript_path":"D:\\data\\t.jsonl"}' run_hook 'git status --short' CLAUDECODE=1 "PATH=$TEST_TMP/badjq-bin:$PATH"
 assert_pass 'QN15: cwd・transcript_path のバックスラッシュ（生の入力で 2 本）だけでは候補にしない（壊れた jq でも素通し。前置判定は 4 本で探す）'
 LW_ENV=()
+LW_UNIT_KIND=""
 
 # U: 書き換え先が一意に決まる形（公開 https://github.com/feel-flow/ff-dev-toolkit/issues/163）。検出がすべて D / Q のとき、
 # 停止文はこの呼び出しのコマンドを本文として載せ、Write でファイルへ書いて bash <ファイル> で実行する手順を返す。
@@ -993,8 +1160,66 @@ case "$REASON" in
   *'本文はここに再掲しません'*) ok 'U7: 4000 バイトを超えるコマンドは本文を再掲せず、そのまま書く手順だけを返す' ;;
   *) bad "U7: 長いコマンドの扱いが違う: [$REASON]" ;;
 esac
+_mb="ああああああああああ"
+_mb="${_mb}${_mb}${_mb}${_mb}${_mb}${_mb}${_mb}${_mb}"
+_mb="${_mb}${_mb}${_mb}${_mb}${_mb}${_mb}${_mb}${_mb}"
+_mb="${_mb}${_mb}${_mb}"
+u_long_mb="${Q_FIRE_SQ}; echo '${_mb}'"
+run_hook "$u_long_mb" CLAUDECODE=1
+case "$REASON" in
+  *'本文ここから'*) bad "U7b: 文字数 <= 4000 かつ UTF-8 バイト数 > 4000 のコマンドの本文を再掲した（LC_ALL=C のバイト長判定が外れている）" ;;
+  *'本文はここに再掲しません'*) ok 'U7b: 文字数 <= 4000 でも UTF-8 バイト数が 4000 を超えるコマンドは本文を再掲しない' ;;
+  *) bad "U7b: マルチバイト長コマンドの扱いが違う: [$REASON]" ;;
+esac
+# U11〜U15: JSON の Unicode エスケープ（\u + 16 進 4 桁）を含む D / Q 単独コマンドは
+# Write ツールへ 1 文字も変えずに書く手順と矛盾するため unique_block から除外し、
+# 4 桁未満や通常パスは従来どおり一意な書き換え先を返す（テスト入力も LW_BS から組み立てる）
+U_Q_UNICODE="grep '${LW_BS}${LW_BS}uE838' foo.cs"
+U_D_UNICODE="python3 - <<'PY'
+s = '${LW_BS}${LW_BS}uE838'
+PY"
+U_D_UNICODE_SINGLE="python3 - <<'PY'
+s = 'a${LW_BS}${LW_BS}nb' + '${LW_BS}u0041'
+PY"
+U_LONG_UNICODE="${u_long}; grep '${LW_BS}${LW_BS}u2014' bar.txt"
+U_Q_SHORT_U="grep '${LW_BS}${LW_BS}uE' foo.cs"
+U_Q_WIN_USERS="printf '%s' 'C:${LW_BS}${LW_BS}users${LW_BS}${LW_BS}foo'"
+u_unicode_excluded_case() { # <label> <cmd> <desc> <expected_advice_needle>
+  run_hook "$2" CLAUDECODE=1
+  if [ "$DECISION" != "deny" ]; then
+    bad "$1: deny ではない: [$DECISION]"
+    return
+  fi
+  case "$REASON" in
+    *'書き換え先（一意'*|*'本文ここから'*|*'1 文字も変えずに書く'*|*'本文はここに再掲しません'*|*'そのまま書いてください'*|*'コマンドを Write ツールでスクリプトファイル'*|*'grep のパターンは Write ツールでファイルに書き'*)
+      bad "$1: $3 に対して一意な書き換え先または矛盾する Write 直接書き込み案内を出した: [$REASON]" ;;
+    *"$4"*'一意な書き換え先は出しません'*'chr(92)'*'保存バイトを照合'*)
+      ok "$1: $3 は一意な書き換え先と矛盾する直接書き込み案内を除外し、コードポイント組み立てと保存バイト照合を案内する" ;;
+    *)
+      bad "$1: 除外注記または述語別案内が不足している: [$REASON]" ;;
+  esac
+}
+u_unicode_excluded_case U11 "$U_Q_UNICODE" "述語 Q 単独（${LW_BS}${LW_BS}uE838）" 'run.sh や grep -f のパターンファイルを Write ツールで直接書かず'
+u_unicode_excluded_case U12 "$U_D_UNICODE" "述語 D 単独（${LW_BS}${LW_BS}uE838）" "中の ${LW_U_SPEC} は直接書かず"
+u_unicode_excluded_case U13 "$U_D_UNICODE_SINGLE" "述語 D 単独（${LW_BS}${LW_BS}n + 1 本 ${LW_BS}u0041）" "中の ${LW_U_SPEC} は直接書かず"
+u_unicode_excluded_case U14 "$U_LONG_UNICODE" "4000 バイト超の Q 単独（${LW_BS}${LW_BS}u2014 を含む）" 'run.sh や grep -f のパターンファイルを Write ツールで直接書かず'
+run_hook "$U_Q_SHORT_U" CLAUDECODE=1
+u_body="$(printf '%s\n' "$REASON" | lw_body)"
+if [ "$DECISION" = "deny" ] && [ "$u_body" = "$U_Q_SHORT_U" ]; then
+  ok 'U15a: 16 進 4 桁未満（\\uE）の Q 単独コマンドは従来どおり一意な書き換え先と本文を返す'
+else
+  bad "U15a: 4 桁未満が除外されたか本文が不一致: decision=[$DECISION] body=[$u_body]"
+fi
+run_hook "$U_Q_WIN_USERS" CLAUDECODE=1
+u_body="$(printf '%s\n' "$REASON" | lw_body)"
+if [ "$DECISION" = "deny" ] && [ "$u_body" = "$U_Q_WIN_USERS" ]; then
+  ok 'U15b: 非 16 進を含む通常パス（C:\\users\\foo）の Q 単独コマンドは従来どおり一意な書き換え先と本文を返す'
+else
+  bad "U15b: 通常パスが除外されたか本文が不一致: decision=[$DECISION] body=[$u_body]"
+fi
 
 echo "guard-literal-write: P 述語（pwsh / powershell の -Command の二重引用符の中のバッククォート）"
+LW_UNIT_KIND=P
 P_FIRE_CMD="$(cat <<'CASE'
 pwsh -NoProfile -Command '$s = "| 版 | `b2821ed |"; (Get-Content f.md -Raw).Replace($s, "x")'
 CASE
@@ -1010,7 +1235,7 @@ done
 lw_fire 'PF2: -c（-Command の別名）' <<'CASE'
 pwsh -c '"a`nb"'
 CASE
-lw_fire 'PF3: Windows PowerShell の -Command' <<'CASE'
+lw_hook_fire 'PF3: Windows PowerShell の -Command' <<'CASE'
 powershell -Command 'Write-Host "x`0y"'
 CASE
 lw_fire 'PF4: .exe 付き・値を取るオプション（-ExecutionPolicy Bypass）の後ろ' <<'CASE'
@@ -1019,7 +1244,7 @@ CASE
 lw_fire 'PF5: Windows PowerShell の位置引数（-Command として読まれる）' <<'CASE'
 powershell 'Write-Host "`e[31m"'
 CASE
-lw_fire 'PF6: 大文字のコマンド名・パラメーター名' <<'CASE'
+lw_hook_fire 'PF6: 大文字のコマンド名・パラメーター名' <<'CASE'
 PWSH -COMMAND '"`v"'
 CASE
 lw_fire 'PF7: -Command - へ渡す引用付き heredoc' <<'CASE'
@@ -1047,10 +1272,10 @@ CASE
 lw_fire 'PF13: 引用したコマンド名・空白をエスケープしたパス' <<'CASE'
 "pwsh" -c '"`r"'; /c/Program\ Files/PowerShell/7/pwsh -c '"`a"'
 CASE
-lw_fire 'PF14: 本文の中の ACK の綴りは免除にならない' <<'CASE'
+lw_hook_fire 'PF14: 本文の中の ACK の綴りは免除にならない' <<'CASE'
 pwsh -c '"`b"  # FF_LITERAL_WRITE_ACK=1'
 CASE
-lw_pass 'PN1: PowerShell の単一引用符の文字列の中（二重引用符を含んでもリテラル）' <<'CASE'
+lw_hook_pass 'PN1: PowerShell の単一引用符の文字列の中（二重引用符を含んでもリテラル）' <<'CASE'
 pwsh -Command 'Write-Host '"'"'say "x`by"'"'"''
 CASE
 lw_pass "PN2: 単一引用符のヒアストリング（@'…'@）" <<'CASE'
@@ -1080,40 +1305,36 @@ CASE
 lw_pass 'PN9: 引数・コミットメッセージの中の綴り' <<'CASE'
 echo pwsh -c '"`b"'; git commit -m 'pwsh -c "`b"'
 CASE
-lw_pass 'PN10: 先頭の ACK で通る' <<'CASE'
+lw_hook_pass 'PN10: 先頭の ACK で通る' <<'CASE'
 FF_LITERAL_WRITE_ACK=1 pwsh -c '"`b"'
 CASE
 P_FIRE_SUB="$(cat <<'CASE'
 pwsh -c 'Write-Host "$("`n")"'
 CASE
 )"
-run_hook "$P_FIRE_SUB"
-assert_fire 'PF15: 二重引用符の中の部分式 $( … ) の内側の二重引用符の文字列（内側の " で外側を閉じない）'
+run_scan "$P_FIRE_SUB"
+assert_scan_fire 'PF15: 二重引用符の中の部分式 $( … ) の内側の二重引用符の文字列（内側の " で外側を閉じない）' P
 lw_fire 'PF16: 部分式の後ろに続く外側の文字列' <<'CASE'
 pwsh -c 'Write-Host "$(Get-Date) `t done"'
 CASE
 lw_pass 'PN11: 部分式の中の単一引用符の文字列・部分式の外のエスケープでないバッククォート' <<'CASE'
 pwsh -c 'Write-Host "$(Write-Output '"'"'`b'"'"') ``x"'
 CASE
+LW_UNIT_KIND=""
 
 echo "guard-literal-write: D / P の性質を実処理系で確かめる"
 if command -v python3 >/dev/null 2>&1; then
   # Bash ツールが \\ を \ に解釈した後の形（1 本の \n）は実改行になり、元の形（\\n）は 2 文字のまま。
   # ホストの解釈そのものは suite の中では起こせないので、解釈の前後の 2 形を python に渡して差を測る。
-  d_after="$(python3 - <<'PY'
+  d_pair="$(python3 - <<'PY'
 import sys
-sys.stdout.write(str(len('a\nb')))
+sys.stdout.write("%d %d" % (len('a\nb'), len('a\\nb')))
 PY
 )"
-  d_before="$(python3 - <<'PY'
-import sys
-sys.stdout.write(str(len('a\\nb')))
-PY
-)"
-  if [ "$d_after" = 3 ] && [ "$d_before" = 4 ]; then
+  if [ "$d_pair" = "3 4" ]; then
     ok "DP1: 解釈後の '\\n' は 1 文字（実改行）、解釈前の '\\\\n' は 2 文字（述語 D の根拠）"
   else
-    bad "DP1: after=[$d_after] before=[$d_before]"
+    bad "DP1: pair=[$d_pair]"
   fi
 else
   echo "  ○ skip: python3 が無いため DP1 は未検査"
@@ -1123,18 +1344,17 @@ for c in pwsh powershell; do
   if command -v "$c" >/dev/null 2>&1; then ps_exe="$c"; break; fi
 done
 if [ -n "$ps_exe" ]; then
-  p_dq="$("$ps_exe" -NoProfile -Command '[Console]::Out.Write("a`bc")' 2>/dev/null | od -An -tx1 | tr -d ' \n')" || p_dq=""
-  p_sq="$("$ps_exe" -NoProfile -Command '[Console]::Out.Write('"'"'a`bc'"'"')' 2>/dev/null | od -An -tx1 | tr -d ' \n')" || p_sq=""
-  if [ "$p_dq" = 610863 ] && [ "$p_sq" = 61606263 ]; then
+  p_both="$("$ps_exe" -NoProfile -Command '[Console]::Out.Write("a`bc"); [Console]::Out.Write([char]10); [Console]::Out.Write('"'"'a`bc'"'"')' 2>/dev/null | od -An -tx1 | tr -d ' \n')" || p_both=""
+  if [ "$p_both" = 6108630a61606263 ]; then
     ok "PP1: ${ps_exe} の二重引用符の \`b はバックスペース（0x08）、単一引用符の中はリテラル（述語 P の根拠）"
   else
-    bad "PP1: ${ps_exe}: dq=[$p_dq] sq=[$p_sq]"
+    bad "PP1: ${ps_exe}: both=[$p_both]"
   fi
 else
   echo "  ○ skip: pwsh / powershell が無いため PP1 は未検査"
 fi
 # 述語 Q: ホストの解釈（\\ → \）は suite の中では起こせないので、置換で再現した後の形と元の形を bash で実行して
-# 出力を比べる。止める形は出力が変わり、止めない形は変わらないこと（述語の根拠）と、hook の判定が揃うことを見る
+# 出力を比べる。止める形は出力が変わり、止めない形は変わらないこと（述語の根拠）と、判定ヘルパの判定が揃うことを見る
 q_collapse() { # <コマンド文字列（1 行）> → \\ を左から順に \ へ縮めた形（パラメータ展開の置換は bash 3.2 で引用の扱いが違うので sed）
   printf '%s' "$1" | sed 's/\\\\/\\/g'
 }
@@ -1142,17 +1362,23 @@ q_out() { # <コマンド文字列> → 実行した出力の 16 進
   bash -c "$1" </dev/null 2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 qp_check() { # <label> <changed|same> <want_decision>（stdin: 1 行 1 コマンド）
-  local label="$1" want="$2" wantd="$3" qc before after good=1 n=0
+  local label="$1" want="$2" wantd="$3" qc before after good=1 n=0 q_matched
   while IFS= read -r qc; do
     [ -n "$qc" ] || continue
     n=$((n + 1))
     before="$(q_out "$qc")" || before="ERR"
     after="$(q_out "$(q_collapse "$qc")")" || after="ERR"
-    run_hook "$qc" CLAUDECODE=1
-    if [ "$want" = changed ] && [ "$before" != "$after" ] && [ "$DECISION" = "$wantd" ]; then continue; fi
-    if [ "$want" = same ] && [ "$before" = "$after" ] && [ "$DECISION" = "$wantd" ]; then continue; fi
+    run_scan "$qc"
+    q_matched=0
+    case "
+$SCAN_OUT" in
+      *"
+Q	"*) q_matched=1 ;;
+    esac
+    if [ "$want" = changed ] && [ "$before" != "$after" ] && [ "$SCAN_RC" -eq 0 ] && [ "$wantd" = deny ] && [ "$q_matched" -eq 1 ]; then continue; fi
+    if [ "$want" = same ] && [ "$before" = "$after" ] && [ "$SCAN_RC" -eq 0 ] && [ -z "$wantd" ] && [ -z "$SCAN_OUT" ]; then continue; fi
     good=0
-    bad "${label}: [$qc] 元=[$before] 縮めた後=[$after] decision=[$DECISION]"
+    bad "${label}: [$qc] 元=[$before] 縮めた後=[$after] scan_rc=[$SCAN_RC] scan_out=[$SCAN_OUT]"
   done
   [ "$good" -eq 0 ] || ok "${label}（${n} 形）"
 }
@@ -1184,28 +1410,28 @@ mutate_dp() { # <sed-script> <label>
   return 0
 }
 if mutate_dp 's/^function rule_d(body, lang,   s) {$/function rule_d(body, lang,   s) { return/' M14; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_FIRE_PY" CLAUDECODE=1
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M14: 述語 D の判定を空にした変異は DF1 を素通しし、D の検査が赤になる"; else bad "M14: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$D_FIRE_PY"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M14: 述語 D の判定を空にした変異は DF1 を素通しし、D の検査が赤になる"; else bad "M14: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp '/hraw\[pcmd\[k\]\] = hraw/d' M15; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_FIRE_PY" CLAUDECODE=1
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M15: 引用付き heredoc の原文を残さない変異は DF1 を素通しし、D の検査が赤になる"; else bad "M15: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$D_FIRE_PY"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M15: 引用付き heredoc の原文を残さない変異は DF1 を素通しし、D の検査が赤になる"; else bad "M15: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp 's/0-7abfnrtvxNuU/0-9A-Za-z/' M19; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_PASS_PY" CLAUDECODE=1
-  if [ "$DECISION" = "deny" ]; then ok "M19: python の escape 文字の絞り込みを外した変異は DN2（\\\\d / \\\\s）を deny し、D の検査が赤になる"; else bad "M19: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$D_PASS_PY"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M19: python の escape 文字の絞り込みを外した変異は DN2（\\\\d / \\\\s）を検出し、D の検査が赤になる"; else bad "M19: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp 's/ps_hit(nx);/k = k;/' M16; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$P_FIRE_CMD"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M16: 述語 P の検出を消した変異は PF1 を素通しし、P の検査が赤になる"; else bad "M16: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$P_FIRE_CMD"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M16: 述語 P の検出を消した変異は PF1 を素通しし、P の検査が赤になる"; else bad "M16: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 P_PASS_SQ="$(cat <<'CASE'
 pwsh -Command 'Write-Host '"'"'say "x`by"'"'"''
 CASE
 )"
 if mutate_dp '/while (k <= m) { if (substr(p, k, 1) == sq)/d' M17; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$P_PASS_SQ"
-  if [ "$DECISION" = "deny" ]; then ok "M17: PowerShell の単一引用符を読み飛ばさない変異は PN1 を deny し、P の検査が赤になる"; else bad "M17: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$P_PASS_SQ"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M17: PowerShell の単一引用符を読み飛ばさない変異は PN1 を検出し、P の検査が赤になる"; else bad "M17: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 cp "$SCAN_LIB" "$MUTDP/tests/lib/literal-write-scan.sh"
 sed 's/^    \*\[Pp\]\[Ww\]\[Ss\]\[Hh\]\* | /    *NO_SUCH_SPELLING_X* | /' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
@@ -1223,7 +1449,7 @@ else
   if [ "$DECISION" = "deny" ]; then ok "M22: Claude Code 以外のホストで述語 D を落とす分岐を消した変異は DN17 を deny し、D の検査が赤になる"; else bad "M22: 変異が効いていない: out=[$OUT]"; fi
 fi
 cp "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"
-sed 's/^if \[ -n "${GROK_PLUGIN_ROOT:-}" \] || ! printf/if false \&\& ! printf/' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
+sed 's/^if \[ -n "${GROK_PLUGIN_ROOT:-}" \] || \[ "\$has_model" = 1 \]; then$/if false; then/' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
 if cmp -s "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"; then
   bad "M24: sed が当たらず変異が注入されていない（針が古い）"
 else
@@ -1232,32 +1458,32 @@ else
 fi
 cp "$TARGET" "$MUTDP/hooks/guard-literal-write.sh"
 if mutate_dp '/pfrom\[cur\] = pp; i++; continue }$/d' M20; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_FIRE_CATPIPE" CLAUDECODE=1
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M20: パイプの送り側を記録しない変異は DF19（cat <<PY | python3 -）を素通しし、D の検査が赤になる"; else bad "M20: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$D_FIRE_CATPIPE"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M20: パイプの送り側を記録しない変異は DF19（cat <<PY | python3 -）を素通しし、D の検査が赤になる"; else bad "M20: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp 's/ || script == "\/dev\/stdin") stdin_heredoc_rules(id, lang)$/) stdin_heredoc_rules(id, lang)/' M23; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$D_FIRE_DEVSTDIN" CLAUDECODE=1
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M23: /dev/stdin をスクリプト引数として読まない変異は DF20 を素通しし、D の検査が赤になる"; else bad "M23: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$D_FIRE_DEVSTDIN"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M23: /dev/stdin をスクリプト引数として読まない変異は DF20 を素通しし、D の検査が赤になる"; else bad "M23: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp '/if (ch == "\$" \&\& nx == "(") { k = ps_sub(p, k + 2, m); continue }$/d' M21; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$P_FIRE_SUB"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M21: 二重引用符の中の部分式を追わない変異は PF15 を素通しし、P の検査が赤になる"; else bad "M21: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$P_FIRE_SUB"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M21: 二重引用符の中の部分式を追わない変異は PF15 を素通しし、P の検査が赤になる"; else bad "M21: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp 's/if (k) q_hit("single", i + k)/if (0) k = k/' M25; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$Q_FIRE_SQ" CLAUDECODE=1
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M25: 単一引用符の中の \\\\ を見ない変異は QF1 を素通しし、Q の検査が赤になる"; else bad "M25: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$Q_FIRE_SQ"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M25: 単一引用符の中の \\\\ を見ない変異は QF1 を素通しし、Q の検査が赤になる"; else bad "M25: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_dp 's/if \[ "$depth" -gt 1 \]; then nflag=1; fi/nflag=""/' M26; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$Q_NEST_PASS" CLAUDECODE=1
-  if [ "$DECISION" = "deny" ]; then ok "M26: 入れ子の走査にも述語 Q を当てる変異は QN11 を deny し、Q の検査が赤になる"; else bad "M26: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$Q_NEST_PASS"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M26: 入れ子の走査にも述語 Q を当てる変異は QN11 を検出し、Q の検査が赤になる"; else bad "M26: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 Q_PASS_DQ="$(cat <<'CASE'
 printf '%s\n' "D:\\data\\name\\project"
 CASE
 )"
 if mutate_dp 's/^\( *\)if (nx == "\\\\") { k = substr(src, i + 2, 1); if .* q_hit("double", i) }$/\1if (nx == "\\\\") q_hit("double", i)/' M27; then
-  run_on "$MUTDP/hooks/guard-literal-write.sh" "$Q_PASS_DQ" CLAUDECODE=1
-  if [ "$DECISION" = "deny" ]; then ok 'M27: 二重引用符の中で次の文字を見ずに止める変異は QN1（"D:\\data"）を deny し、Q の検査が赤になる'; else bad "M27: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUTDP/tests/lib/literal-write-scan.sh" "$Q_PASS_DQ"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok 'M27: 二重引用符の中で次の文字を見ずに止める変異は QN1（"D:\\data"）を検出し、Q の検査が赤になる'; else bad "M27: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 cp "$SCAN_LIB" "$MUTDP/tests/lib/literal-write-scan.sh"
 sed 's/D"\(.\)"\* | Q"\(.\)"\*) continue ;;/D"\1"*) continue ;;/' "$TARGET" > "$MUTDP/hooks/guard-literal-write.sh"
@@ -1295,55 +1521,66 @@ mutate_lib() { # <sed-script> <label>
   return 0
 }
 if mutate_lib '/if (ch == "`") return "backtick"/d' M31; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "$H_BACKTICK"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "$H_BACKTICK"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then
     ok "M31: バッククォートの検出を外すと HF1 が素通しになる"
   else
-    bad "M31: バッククォートの検出を外した変異が効いていない: out=[$OUT]"
+    bad "M31: バッククォートの検出を外した変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"
   fi
 fi
 if mutate_lib 's/^    if (!pquoted\[k\]) {$/    if (1) {/' M32; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "$H_QUOTED"
-  if [ "$DECISION" = "deny" ]; then
-    ok "M32: 区切り語の引用を無視すると HN1 が拒否される"
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "$H_QUOTED"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then
+    ok "M32: 区切り語の引用を無視すると HN1 が検出される"
   else
-    bad "M32: 区切り語の引用を無視する変異が効いていない: out=[$OUT]"
+    bad "M32: 区切り語の引用を無視する変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"
   fi
 fi
 if mutate_lib '/if (inplace) rule_a(prog\[q\])/d' M1; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[0]}"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M1: 述語 A の呼び出しを消した変異は F1 を素通しし、F の検査が赤になる"; else bad "M1: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${FIRE_CASES[0]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M1: 述語 A の呼び出しを消した変異は F1 を素通しし、F の検査が赤になる"; else bad "M1: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib '/if (bs % 2 == 1) continue$/d' M2; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${PASS_CASES[0]}"
-  if [ "$DECISION" = "deny" ]; then ok "M2: 述語 A のエスケープ判定を消した変異は N1 を deny し、N の検査が赤になる"; else bad "M2: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${PASS_CASES[0]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M2: 述語 A のエスケープ判定を消した変異は N1 を検出し、N の検査が赤になる"; else bad "M2: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib 's/ \&\& !(nm in exported)//' M3; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${PASS_CASES[7]}"
-  if [ "$DECISION" = "deny" ]; then ok "M3: 述語 B の export 除外を消した変異は N8 を deny し、N の検査が赤になる"; else bad "M3: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${PASS_CASES[7]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M3: 述語 B の export 除外を消した変異は N8 を検出し、N の検査が赤になる"; else bad "M3: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 printf 'ff_literal_write_scan_all() { return 0; }\n' > "$MUT/tests/lib/literal-write-scan.sh"
-m4_pass=0
-for c in "${FIRE_CASES[@]}"; do
-  run_on "$MUT/hooks/guard-literal-write.sh" "$c"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then m4_pass=$((m4_pass + 1)); fi
+m4_hook_pass=0
+for idx in 0 5 8 10 13; do
+  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[$idx]}"
+  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then m4_hook_pass=$((m4_hook_pass + 1)); fi
 done
-if [ "$m4_pass" -eq "${#FIRE_CASES[@]}" ]; then
-  ok "M4: 常に 0 件を返すヘルパ（0 件一致）では F 系 ${m4_pass} 件がすべて素通しになり、F の検査が赤になる"
+m4_unit_pass="$(
+  # shellcheck disable=SC1090
+  . "$MUT/tests/lib/literal-write-scan.sh"
+  n=0
+  for c in "${FIRE_CASES[@]}"; do
+    if _o="$(ff_literal_write_scan_all "$c" 2>/dev/null)" && [ -z "$_o" ]; then
+      n=$((n + 1))
+    fi
+  done
+  printf '%s' "$n"
+)"
+if [ "$m4_hook_pass" -eq 5 ] && [ "$m4_unit_pass" -eq "${#FIRE_CASES[@]}" ]; then
+  ok "M4: 常に 0 件を返すヘルパ（0 件一致）では hook E2E 代表 5 件と F 系全 ${m4_unit_pass} 件がすべて素通しになり、F の検査が赤になる"
 else
-  bad "M4: 0 件ヘルパで素通しになったのは ${m4_pass}/${#FIRE_CASES[@]} 件"
+  bad "M4: 0 件ヘルパの素通し件数が不足: hook=${m4_hook_pass}/5 unit=${m4_unit_pass}/${#FIRE_CASES[@]}"
 fi
 if mutate_lib 's/ \&\& !(nm in pref)//' M5; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${PASS_CASES[19]}"
-  if [ "$DECISION" = "deny" ]; then ok "M5: 述語 B の前置代入除外を消した変異は N20 を deny し、N の検査が赤になる"; else bad "M5: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${PASS_CASES[19]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M5: 述語 B の前置代入除外を消した変異は N20 を検出し、N の検査が赤になる"; else bad "M5: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib '/if (r) continue; w = w ch; i++; continue }$/s/r = dollar(); if (r < 0) { rc = 4; return } if (r) continue; //' M6; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${PASS_CASES[1]}"
-  if [ "$DECISION" = "deny" ]; then ok "M6: 二重引用符の中の \$ を展開として読む分岐を消した変異は N2 を deny し、N の検査が赤になる"; else bad "M6: 変異が効いていない: out=[$OUT]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${PASS_CASES[1]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -n "$SCAN_OUT" ]; then ok "M6: 二重引用符の中の \$ を展開として読む分岐を消した変異は N2 を検出し、N の検査が赤になる"; else bad "M6: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib 's/) prog\[++np\] = hbody\[id\]$/) np = np/' M7; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[10]}"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M7: heredoc をプログラムとして読まない変異は F11（heredoc → node）を素通しし、F の検査が赤になる"; else bad "M7: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${FIRE_CASES[10]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M7: heredoc をプログラムとして読まない変異は F11（heredoc → node）を素通しし、F の検査が赤になる"; else bad "M7: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 cp "$SCAN_LIB" "$MUT/tests/lib/literal-write-scan.sh"
 sed "s/^  'FF_LITERAL_WRITE_ACK=1 '\\* | /  'FF_NO_SUCH_ACK=1 '* | /" "$TARGET" > "$MUT/hooks/guard-literal-write.sh"
@@ -1363,23 +1600,20 @@ fi
 
 cp "$TARGET" "$MUT/hooks/guard-literal-write.sh"
 if mutate_lib '/if ((cw\[id, a\] ~ \/\^\[-+\]\[A-Za-z\]\*\[oO\]\$\//d' M10; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[19]}"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M10: 入れ子シェルの値を取るオプションを飛ばさない変異は F20（bash -euo pipefail -c）を素通しし、F の検査が赤になる"; else bad "M10: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${FIRE_CASES[19]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M10: 入れ子シェルの値を取るオプションを飛ばさない変異は F20（bash -euo pipefail -c）を素通しし、F の検査が赤になる"; else bad "M10: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib '/"\$done_seen" -eq 0 \]; then rc=5; fi$/d' M11; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[0]}" FF_LITERAL_WRITE_AWK=true
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M11: 完了印の照合を消した変異は C2' を素通しし、C の検査が赤になる"; else bad "M11: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${FIRE_CASES[0]}" true
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M11: 完了印の照合を消した変異は C2' を素通しし、C の検査が赤になる"; else bad "M11: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib '/if (inh\[k\] != "") assigned\[inh\[k\]\] = 1/d' M12; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[29]}"
-  if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "M12: 親の未 export の名前を子へ引き継がない変異は F30 を素通しし、F の検査が赤になる"; else bad "M12: 変異が効いていない: decision=[$DECISION]"; fi
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${FIRE_CASES[29]}"
+  if [ "$SCAN_RC" -eq 0 ] && [ -z "$SCAN_OUT" ]; then ok "M12: 親の未 export の名前を子へ引き継がない変異は F30 を素通しし、F の検査が赤になる"; else bad "M12: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 if mutate_lib 's/"\$depth" -gt 4/"$depth" -gt 3/' M13; then
-  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[39]}"
-  case "$DECISION:$REASON" in
-    deny:*判定不能*) ok "M13: 入れ子の上限を 1 段下げた変異は F40（上限ちょうど）を判定不能にし、F の検査が赤になる" ;;
-    *) bad "M13: 変異が効いていない: decision=[$DECISION]" ;;
-  esac
+  run_mut_scan "$MUT/tests/lib/literal-write-scan.sh" "${FIRE_CASES[39]}"
+  if [ "$SCAN_RC" -eq 4 ]; then ok "M13: 入れ子の上限を 1 段下げた変異は F40（上限ちょうど）を rc=4（判定不能）にし、F の検査が赤になる"; else bad "M13: 変異が効いていない: scan_rc=[$SCAN_RC] out=[$SCAN_OUT]"; fi
 fi
 # U の変異（公開 163）: hook の写しへ当てる。判定ヘルパは本物に戻す
 cp "$SCAN_LIB" "$MUT/tests/lib/literal-write-scan.sh"
@@ -1398,7 +1632,7 @@ if mutate_hook 's/^if \[ "\$has_a" -eq 0 \] \&\& \[ "\$has_b" -eq 0 \] \&\& \[ "
     *) bad "UM1: 変異が効いていない: decision=[$DECISION]" ;;
   esac
 fi
-if mutate_hook "s/jq -e '(.tool_input.command \/\/ \"\") | contains(\"\\\\r\") | not'/true/" UM2; then
+if mutate_hook 's/\[ "\$has_cr" = 0 \]/true/' UM2; then
   run_on "$MUT/hooks/guard-literal-write.sh" "$u_cr" CLAUDECODE=1
   case "$REASON" in
     *'本文ここから'*) ok "UM2: CR の照合を外した変異は CR を含むコマンドに本文を載せ、U6 が赤になる" ;;
@@ -1430,6 +1664,41 @@ if mutate_hook 's/if \[ "\$cmd_bytes" -le 4000 \]; then/if true; then/' UM3; the
   case "$REASON" in
     *'本文ここから'*) ok "UM3: 長さの上限を外した変異は長いコマンドの本文を再掲し、U7 が赤になる" ;;
     *) bad "UM3: 変異が効いていない: decision=[$DECISION]" ;;
+  esac
+fi
+if mutate_hook "s/^  \*'\\\\u'\[0123456789ABCDEFabcdef\].*\*) has_u_escape=1 ;;/  __never__) has_u_escape=1 ;;/" UM8; then
+  run_on "$MUT/hooks/guard-literal-write.sh" "$U_Q_UNICODE" CLAUDECODE=1
+  case "$REASON" in
+    *'grep のパターンは Write ツールでファイルに書き'*'本文ここから'*) ok "UM8a: Unicode エスケープ判定を外した変異は U11 と同形の Q コマンドに Q 直接書き込み案内と本文を載せ、U11 が赤になる" ;;
+    *) bad "UM8a: 変異が効いていない: decision=[$DECISION] reason=[$REASON]" ;;
+  esac
+  run_on "$MUT/hooks/guard-literal-write.sh" "$U_D_UNICODE" CLAUDECODE=1
+  case "$REASON" in
+    *'本文ここから'*) ok "UM8b: Unicode エスケープ判定を外した変異は U12 と同形の D コマンドに本文を載せ、U12 が赤になる" ;;
+    *) bad "UM8b: 変異が効いていない: decision=[$DECISION]" ;;
+  esac
+fi
+if mutate_hook '/JSON の Unicode エスケープ（\${lw_bs}uXXXX、例:/d' UM9; then
+  run_on "$MUT/hooks/guard-literal-write.sh" "${FIRE_CASES[1]}"
+  if [ "$DECISION" != "deny" ]; then
+    bad "UM9: 共通案内行の削除変異で deny 自体が崩れた: decision=[$DECISION] rc=[$RC]"
+  else
+    case "$REASON" in
+      *'chr(92)'*|*'markdown-patch-discipline.md'*)
+        bad "UM9: 共通案内行の削除変異が効いていない（針が残存）: [$REASON]" ;;
+      *'FF_LITERAL_WRITE_ACK=1'*)
+        ok "UM9: 共通の Unicode エスケープ案内行を消した変異は deny と他針を保ったまま chr(92) と markdown-patch-discipline.md の両針を失い、停止文契約検査が赤になる" ;;
+      *)
+        bad "UM9: 停止文の他針（FF_LITERAL_WRITE_ACK=1）まで失われた: [$REASON]" ;;
+    esac
+  fi
+fi
+if mutate_hook "s/^  \*'\\\\u'\[0123456789ABCDEFabcdef\]\[0123456789ABCDEFabcdef\]\[0123456789ABCDEFabcdef\]\[0123456789ABCDEFabcdef\]\*) has_u_escape=1 ;;/  *'\\\\u'[0123456789ABCDEFabcdef]*) has_u_escape=1 ;;/" UM10; then
+  run_on "$MUT/hooks/guard-literal-write.sh" "$U_Q_SHORT_U" CLAUDECODE=1
+  case "$REASON" in
+    *'本文ここから'*) bad "UM10: 16 進 4 桁制約を 1 桁へ緩めた変異が効いていない: [$REASON]" ;;
+    *'一意な書き換え先は出しません'*) ok "UM10: 16 進 4 桁制約を 1 桁へ緩めた変異は U15a（${LW_BS}${LW_BS}uE）を誤って除外し、U15a が赤になる" ;;
+    *) bad "UM10: 想定外の出力: [$REASON]" ;;
   esac
 fi
 cp "$TARGET" "$MUT/hooks/guard-literal-write.sh"

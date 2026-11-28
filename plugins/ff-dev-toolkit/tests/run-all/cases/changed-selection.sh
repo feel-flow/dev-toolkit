@@ -187,7 +187,7 @@ _chg_step() { # <説明> <sh 断片>
 _chg_run() {
   rm -f "$_chg_rec"
   if RUN_OUT="$(env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_CHANGED \
-    -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_ALLOW_DIRTY -u FF_RELEASE_GATE_HEAD "$@" FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS=1 \
+    -u FF_RUN_ALL_ALLOW_SKIP -u FF_RUN_ALL_ALLOW_DIRTY -u FF_RELEASE_GATE_HEAD "$@" FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS=1 FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 \
     FF_RUN_ALL_JOBS=1 FF_GATE_RECORD_FILE="$_chg_rec" bash "$_chg_plug/tests/run-all.sh" 2>&1)"; then RUN_RC=0; else RUN_RC=$?; fi
 }
 _chg_rec_has() { # <行> <検査名>

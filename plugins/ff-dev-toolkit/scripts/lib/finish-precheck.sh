@@ -351,11 +351,12 @@ cmd_precheck() {
   # 削除の宣言は PR を読む前に確かめる。未設定と 0/1 以外は、削除する側へ倒さない。
   case "${FF_MERGE_DELETE_SEPARATE-0}" in
     0|1) ;;
-    *) die_env "FF_MERGE_DELETE_SEPARATE の値が不正です: ${FF_MERGE_DELETE_SEPARATE}（0 または 1）" "未設定か 0（既定。削除を付ける）または 1（merge だけ）を渡して再実行する" ;;
+    *) die_env "FF_MERGE_DELETE_SEPARATE の値が不正です: ${FF_MERGE_DELETE_SEPARATE}（0 または 1）" "未設定か 0（既定。非保持時は --delete-branch を付ける）または 1（merge だけ）を渡して再実行する" ;;
   esac
+  # マージ後に /merge-cleanup へ引き継ぐ削除 push の設定もマージ前に検証し、マージ後に不正値で止まる状態を防ぐ。
   case "${FF_DELETE_PUSH_SKIP_HOOKS-1}" in
     0|1) ;;
-    *) die_env "FF_DELETE_PUSH_SKIP_HOOKS の値が不正です: ${FF_DELETE_PUSH_SKIP_HOOKS}（0 または 1）" "未設定か 1（既定。削除 push はフックを起動しない）または 0（フックを残す）を渡して再実行する" ;;
+    *) die_env "FF_DELETE_PUSH_SKIP_HOOKS の値が不正です: ${FF_DELETE_PUSH_SKIP_HOOKS}（0 または 1）" "未設定か 1（既定。/merge-cleanup の削除 push はフックを起動しない）または 0（フックを残す）を渡して再実行する" ;;
   esac
   ff_precheck_post_merge_config
   is_pr_number "$PR_NUMBER" || die_env "PR 番号が数字ではありません: ${PR_NUMBER:-（空）}" "finish.sh precheck <PR番号> の形で渡す"
@@ -1065,9 +1066,10 @@ cmd_precheck() {
     die_env "PR #${PR_NUMBER} のマージ可否（mergeable）が再計算中または未確定のまま決まりませんでした（mergeable=${pr_mergeable:-不明}, mergeStateStatus=${pr_merge_state:-不明}）" \
       "$undetermined_next"
   fi
-  # base / head が別 worktree に保持されていれば、既存の互換経路として separate-push にする。
-  # この経路では照合済み head OID の lease を明示する。--repo を明示した gh v2.102.0 はローカル
-  # ブランチを切り替え・削除しないため、その後始末は /merge-cleanup が担当する。
+  # base / head が別 worktree に保持されていれば --delete-branch を付けず、MERGE_COMMAND は
+  # gh pr merge の 1 コマンドだけにする（DELETE_BRANCH_MODE=separate-cleanup）。リモート head の
+  # 削除はマージ後の /merge-cleanup が同じ安全条件（MERGED・same-repo・head OID 照合・保護ブランチ・
+  # lease）で行う。--repo を明示した gh v2.102.0 はローカルブランチを切り替え・削除しない。
   # 一覧が取れない回は保持者 0 とみなさず（fail-open で --delete-branch 付きを出さない）、生成しない。
   # 消費側がマージと削除を分けると宣言した回は一覧を見ず、merge だけを出す。
   local DELETE_FLAG=" --delete-branch" delete_mode="delete-branch" head_delete=""
@@ -1096,24 +1098,24 @@ cmd_precheck() {
       esac
     done <<<"$wt_list"
     if [[ -n "$base_held" || -n "$head_held" ]]; then
-      DELETE_FLAG=""; delete_mode="separate-push"
+      DELETE_FLAG=""; delete_mode="separate-cleanup"
       [[ -z "$base_held" ]] || echo "BASE_HELD_BY=${base_held}"
       [[ -z "$head_held" ]] || echo "HEAD_HELD_BY=${head_held}"
-      # リモートブランチの削除は同一リポジトリの PR に限る（fork の PR の head は相手のリポジトリにあり、
-      # origin の同名ブランチは別物）。削除は照合した先端 OID を lease に載せ、マージ後に同名ブランチが
-      # 再利用されていればサーバー側で拒否させる
+      # リモートブランチの削除案内は同一リポジトリの PR に限る（fork の PR の head は相手のリポジトリにあり、
+      # origin の同名ブランチは別物）。同一リポジトリの非保護 head はマージ後の /merge-cleanup が
+      # head OID 照合の lease 付きで削除する
       if [[ "$is_cross" == "false" ]]; then
-        head_delete="lease"
+        head_delete="merge-cleanup"
       else
         head_delete="skipped-fork"
-        echo "⚠️  head ブランチの削除コマンドは生成しません（isCrossRepository=${is_cross}: fork の PR、または判定不能）" >&2
+        echo "⚠️  head ブランチの削除案内は出しません（isCrossRepository=${is_cross}: fork の PR、または判定不能）" >&2
       fi
     fi
   fi
   # head を消しうる経路に、merge-cleanup と同じ名前の保護を掛ける。同一リポジトリの削除経路に加え、
   # fork / 判定不能でも --delete-branch が残る回（delete-branch 経路）は名前で外す。is_cross を
   # 読み違えた回に --delete-branch が統合ブランチを消さないよう、判定不能を削除の側へ倒さない。
-  # 判定の実体は削除 script にあり、ここは source して関数だけ使う（埋め込み本文はファイルのまま）。
+  # 判定の実体は同梱 script にあり、ここは source して関数だけ使う。
   # 関数が無い・設定が読めない回は MERGE_COMMAND を出さない。
   if [[ "$delete_mode" != "separate-consumer" ]] && [[ "$is_cross" == "false" || -n "$DELETE_FLAG" ]]; then
     local protect_script="$plugin_root/scripts/lib/finish-delete-merged-head.sh"
@@ -1129,7 +1131,7 @@ cmd_precheck() {
       DELETE_FLAG=""
       # HEAD_DELETE の値は同一リポジトリの回だけ変える（fork / 判定不能の HEAD_DELETE 契約は従来どおり）
       [[ "$is_cross" != "false" ]] || head_delete="skipped-protected"
-      echo "⚠️  head は保護ブランチのため削除コマンドを生成しません（${head_ref}）" >&2
+      echo "⚠️  head は保護ブランチのため削除対象にしません（${head_ref}）" >&2
     fi
   fi
   if [[ -n "$head_delete" ]]; then
@@ -1139,34 +1141,10 @@ cmd_precheck() {
     fi
   fi
   echo "DELETE_BRANCH_MODE=${delete_mode}"
-  # リモートブランチの削除は merge の成功に条件付ける（`&&` で 1 コマンドにする）。別行にすると
-  # merge が失敗（checks 未完了・先端不一致・競合）した回にも削除だけが走り、未マージの PR の
-  # head ブランチが消えて PR が閉じる
-  local delete_tail="" delete_body="" stripped="" delete_script="$plugin_root/scripts/lib/finish-delete-merged-head.sh"
-  if [[ "$head_delete" == "lease" ]]; then
-    need_bundled lib/finish-delete-merged-head.sh
-    assert_bundled_shebang_lf "$delete_script"
-    delete_body="$(cat "$delete_script")" \
-      || die_env "head 削除の同梱 script を読めません。merge コマンドを生成しない" "ff-dev-toolkit を再導入してから skill を呼び直す"
-    [[ -n "$delete_body" ]] || die_env "head 削除の同梱 script が空です。merge コマンドを生成しない" "ff-dev-toolkit を再導入してから skill を呼び直す"
-    case "${FF_DELETE_PUSH_SKIP_HOOKS-1}" in
-      0)
-        stripped="${delete_body//SKIP_SIMPLE_GIT_HOOKS=1 HUSKY=0 /}"
-        [[ "$stripped" != "$delete_body" ]] || die_env "削除 push からフック回避を外せません" "同梱の削除 script にフック回避の代入があることを確かめて再実行する"
-        delete_body="$stripped"
-        echo "DELETE_PUSH_HOOKS=kept"
-        ;;
-      *)
-        echo "DELETE_PUSH_HOOKS=skipped"
-        ;;
-    esac
-    q "$delete_body" >/dev/null && q "$repo_root" >/dev/null && q "$head_ref" >/dev/null && q "$REMOTE_HEAD" >/dev/null \
-      || die_env "引用に失敗（sed が使えない）。merge コマンドを生成しない" "sed を PATH に戻して再実行する"
-    # 生成時に本文を固定する。マージ後に plugin が更新・除去されても、このコマンドは単体で動く。
-    # consumer root を位置引数へ固定し、実行 cwd や plugin の origin を削除対象にしない。
-    delete_tail="$(printf ' \\\n  && bash -c %s ff-delete-merged-head %s %s %s' "$(q "$delete_body")" "$(q "$repo_root")" "$(q "$head_ref")" "$(q "$REMOTE_HEAD")")"
+  if [[ "$head_delete" == "merge-cleanup" ]]; then
+    echo "DELETE_BRANCH_NOTE=別 worktree がブランチを保持しているため、MERGE_COMMAND は gh pr merge だけで削除は付けない。マージ後のリモート head 削除は /merge-cleanup ${PR_NUMBER} で行う（head OID 照合の lease 付き）"
   fi
-  ff_merge_emit "$PR_NUMBER" "$TARGET_REPO_URL" "$REMOTE_HEAD" "$have_subject" "$MERGE_SUBJECT" "$MERGE_BODY" "${DELETE_FLAG:-}" "${delete_tail:-}" "$MERGE_METHOD" \
+  ff_merge_emit "$PR_NUMBER" "$TARGET_REPO_URL" "$REMOTE_HEAD" "$have_subject" "$MERGE_SUBJECT" "$MERGE_BODY" "${DELETE_FLAG:-}" "" "$MERGE_METHOD" \
     || die_env "merge コマンドを生成できません（引用の失敗＝sed が使えない、またはマージ方式 ${MERGE_METHOD} の不正）。merge コマンドを生成しない" "sed を PATH に戻し、--merge-method を squash / merge にして再実行する"
 
   if [[ "$FRESH_STATUS" -eq 2 && "$rerun" != "no" ]]; then

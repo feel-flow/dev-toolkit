@@ -12,6 +12,8 @@
 # 空振り検出: case 55-R（Issue `#2967` / `#2983`）は、55-A〜55-P のブロッカー解除を固定 sleep から待機ログ同期待機（`_c55_wait_for_log`）と同期成立確認へ置換したうえで、0.8 秒起動遅延ラッパー下での同期待機成立（55-R1）・不一致ログの有界タイムアウト（55-R2）・未同期の先行解除変異で待機ログが欠落する決定論的対照（55-R3）を本 suite 内で常時実測する（2026-11-23 macOS / Bash 3.2 実測）。
 # 空振り検出: 55-E2（Issue `#2996`）は待機ログ・ブロッカー解除・期限到達の停止理由を検査する。時計と解除を制御する sleep に到達しない場合も赤にする。
 # 空振り検出: case 56（Issue `#2981` / `#2983` / `#2996`）は、一過性 EINTR の再試行（56-A / 56-A3）と恒久失敗時の警告 1 回を検査する。読み取り専用の stdout（`1</dev/null`）で逐次・並列完走と `gate-record` 書込みを確認し、警告が無ければ赤にする（56-B）。失敗 suite / 不在 suite の fail-closed 維持（56-C1 / 56-C2）と、素の `printf` に戻した場合の途中終了も検査する（56-D）。
+# 空振り検出: case 39-E〜39-I・55-L2〜55-L3（Issue `#3034`）は、未追跡計画書 `.claude/plans/*.md` のみ（日本語・空白入り名、`core.quotePath=true`、`status.showUntrackedFiles=no`、待機明け再評価含む）・外ファイル混在・非 .md / サブディレクトリ / `.md` 単体 / staged の各境界を固定し、`ff_collect_untracked_plans_only` を常時偽にする変異写し（39-I）で 2 択が消えることを本 suite 内で常時実測する（2026-11-27 macOS 実測、全 1255 件 pass）。
+# 空振り検出: case 58（Issue `#3070`、cases/tmpdir-root-guard.sh）は、一時領域配下の既定一覧・FF_RUN_ALL_CHANGED・FF_RUN_ALL_FULL の rc=3 即停止と配置/モード/変更ベース反映案内（58-A / 58-B / 58-B2）・明示引数と検査専用/試算モード（FF_RUN_ALL_SELECT_ONLY=1）の除外とオプトアウト隔離（58-G1〜G6 / 58-H2）・dirty より先の停止順（58-H1 / 58-H1b）・TMPDIR 差し替え時の /tmp 固定リスト検出（58-C2）・一時領域外の負の対照と GIT_DIR 偽装耐性（58-F1〜F3）・symlink 物理パス解決（58-C1）・末尾 / と兄弟接頭辞と大文字小文字同一性（58-E1〜E3）を固定し、ガード無効化（58-I1）・物理パス解決と -ef 照合の除去（58-I2）・ff_suite_env_isolate の unset 除去（58-I3）の 3 変異がいずれも素通り・漏れとして検出されることを本 suite 内で常時実測する（2026-11-28 macOS / Bash 3.2.57 実測）。
 #
 # verify.sh — テストランナー run-all.sh 自身の回帰検証（Issue #146 / 縮小: Issue #1022）
 #
@@ -353,9 +355,13 @@ fi
 # 共有 TMPDIR の予測可能な名前は使わず、全 fixture を私有 root の下へ置く。
 # set -u による途中死も成功へ変えない（他 suite と同じ終端契約）。
 FF_REACHED_END=0
+_TG_OUTSIDE_CLEANUP=""
+_TG_TMP_CLEANUP=""
 ff_cleanup() {
   ff_rc=$?
   rm -rf "$RUN_WORK"
+  [ -z "${_TG_OUTSIDE_CLEANUP:-}" ] || rm -rf "$_TG_OUTSIDE_CLEANUP"
+  [ -z "${_TG_TMP_CLEANUP:-}" ] || rm -rf "$_TG_TMP_CLEANUP"
   if [ "$FF_REACHED_END" != "1" ] && [ "$ff_rc" -eq 0 ]; then ff_rc=1; fi
   exit "$ff_rc"
 }
@@ -673,7 +679,7 @@ suite_cases_source "$SCRIPT_DIR/cases" startup-guards.sh
 suite_cases_source "$SCRIPT_DIR/cases" unit-isolation.sh
 suite_cases_source "$SCRIPT_DIR/cases" cross-repo-scans.sh
 suite_cases_source "$SCRIPT_DIR/cases" execution-contracts.sh
-# 残りの 5 本は上の cases の中から同じ関数で読む（case 35・47・53・56）。
+# 残りの 6 本は上の cases の中から同じ関数で読む（case 35・47・53・56・58）。
 suite_cases_assert_all_sourced "$SCRIPT_DIR/cases"
 
 # 集約入口の契約は既存の hook 登録検査と同じ suite で実測する。

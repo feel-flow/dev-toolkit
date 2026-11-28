@@ -12,6 +12,7 @@
 # 空振り検出: claim 生成の針を finish.sh だけに戻すと、claim 不在の拒否と既存 claim の再利用の 2 件が赤になる（2026-10-30 実測。suite rc=1、fail=2。文字列は scripts/lib/finish-knowledge-commit-functions.sh にある）。
 # 空振り検出: ADR 番号衝突検査（cases/adr-collision.sh）は origin/<default> 衝突・open PR 衝突・空 merge-base 新設衝突・取得不能 fail-closed（rc=2）を固定し、照合削除・open PR 分岐無効化・未確認素通し・表行集計削除・次空き最大値削除・差分参照削除・stale 分岐バイパス・fork PR 自除外誤判定・空 merge-base 時 NR==FNR 素通しの 9 変異すべてが suite rc=1 で赤になることを mutation-harness.sh で確認（2026-11-15 実測、9/9 detected、SURVIVED=0）。
 # 空振り検出: claim の対象 repo の解決（cases/claim-root.sh、Issue `#2818`）は、lib/version-claim-root.sh の --root 無視・同じリポジトリの別 worktree を止めない・最上位の違いだけで止める・下位 directory の --root を受ける、helper の base の rev-parse / ls-tree を cwd で実行する・解決を cwd へ戻す、validator の解決を cwd へ戻す、の 8 変異と、明示した root の git directory を受け継いだ GIT_DIR と比べない・スクリプト側の問い合わせで GIT_DIR を外さない・明示した root の最上位を環境込みで読む・helper の hash-object を cwd で実行する、の 4 変異がすべて suite rc=1 で赤（2026-11-17 macOS 実測。knowledge-commit が生成へ --root を渡さない変異は本 suite の針と tests/finish の H17b が赤）。
+# 空振り検出: ace-curate 確定前ガードの未追跡計画書分岐（cases/curate-plans-guard.sh、Issue `#3034`）は、curate.md から bash フェンスを抽出できない空振りを赤にし、clean・計画書 1 件/複数（日本語・空白入り名、`core.quotePath=true`、`status.showUntrackedFiles=no`、bash/zsh）・外ファイル（bash/zsh）/非 .md/サブディレクトリ/`.md` 単体/staged 混在・git status 失敗および stderr 警告（fail-closed）と判定無効化変異を本 suite 内で常時実測する（2026-11-27 macOS 実測、全 224 件 pass）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: scripts/update-version-claim.sh scripts/check-version-claims.sh
@@ -20,7 +21,7 @@
 # run-all-depends: skills/ace-refine/SKILL.md skills/ace-refine/references/commit.md
 # run-all-depends: skills/spec-driven/SKILL.md skills/spec-driven/references/version-convergence.md
 # run-all-depends: skills/retrospective/references/ledger.md docs-template/05-operations/deployment/ace-cycle.md
-# run-all-depends: tests/lib/git-fixture.sh tests/lib/stale-base.sh
+# run-all-depends: tests/lib/git-fixture.sh tests/lib/stale-base.sh tests/lib/git-write-chain-scan.sh
 # run-all-depends: /docs/ /.version-claims/
 # run-all-not-depends: scripts/finish.sh 説明と ok の文言の言及（実行しない）
 # run-all-not-depends: scripts/mutation-harness.sh 実測手段の説明
@@ -200,6 +201,7 @@ contains "$ACE_REFINE" '直 push / PR のどちらでも' "ace-refine は直 pus
 contains "$ACE_CYCLE" '直 push / PR のどちらでも' "配布 ace-cycle も直 push と PR の交差を閉じる"
 
 source "$SCRIPT_DIR/cases/base-guard-fetch-stderr.sh"
+source "$SCRIPT_DIR/cases/curate-plans-guard.sh"
 
 HELPER_FIX="$TMP/claim-helper"
 HELPER_EXTERNAL="$TMP/claim-helper-external"

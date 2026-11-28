@@ -65,6 +65,96 @@ fi
 
 # ---- Step 1: 未コミット変更ガード -------------------------------------------
 
+# 未追跡の計画書（.claude/plans/*.md）のみの判定と案内（Step 1 / Step 3 で共用。Issue `#3034`）。
+# merge-cleanup-pre.sh は MC_PARTS で merge-cleanup-remote.sh より先に source される。
+guarded_status_untracked_plans_only() {
+  # $1: worktree path（空ならカレント）
+  # FF_MERGE_CLEANUP_IGNORE_PATHS 適用後の残余を --untracked-files=all かつ NUL 区切り（-z）で
+  # 展開し、非空・エラー/警告なし・全件が未追跡の `.claude/plans/<名>.md`（直下のみ・制御文字なし）の
+  # ときだけ `?? .claude/plans/<名>.md` の一覧を stdout へ返して 0 を返す。
+  local worktree="$1"
+  (
+    if [ "${#IGNORE_EXCLUDE_PATHSPECS[@]}" -eq 0 ]; then
+      git -C "$worktree" status --porcelain -z --untracked-files=all 2>&1
+    else
+      git -C "$worktree" status --porcelain -z --untracked-files=all -- ':(top)' "${IGNORE_EXCLUDE_PATHSPECS[@]}" 2>&1
+    fi && printf '__FF_STATUS_OK__\0'
+  ) | {
+    local ok=1 found=0 saw_ok=0 list="" rec="" rel="" nl=$'\n'
+    while IFS= read -r -d '' rec || [ -n "$rec" ]; do
+      if [ "$saw_ok" -eq 1 ]; then
+        ok=0
+        continue
+      fi
+      if [ "$rec" = "__FF_STATUS_OK__" ]; then
+        saw_ok=1
+        continue
+      fi
+      case "$rec" in
+        '?? .claude/plans/'?*.md)
+          rel="${rec#'?? .claude/plans/'}"
+          if [[ "$rel" == */* || "$rel" == *[[:cntrl:]]* ]]; then
+            ok=0
+          else
+            found=1
+            if [ -n "$list" ]; then
+              list="${list}${nl}${rec}"
+            else
+              list="$rec"
+            fi
+          fi
+          ;;
+        *) ok=0 ;;
+      esac
+    done
+    [ "$saw_ok" -eq 1 ] && [ "$ok" -eq 1 ] && [ "$found" -eq 1 ] || exit 1
+    printf '%s\n' "$list"
+  }
+}
+
+print_untracked_plans_cleanup_guidance() {
+  # $1: guarded_status_untracked_plans_only が返した `?? .claude/plans/<名>.md` の一覧。
+  # 検出した計画書パスへ絞った除外例を組み立て、他 worktree の別計画書まで誤除外しないようにする。
+  # パスに `:` や glob メタ文字を含む場合は広域 `.claude/plans/**` を案内せず、例示行だけを省く。
+  local plans_status="${1:-}" rest="" line="" path="" plans_ignore="" exact_ok=1 suggested_ignore="" example_suffix=""
+  if [ -n "$plans_status" ]; then
+    rest="${plans_status}"$'\n'
+    while [ -n "$rest" ]; do
+      line="${rest%%$'\n'*}"
+      rest="${rest#*$'\n'}"
+      [ -n "$line" ] || continue
+      path="${line#'?? '}"
+      case "$path" in
+        *:*|*\**|*\?*|*\[*|*\]*|*\\*)
+          exact_ok=0
+          break
+          ;;
+        *)
+          plans_ignore="${plans_ignore:+${plans_ignore}:}${path}"
+          ;;
+      esac
+    done
+  else
+    exact_ok=0
+  fi
+  if [ "$exact_ok" -eq 1 ] && [ -n "$plans_ignore" ]; then
+    if [ -n "$IGNORE_RAW" ]; then
+      suggested_ignore="${IGNORE_RAW}:${plans_ignore}"
+    else
+      suggested_ignore="$plans_ignore"
+    fi
+    example_suffix="（例: FF_MERGE_CLEANUP_IGNORE_PATHS=$(ff_shell_quote "$suggested_ignore")）"
+  fi
+  echo "未コミット変更は未追跡の計画書（.claude/plans/*.md）だけです。計画書はリポジトリの方針で版管理の対象であり、.gitignore へは追加しません。"
+  echo "次のどちらかを選んでください:"
+  echo "  (1) この作業の計画書なら、commit に含めてから再実行する（元ブランチまたは別 PR でコミット）"
+  echo "  (2) 別の作業の計画書なら触れずに、環境変数 FF_MERGE_CLEANUP_IGNORE_PATHS で除外して再実行する${example_suffix}"
+  echo "勝手に git restore / git clean は実行しません。"
+  if [ -n "$IGNORE_RAW" ]; then
+    echo "現在の FF_MERGE_CLEANUP_IGNORE_PATHS: '${IGNORE_RAW}' — 上の変更はこの指定に一致していません。"
+  fi
+}
+
 # git の失敗を「変更なし」と読み替えない。ここが fail-open だと、dirty な作業ツリーで
 # ガードが素通りして worktree 削除まで進む。
 GUARD_ERR_STEP1="$WORK_TMP/guard_status_error.step1"
@@ -254,19 +344,30 @@ if [ "$CALLER_DIRTY" = "1" ]; then
     echo "   ブランチ切り替えを伴わない掃除モードで続行します（下の変更には一切触れません）:"
     printf '%s\n' "$DIRTY_STATUS" | sed 's/^/   /'
   else
+    DIRTY_ALL_STATUS=""
+    DIRTY_PLANS_ONLY=0
+    if [ -z "$DIRTY_STATUS_STDERR" ] && DIRTY_ALL_STATUS="$(guarded_status_untracked_plans_only "")"; then
+      DIRTY_PLANS_ONLY=1
+    fi
     echo "❌ 未コミットの変更があります。cleanup を中断します。"
-    printf '%s\n' "$DIRTY_STATUS"
-    echo ""
-    echo "対応方針（ユーザーが分類して判断）:"
-    echo "  1. 作業ブランチで commit し損ねた変更 → 元ブランチに戻して commit / 別 PR 化"
-    echo "  2. ツール / 設定（.claude/, scripts/ 等） → chore PR or .gitignore 追記"
-    echo "  3. ビルド成果物（dist/, .next/, target/, node_modules/） → .gitignore 追記提案"
-    echo "勝手に git restore / git clean は実行しません。"
-    if [ -z "$IGNORE_RAW" ]; then
-      echo "常駐ツールが書き続けるパスなら FF_MERGE_CLEANUP_IGNORE_PATHS で対象外にできます。"
+    if [ "$DIRTY_PLANS_ONLY" = "1" ]; then
+      printf '%s\n' "$DIRTY_ALL_STATUS"
+      echo ""
+      print_untracked_plans_cleanup_guidance "$DIRTY_ALL_STATUS"
     else
-      # 設定済みの利用者に「設定できます」と案内すると、効いていないのかと読める
-      echo "現在の FF_MERGE_CLEANUP_IGNORE_PATHS: '${IGNORE_RAW}' — 上の変更はこの指定に一致していません。"
+      printf '%s\n' "$DIRTY_STATUS"
+      echo ""
+      echo "対応方針（ユーザーが分類して判断）:"
+      echo "  1. 作業ブランチで commit し損ねた変更 → 元ブランチに戻して commit / 別 PR 化"
+      echo "  2. ツール / 設定（.claude/, scripts/ 等） → chore PR or .gitignore 追記"
+      echo "  3. ビルド成果物（dist/, .next/, target/, node_modules/） → .gitignore 追記提案"
+      echo "勝手に git restore / git clean は実行しません。"
+      if [ -z "$IGNORE_RAW" ]; then
+        echo "常駐ツールが書き続けるパスなら FF_MERGE_CLEANUP_IGNORE_PATHS で対象外にできます。"
+      else
+        # 設定済みの利用者に「設定できます」と案内すると、効いていないのかと読める
+        echo "現在の FF_MERGE_CLEANUP_IGNORE_PATHS: '${IGNORE_RAW}' — 上の変更はこの指定に一致していません。"
+      fi
     fi
     exit 1
   fi

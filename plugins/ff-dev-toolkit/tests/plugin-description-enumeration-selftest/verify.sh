@@ -46,6 +46,21 @@
 #   G36. git-subdir の path が欠落 / url が https の .git でない / path に .. → 赤（書式崩れを
 #        集合から外すだけの緑にしない）
 #   G37. git-subdir エントリの description が 501 文字 → 赤（外部エントリにも検査 F が効く）
+#   G38. 外部 github 名簿に載せた、実体を持たない github エントリ（配布専用の別リポジトリのルート
+#        から配布。Issue `#3033`）→ 緑。検査 A の集合から外れ、B〜D を走査しない
+#   G39. 名簿に無い github エントリが実体（plugins/<name>）を失う → 赤（ff-work-toolkit の生成元を
+#        消した形。「github で実体が無ければ外部」と推定する退行を固定する）
+#   G40. 名簿の repo と source が一致しない / source が github でない → 赤
+#   G41. 名簿に載せたのに同名の plugins/<name> が残っている → 赤（正本が 2 つ）
+#   G42. 名簿の名前が marketplace.json に居ない → 赤（腐った名簿）
+#   G43. 名簿に載せたエントリの description が 501 文字 → 赤（検査 F が効く）
+#   G44. 名簿をリポジトリルートの scripts/marketplace-external-github.tsv に置く（注記行・空行を
+#        含む）→ 緑。既定の読み先を変える・注記行を名前として読む退行を固定する
+#   G45. 名簿に宣言した omega と、宣言の無い実体の無い github エントリ psi が同居 → 赤（psi を名指す。
+#        名簿が空でないときに実体の無い github エントリをすべて外す退行を固定する）
+#   G46. 名簿の行の書式崩れ（連続タブ・行頭のタブ・行末のタブ・CR・同じ名前の 2 行）→ 赤
+#   G47. source.repo の末尾に改行を足した値 / 500 文字に改行を足した description / 文字列でない
+#        description → 赤（シェルへ取り出して比べ、末尾の改行が削られる退行を固定する）
 #
 # baseline には 4 プラグインを置く: 全列挙 2 件（うち 1 件は部分文字列の罠を含む名前）、
 # 非列挙 1 件、部分列挙を免除される ff-dev-toolkit 1 件。免除名簿・非列挙名簿は本体に
@@ -58,6 +73,7 @@
 # run-all-depends: tests/plugin-description-enumeration/verify.sh tests/skill-count-consistency/verify.sh
 # run-all-not-depends: /.claude-plugin/marketplace.json fixture に書く marketplace.json の名前（実物は読まない）
 # run-all-not-depends: .claude-plugin/plugin.json 期待する診断文の中の名前（実物は読まない）
+# run-all-not-depends: scripts/marketplace-external-github.tsv fixture に書く外部 github 名簿の名前（実物は読まない）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -175,6 +191,11 @@ run_target() {
   fi
   if [ -n "${T_GREP+x}" ]; then
     envs+=(FF_PLUGIN_DESC_GREP="$T_GREP")
+  fi
+  # 外部 github 名簿は、T_EXT_GH を設定した case だけ差し替える。未設定なら本体は fixture の
+  # scripts/marketplace-external-github.tsv を読む（build_fixture は置かないので空）
+  if [ -n "${T_EXT_GH+x}" ]; then
+    envs+=(FF_PLUGIN_DESC_EXTERNAL_GITHUB="$T_EXT_GH")
   fi
   set +e
   OUT="$(env "${envs[@]}" bash "$TARGET" 2>&1)"
@@ -630,6 +651,144 @@ if [ "$RC" -ne 0 ] && [[ "$OUT" == *"zeta: marketplace.json の description が 
   ok "G37: git-subdir エントリの description 超過を赤にできる"
 else
   bad "G37: git-subdir エントリの description 超過が素通りしました（rc=${RC}）: $OUT"
+fi
+
+# G38〜G43: 配布専用の別リポジトリのルートから配る github エントリ（外部 github 名簿で宣言する）
+GH_EXT_SRC='{"source":"github","repo":"example/omega-plugin"}'
+GH_EXT_DESC='テスト用。omega を配布専用のリポジトリから配る。'
+
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -eq 0 ] \
+   && [[ "$OUT" == *"omega: 外部リポジトリのルートから配布（github: example/omega-plugin。"* ]] \
+   && [[ "$OUT" == *"omega: marketplace.json の description は 500 文字以内"* ]] \
+   && [[ "$OUT" != *"marketplace.json にだけあるプラグイン"* ]] \
+   && [[ "$OUT" != *"omega: 両ファイル"* ]] && [[ "$OUT" != *"omega: description"* ]]; then
+  ok "G38: 名簿に載せた実体の無い github エントリは集合から外れて緑、B〜D を走査しない"
+else
+  bad "G38: 外部 github エントリの扱いが期待と違います（rc=${RC}）: $OUT"
+fi
+
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"marketplace.json にだけあるプラグイン: omega"* ]]; then
+  ok "G39: 名簿に無い github エントリが実体を持たなければ赤（外部と推定しない）"
+else
+  bad "G39: 名簿に無い実体の無い github エントリが素通りしました（rc=${RC}）: $OUT"
+fi
+
+for bad_src in \
+  '{"source":"github","repo":"example/other-plugin"}' \
+  '{"source":"git-subdir","url":"https://github.com/example/omega-plugin.git","path":"plugins/omega"}' \
+  '"./plugins/omega"'; do
+  build_fixture "$FIX"
+  ext_add "$FIX" omega "$bad_src" "$GH_EXT_DESC"
+  T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+  if [ "$RC" -ne 0 ] && [[ "$OUT" == *"omega: 外部 github 名簿は example/omega-plugin を宣言していますが、marketplace.json の source が一致しません"* ]] \
+     && [[ "$OUT" != *"marketplace.json にだけあるプラグイン"* ]]; then
+    ok "G40: 名簿と source の不一致を赤にできる（${bad_src}）"
+  else
+    bad "G40: 名簿と source の不一致が素通りしました（${bad_src} / rc=${RC}）: $OUT"
+  fi
+done
+
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+mkdir -p "$FIX/plugins/omega/.claude-plugin"
+jq -n '{name: "omega", version: "0.0.1", description: "テスト用。"}' > "$FIX/plugins/omega/.claude-plugin/plugin.json"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"omega: 外部 github 名簿に載せたのに plugins/omega が残っています"* ]]; then
+  ok "G41: 名簿に載せた github エントリと同名の plugins/ 実体の併存を赤にできる"
+else
+  bad "G41: 名簿の github エントリと plugins/ 実体の併存が素通りしました（rc=${RC}）: $OUT"
+fi
+
+build_fixture "$FIX"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"外部 github 名簿の「omega」は marketplace.json に居ません"* ]]; then
+  ok "G42: marketplace.json に居ない名前が残った外部 github 名簿を赤にできる"
+else
+  bad "G42: 腐った外部 github 名簿が素通りしました（rc=${RC}）: $OUT"
+fi
+
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$(pad_to "$GH_EXT_DESC" 501)"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"omega: marketplace.json の description が 500 文字を超えています（実測 501 文字。"* ]]; then
+  ok "G43: 名簿に載せた github エントリの description 超過を赤にできる"
+else
+  bad "G43: 外部 github エントリの description 超過が素通りしました（rc=${RC}）: $OUT"
+fi
+
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+mkdir -p "$FIX/scripts"
+printf '# 注記\n\nomega\texample/omega-plugin\n' > "$FIX/scripts/marketplace-external-github.tsv"
+run_target "$FIX"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == *"omega: 外部リポジトリのルートから配布（github: example/omega-plugin。"* ]]; then
+  ok "G44: リポジトリルートの scripts/ に置いた名簿を既定で読む（注記行・空行は読まない）"
+else
+  bad "G44: scripts/ の名簿を読めていません（rc=${RC}）: $OUT"
+fi
+
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+ext_add "$FIX" psi '{"source":"github","repo":"example/psi-plugin"}' 'テスト用。psi を配る。'
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"marketplace.json にだけあるプラグイン: psi"* ]] \
+   && [[ "$OUT" == *"omega: 外部リポジトリのルートから配布"* ]]; then
+  ok "G45: 名簿が空でなくても、宣言の無い実体の無い github エントリは赤（psi を名指す）"
+else
+  bad "G45: 宣言の無い github エントリが名簿の同居で素通りしました（rc=${RC}）: $OUT"
+fi
+
+for bad_list in $'omega\t\texample/omega-plugin' $'\tomega\texample/omega-plugin' $'omega\texample/omega-plugin\t' $'omega\texample/omega-plugin\r'; do
+  build_fixture "$FIX"
+  ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+  T_EXT_GH="$bad_list" run_target "$FIX"
+  if [ "$RC" -ne 0 ] && [[ "$OUT" == *"外部 github 名簿の行が不正です"* ]]; then
+    ok "G46: 名簿の行の書式崩れを赤にできる（$(printf '%s' "$bad_list" | od -An -c | tr -d '\n' | tr -s ' ')）"
+  else
+    bad "G46: 名簿の行の書式崩れが素通りしました（$(printf '%s' "$bad_list" | od -An -c | tr -d '\n' | tr -s ' ') / rc=${RC}）: $OUT"
+  fi
+done
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+T_EXT_GH=$'omega\texample/omega-plugin\nomega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"外部 github 名簿に「omega」が 2 回あります"* ]]; then
+  ok "G46: 名簿の同じ名前の 2 行を赤にできる"
+else
+  bad "G46: 名簿の重複が素通りしました（rc=${RC}）: $OUT"
+fi
+
+build_fixture "$FIX"
+ext_add "$FIX" omega '{"source":"github","repo":"example/omega-plugin\n"}' "$GH_EXT_DESC"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"omega: 外部 github 名簿は example/omega-plugin を宣言していますが"* ]]; then
+  ok "G47: 末尾に改行を足した repo を名簿と一致させない"
+else
+  bad "G47: 末尾に改行を足した repo が素通りしました（rc=${RC}）: $OUT"
+fi
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$(pad_to "$GH_EXT_DESC" 500)"
+m="$FIX/.claude-plugin/marketplace.json"
+jq '(.plugins[] | select(.name == "omega") | .description) |= (. + "\n")' "$m" > "$m.tmp" && mv "$m.tmp" "$m"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"omega: marketplace.json の description が 500 文字を超えています（実測 501 文字。"* ]]; then
+  ok "G47: 500 文字に改行を足した description を 501 文字として数える"
+else
+  bad "G47: 末尾の改行を数えていません（rc=${RC}）: $OUT"
+fi
+build_fixture "$FIX"
+ext_add "$FIX" omega "$GH_EXT_SRC" "$GH_EXT_DESC"
+jq '(.plugins[] | select(.name == "omega") | .description) = 42' "$m" > "$m.tmp" && mv "$m.tmp" "$m"
+T_EXT_GH=$'omega\texample/omega-plugin' run_target "$FIX"
+if [ "$RC" -ne 0 ] && [[ "$OUT" == *"omega: marketplace.json の description を文字列として取得できません"* ]]; then
+  ok "G47: 文字列でない description を赤にできる"
+else
+  bad "G47: 文字列でない description が素通りしました（rc=${RC}）: $OUT"
 fi
 
 echo

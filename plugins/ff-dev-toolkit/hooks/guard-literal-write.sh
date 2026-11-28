@@ -66,12 +66,14 @@
 #   - ガードごと止める: 環境変数 `FF_DEV_TOOLKIT_SKIP=literal-write`
 #
 # 書き換え先が一意に決まる形（公開 https://github.com/feel-flow/ff-dev-toolkit/issues/163）: 検出がすべて D / Q
-# （Bash ツールがコマンド文字列の `\\` を `\` に縮めること）だけで、元のコマンドに CR が無いときは、停止文に
-# この呼び出しのコマンドを本文として載せ（同じバイト列。4000 バイトを超える回は再掲しない）、Write でファイルへ
-# 書いて `bash <ファイル>` で実行する手順を返す。ファイルの中の `\\` は書いたとおりに bash へ届くので、同じ
-# データのまま 1 回で復帰できる。A / B / H / P を含む回はファイルへ移しても値が変わるので載せない。入力の書き換え
-# （updatedInput で `bash <ファイル>` へ差し替える形）は採らない — 本文がファイルへ移ると、ホストの権限判定と
-# 集約入口の再検査が中身を読めなくなる（guard-zsh-glob.sh が `bash <<'EOF'` へ包み直す案を採らないのと同じ理由）。
+# （Bash ツールがコマンド文字列の `\\` を `\` に縮めること）だけで、元のコマンドに CR と JSON の Unicode
+# エスケープ（`\u` + 16 進 4 桁）が無いときは、停止文にこの呼び出しのコマンドを本文として載せ（同じバイト列。
+# 4000 バイトを超える回は再掲しない）、Write でファイルへ書いて `bash <ファイル>` で実行する手順を返す。
+# ファイルの中の `\\` は書いたとおりに bash へ届くので、同じデータのまま 1 回で復帰できる。A / B / H / P を含む回は
+# ファイルへ移しても値が変わるので載せない。JSON の Unicode エスケープ（`\u` + 16 進 4 桁）を含む回は Write
+# ツールの JSON 入力で生の 1 文字へ復号されうるため載せず、`chr(92)` 等コードポイントから組み立てる注記を返す。
+# 入力の書き換え（updatedInput で `bash <ファイル>` へ差し替える形）は採らない — 本文がファイルへ移ると、ホストの
+# 権限判定と集約入口の再検査が中身を読めなくなる（guard-zsh-glob.sh が `bash <<'EOF'` へ包み直す案を採らないのと同じ理由）。
 #
 # 既知の限界（素通しする形）は判定ヘルパの冒頭にまとめてある。
 #
@@ -179,12 +181,14 @@ $block"
   exit 0
 }
 
+lw_bs='\'
+
 deny_unavailable() { # <理由>
   deny "⚠️ ff-dev-toolkit guard（literal-write: シェルの値が別言語のプログラムへ届かない形）: **判定不能**のため停止しました（${1}）。
 判定ヘルパ（${HELPER_DIR_SHOWN}/literal-write-scan.sh）で候補コマンドの走査を完了できませんでした。判定できないまま通すと、意図しない展開で実行内容やファイル本文が変わる形を素通しします。
 対処:
   1) ff-dev-toolkit を更新・再インストールしてヘルパを復旧する
-  2) ファイル本文は Write / Edit ツールで直接書く（シェルを経由しない）
+  2) ファイル本文は Write / Edit ツールで直接書く（シェルを経由しない。ただし ${lw_bs}uXXXX を残す本文は chr(92) や bytes([92]) などコードポイントから組み立てる）
   3) このコマンドに限って通す: コマンドの**先頭**へ環境代入 FF_LITERAL_WRITE_ACK=1 を付けて再実行する
   4) ガードごと止める: 環境変数 FF_DEV_TOOLKIT_SKIP=literal-write を設定する" \
     literal-write-unavailable tests/lib/literal-write-scan.sh \
@@ -194,14 +198,25 @@ deny_unavailable() { # <理由>
 
 jq_rc=0
 # 空の区切り語で閉じる heredoc があるので、コマンド末尾の改行を保持する。
-cmd="$(printf '%s' "$input" | jq -j 'if (type == "object") and (.tool_name == "Bash") then ((.tool_input // {}) | if type == "object" then (.command // "") else "" end) else "" end | (if type == "string" then . else "" end) + "."' 2>/dev/null)" || jq_rc=$?
-cmd="${cmd%.}"
-cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+# has("model")（1 文字目）と CR 有無（2 文字目）を同じ 1 回の jq で取り出し、後段の jq 再起動を避ける。
+jq_out="$(printf '%s' "$input" | jq -j 'if type == "object" then (if has("model") then "1" else "0" end) + (if .tool_name == "Bash" then ((.tool_input // {}) | if type == "object" then (.command // "") else "" end) | if type == "string" then (if contains("\r") then "1" else "0" end) + . else "0" end else "0" end) else "00" end + "."' 2>/dev/null)" || jq_rc=$?
 if [ "$jq_rc" -ne 0 ]; then
   # rc=5 は入力が JSON でない（対象外として素通し）。それ以外はフィルタ自体の失敗。
   [ "$jq_rc" -eq 5 ] && exit 0
   deny_unavailable "コマンド本文の取り出し（jq）が失敗しました（rc=${jq_rc}）"
 fi
+case "$jq_out" in
+  [01][01]*.)
+    has_model="${jq_out:0:1}"
+    has_cr="${jq_out:1:1}"
+    cmd="${jq_out#??}"
+    cmd="${cmd%.}"
+    cmd="${cmd//$'\r'/}"  # Windows の jq.exe は改行を \r\n で出す（Issue `#2017`）
+    ;;
+  *)
+    deny_unavailable "コマンド本文の取り出し（jq）の出力が想定形式と一致しません"
+    ;;
+esac
 [ -n "$cmd" ] || exit 0
 
 is_candidate "$cmd" '\\' || exit 0
@@ -247,7 +262,7 @@ esac
 # 書き換え系の hook（guard-exit-code.sh / guard-zsh-glob.sh）と同じく CLAUDECODE=1・grok root 無し・入力に model が
 # 無いこと — Claude Code の Bash ツールから起動した codex exec は CLAUDECODE=1 を受け継ぐので、CLAUDECODE だけで決めない。
 d_host="${CLAUDECODE:-}"
-if [ -n "${GROK_PLUGIN_ROOT:-}" ] || ! printf '%s' "$input" | jq -e 'has("model") | not' >/dev/null 2>&1; then
+if [ -n "${GROK_PLUGIN_ROOT:-}" ] || [ "$has_model" = 1 ]; then
   d_host=""
 fi
 if [ "$d_host" != 1 ]; then
@@ -331,24 +346,68 @@ summary=""
 [ "$has_q" -eq 0 ] || summary="${summary}この Bash 呼び出しは、コマンド行の引数（ヒアドキュメントの本文の外）に二重バックスラッシュを含みます。Claude Code の Bash ツールはコマンド文字列の \\\\ を bash へ渡す前に \\ へ解釈するので、単一引用符の中・引用の外などでは、grep のパターン・printf の書式・case の照合・パスの**値が書いたものから無音で変わります**（観測台帳 OBS-324 の再発機序）。"
 [ "$has_p" -eq 0 ] || summary="${summary}この Bash 呼び出しは、pwsh / powershell の -Command に渡す本文の二重引用符の文字列の中に、バッククォート + PowerShell のエスケープ文字を含みます。PowerShell は二重引用符の中のバッククォートをエスケープとして読むので、Markdown のインラインコード（\`b2821ed\` など）を含む置換文字列は**照合する文字列も書き込む本文も無音で変わります**（導入先の観測台帳 OBS-037 の再発機序）。"
 
+# JSON の Unicode エスケープ（\u + 16 進 4 桁）を含むコマンドは、Write / Edit ツールの入力 JSON で
+# 生の 1 文字へ復号されうるため、述語別案内と unique_block の両方で直接書き込みを案内しない。
+has_u_escape=0
+case "$cmd" in
+  *'\u'[0123456789ABCDEFabcdef][0123456789ABCDEFabcdef][0123456789ABCDEFabcdef][0123456789ABCDEFabcdef]*) has_u_escape=1 ;;
+esac
+
 advice=""
 [ "$has_h" -eq 0 ] || advice="${advice}
   - heredoc の区切り語を引用する（例: <<'PY'）。本文に差し込む値は環境変数またはファイルでインタプリタへ渡す。"
-[ "$has_a" -eq 0 ] && [ "$has_b" -eq 0 ] || advice="${advice}
+if [ "$has_a" -ne 0 ] || [ "$has_b" -ne 0 ]; then
+  if [ "$has_u_escape" -eq 1 ]; then
+    advice="${advice}
+  - 新規ファイルや追記は、引用付き heredoc で置く: cat > <file> <<'EOF' … EOF（区切り語を引用すると本文は何も展開されない。ただし Claude Code では本文の \\\\ も \\ に縮み、${lw_bs}uXXXX を含む本文は Write ツールでも復号されうるため、コードポイントから組み立てるスクリプトで書き出す）"
+  else
+    advice="${advice}
   - 新規ファイルや追記は、引用付き heredoc で置く: cat > <file> <<'EOF' … EOF（区切り語を引用すると本文は何も展開されない。ただし Claude Code では本文の \\\\ も \\ に縮むので、バックスラッシュを含む本文は Write ツールで書く）"
-[ "$has_a" -eq 0 ] || advice="${advice}
+  fi
+fi
+if [ "$has_a" -ne 0 ]; then
+  if [ "$has_u_escape" -eq 1 ]; then
+    advice="${advice}
+  - 置換後の本文にシェル変数の値を入れたいなら: ${lw_bs}uXXXX を含む本文はコードポイントから組み立てて書き出す。perl に渡すなら export して \$ENV{NAME} で読むか、二重引用符のプログラムにしてシェルに展開させる
+  - 本文へ \`\$NAME\` という文字列そのものを書きたいなら: Perl 側で \\\$NAME とエスケープする（単一引用符の中の \\\$ はそのまま perl へ届く）"
+  else
+    advice="${advice}
   - 置換後の本文にシェル変数の値を入れたいなら: 本文を Write / Edit ツールで直接書く。perl に渡すなら export して \$ENV{NAME} で読むか、二重引用符のプログラムにしてシェルに展開させる
   - 本文へ \`\$NAME\` という文字列そのものを書きたいなら: Perl 側で \\\$NAME とエスケープする（単一引用符の中の \\\$ はそのまま perl へ届く）"
+  fi
+fi
 [ "$has_b" -eq 0 ] || advice="${advice}
   - 環境経由で渡すなら: 代入を export NAME=… にする、またはコマンドの前置代入（NAME=… perl …）にする"
-[ "$has_d" -eq 0 ] || advice="${advice}
+if [ "$has_d" -ne 0 ]; then
+  if [ "$has_u_escape" -eq 1 ]; then
+    advice="${advice}
+  - プログラムは Write / Edit ツールでファイル（scratchpad の patch.py など）に書き、中の ${lw_bs}uXXXX は直接書かず chr(92) や bytes([92]) 等で組み立ててから python3 <そのファイル> のように実行する。実行前に保存したバイトを期待値と照合する（markdown-patch-discipline.md「リテラル書き込みの既定経路」）"
+  else
+    advice="${advice}
   - プログラムは Write / Edit ツールでファイル（scratchpad の patch.py など）に書き、python3 <そのファイル> のように実行する。実行前に保存したバイトを期待値と照合する（markdown-patch-discipline.md「リテラル書き込みの既定経路」）"
-[ "$has_q" -eq 0 ] || advice="${advice}
+  fi
+fi
+if [ "$has_q" -ne 0 ]; then
+  if [ "$has_u_escape" -eq 1 ]; then
+    advice="${advice}
+  - このコマンドには ${lw_bs}uXXXX が含まれるため、run.sh や grep -f のパターンファイルを Write ツールで直接書かず、chr(92) や bytes([92]) のようにコードポイントから組み立てるスクリプトで書き出し、保存バイトを期待値と照合してから実行・参照する"
+  else
+    advice="${advice}
   - コマンドを Write ツールでスクリプトファイル（scratchpad の run.sh など）に書き、bash <そのファイル> で実行する（ファイルの中の \\\\ は書いたとおりに bash へ届く）
   - grep のパターンは Write ツールでファイルに書き、grep -f <ファイル> で渡す"
-[ "$has_p" -eq 0 ] || advice="${advice}
+  fi
+fi
+if [ "$has_p" -ne 0 ]; then
+  if [ "$has_u_escape" -eq 1 ]; then
+    advice="${advice}
+  - PowerShell の置換の値は ${lw_bs}uXXXX を直接書かずコードポイントから組み立ててファイルへ書き出し、[IO.File]::ReadAllText('<ファイル>') で読む
+  - 文字列を単一引用符（'…'）かヒアストリング @'…'@ にする（中のバッククォートをエスケープとして読まない）。スクリプトは ${lw_bs}uXXXX を直書きしない形で .ps1 へ用意して -File で渡す"
+  else
+    advice="${advice}
   - PowerShell の置換の値は Write ツールでファイルにし、[IO.File]::ReadAllText('<ファイル>') で読む
   - 文字列を単一引用符（'…'）かヒアストリング @'…'@ にする（中のバッククォートをエスケープとして読まない）。スクリプトは Write で .ps1 に書いて -File で渡す"
+  fi
+fi
 
 # ---- 書き換え先が一意に決まる形（公開 https://github.com/feel-flow/ff-dev-toolkit/issues/163） ----------------
 # 検出がすべて D / Q（Bash ツールがコマンド文字列の \\ を \ に縮めること）だけなら、同じコマンドをファイルから
@@ -358,17 +417,27 @@ advice=""
 # 入力の書き換え（updatedInput で bash <ファイル> へ差し替える）は使わない — 本文がファイルへ移ると、ホストの
 # 権限判定と集約入口の再検査が中身を読めなくなる（guard-zsh-glob.sh の「案 B を採らない」と同じ理由）。
 # 元のコマンドに CR がある回は、判定用に CR を落とした cmd が元と同じバイト列でないので載せない。
+# 元のコマンドに JSON の Unicode エスケープ（\u + 16 進 4 桁）を含む回は、Write ツールの入力 JSON で生の 1 文字へ
+# 復号されうるため「1 文字も変えずに書く」一意な書き換え先を出さず、コードポイントから組み立てる手順の注記を返す。
 unique_block=""
 lw_begin='----- 本文ここから -----'
 lw_end='----- 本文ここまで -----'
 if [ "$has_a" -eq 0 ] && [ "$has_b" -eq 0 ] && [ "$has_h" -eq 0 ] && [ "$has_p" -eq 0 ] \
   && { [ "$has_d" -eq 1 ] || [ "$has_q" -eq 1 ]; } \
-  && printf '%s' "$input" | jq -e '(.tool_input.command // "") | contains("\r") | not' >/dev/null 2>&1; then
-  case "$cmd" in
+  && [ "$has_cr" = 0 ]; then
+  case "$has_u_escape:$cmd" in
+    1:*)
+      unique_block="
+（このコマンドには JSON の Unicode エスケープ（${lw_bs}uXXXX）が含まれるため、Write ツールでそのまま書き出す一意な書き換え先は出しません。上の手順のとおり chr(92) や bytes([92]) のようにコードポイントから組み立てるスクリプトで書き出し、実行前に保存バイトを照合してください）"
+      ;;
     *"$lw_begin"* | *"$lw_end"*) : ;;
     *)
-      cmd_bytes="$(printf '%s' "$cmd" | wc -c)"
-      cmd_bytes=$((cmd_bytes + 0))
+      _lw_had_lc=0
+      [ -n "${LC_ALL+x}" ] && _lw_had_lc=1
+      _lw_old_lc="${LC_ALL-}"
+      LC_ALL=C
+      cmd_bytes="${#cmd}"
+      if [ "$_lw_had_lc" -eq 1 ]; then LC_ALL="$_lw_old_lc"; else unset LC_ALL; fi
       unique_block="
 書き換え先（一意に決まります）: 検出はどれも Bash ツールがコマンド文字列の \\\\ を \\ に縮めることによるもので、同じコマンドをファイルから bash へ渡せば、ファイルの中の \\\\ は書いたとおりに届きます。
   1) Write ツールで、作業ツリーの外のファイル（例: scratchpad の run.sh）へ、この呼び出しのコマンドを 1 文字も変えずに書く
@@ -396,9 +465,10 @@ fi
 deny "⚠️ ff-dev-toolkit guard（literal-write: 書き込む本文がシェル・別言語の解釈で無音に変わる形）: ${summary}
 検出した箇所:${listed}
 次のいずれかで書き直してください:
-  - ファイル本文は Write / Edit ツールで直接書く（シェルも別言語のリテラルも経由しない。最も確実）${advice}${unique_block}
+  - ファイル本文は Write / Edit ツールで直接書く（シェルも別言語のリテラルも経由しない。ただし下の Unicode エスケープを残す本文を除く）
+  - JSON の Unicode エスケープ（${lw_bs}uXXXX、例: C# の ${lw_bs}uE838）を文字として残したい本文・検索パターンは、Write / Edit ツールでも入力 JSON の復号で生の 1 文字へ変わりうるため直接書かず、chr(92) や bytes([92]) のようにコードポイントから組み立てて書き出すスクリプトを Write ツールで作成して実行し、実行・適用前に保存バイトを独立の期待値と照合する（markdown-patch-discipline.md「リテラル書き込みの既定経路」）${advice}${unique_block}
 誤検知の場合（大文字始まりの Perl 変数を意図して書いた・呼び出しの外で export 済み・バックスラッシュ / バッククォートの解釈を承知のうえで書いた等）は、コマンドの**先頭**へ環境代入を付けて再実行します: FF_LITERAL_WRITE_ACK=1 <コマンド>
 このガードを止める場合は環境変数 FF_DEV_TOOLKIT_SKIP=literal-write を設定します。判定の正本は ${HELPER_DIR_SHOWN}/literal-write-scan.sh です。" \
   literal-write tests/lib/literal-write-scan.sh \
   "書き込む本文・値がシェルや別言語の解釈で無音に変わる形を検出した" \
-  "ファイル本文は Write / Edit ツールで直接書く（誤検知ならコマンドの先頭へ FF_LITERAL_WRITE_ACK=1 を付けて再実行する）"
+  "ファイル本文は Write / Edit ツールで直接書く（${lw_bs}uXXXX を残す場合はコードポイントから組み立てる。誤検知ならコマンドの先頭へ FF_LITERAL_WRITE_ACK=1 を付けて再実行する）"

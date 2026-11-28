@@ -508,6 +508,7 @@ capture_baseline_and_fix_diff() {
       --base "$BASE_BRANCH" --plan "${FULL_EXECUTION_PLAN:-$EXECUTION_PLAN}" --main "${REVIEW_MAIN:-}")
     [[ -z "$REVIEW_EVIDENCE_PRIOR" ]] || evidence_args+=(--prior "$REVIEW_EVIDENCE_PRIOR")
     [[ -z "$REVIEW_EVIDENCE_PARENT" ]] || evidence_args+=(--parent "$REVIEW_EVIDENCE_PARENT")
+    [[ -z "${CONTINUED_EVIDENCE_SHA256:-}" ]] || evidence_args+=(--parent-sha256 "$CONTINUED_EVIDENCE_SHA256")
     run_review_evidence "${evidence_args[@]}" || return 1
     # Once this run begins successfully, discard the previous ready receipt.
     # A begin failure keeps the old receipt, which still only proves its own subject.

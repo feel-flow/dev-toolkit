@@ -269,7 +269,7 @@ python3 "$FF_DEV_TOOLKIT_ROOT/scripts/review-evidence.py" verify \
 
 先行レビューが必要な consumer は、既定出力ディレクトリ（`.review-results/` / `.explore-results/` / `.implement-results/`）の配下ではなく repository 外の output-dir（例: `~/.config/ff-dev-toolkit/tmp/` 配下）で先行レビューを `--evidence` 付きで実行し、通常レビューへ `--require-prior-review <prior-evidence.json>` を渡す。同一 HEAD/base/repository の合格証跡を CLI 起動前に検証し、その run の開始より先に完了した証拠を通常 evidence に保持する。consumer verifier は `--prior-required security-analysis,type-design-analysis,test-analysis` 等で対象観点を要求できる。対象パスの選択は consumer の責務。新ブランチでは出力全体を先行レビューより前に一度退避する。継続中は先行 output でも `--fresh` を使わず、保存済み archive を維持する。
 
-全体レビューを一度通した後、[部分再検証](#fix-ループの部分再検証--reviewers-限定再実行)の条件を満たす fix は、前回 evidence を別ファイルに保存して `--continue-review <previous-evidence.json>` と対象観点を指定する。verifier は同一系列・祖先 HEAD・既存観点の部分集合・保存レポートのハッシュ・Critical 不在を照合する。base は記録と一致するか、記録の base が新しい base の祖先で、記録時 HEAD に対する diff hash が変わっていないときに受理する。
+全体レビューを一度通した後、[部分再検証](#fix-ループの部分再検証--reviewers-限定再実行)の条件を満たす fix は、前回 evidence を別ファイルに保存して `--continue-review <previous-evidence.json>` と対象観点を指定する。`--cli`・`--mode cross-model`・明示的な `--mode pair` を付けない計画では、引き継ぐ証跡（`parent` 連鎖を含む直近の担当）に記録された「観点 → 担当 CLI」を既定の担当にするため、1 巡目の `--route full` で別 CLI が担当した `comprehensive-review` と主担当観点を 1 回の `--continue-review` で計画できる。引き継いだ担当 CLI が計画段階の事前確認で利用枠切れ・未ログイン・未導入・設定 `exclude_clis` 除外・従量課金未オプトイン・headless Grok 非対応観点（委譲なし）と判明したときは、黙って別 CLI へ振らずに担当と理由を名指しして exit 2 で止め、`--cli` の明示（headless Grok 非対応観点は `--delegate-to-host=grok-cli` または別 CLI の明示）を促す（コマンドラインの明示 `--exclude-cli` と `--cli` は従来どおり優先される。証跡に無い観点の指定や読めない証跡も exit 2。計画段階で確認できない実行時失敗は通常の失敗として非 0 終了する）。verifier は同一系列・祖先 HEAD・既存観点の部分集合・保存レポートのハッシュ・Critical 不在を照合する。base は記録と一致するか、記録の base が新しい base の祖先で、記録時 HEAD に対する diff hash が変わっていないときに受理する。
 
 verify と `--continue-review`（埋め込みの prior / parent と、明示した `--base` の再照合）は、記録した base が新しい base の祖先であり、記録時の HEAD に対する `git diff --binary <base>...HEAD` の hash が記録と一致するとき、別の base SHA を受理する。受理理由は stderr の `base advanced, diff unchanged` だけで、stdout の CSV と receipt / report / subject / id / digest は書き換えない。祖先が分からない、オブジェクトが無い、diff hash が変わった場合は拒否する。repository root、branch、base の ref 名、remote、clean worktree、通常の verify の HEAD 一致は従来どおりである。finish でも開始時と終了時で repository root、branch、base の ref 名、HEAD、remote、clean worktree、diff hash がすべて一致し、開始時の base が終了時の base の祖先であれば、base の先端移動だけを理由に証跡を捨てず、開始時の base を記録したまま証跡を発行して stderr へ `base advanced, diff unchanged` を出す（diff hash 変化・非祖先移動・HEAD 移動は従来どおり `repository changed during review`、dirty 化は `review evidence requires a clean worktree` で拒否する）。委譲採用（`--resume` あり、および `--require-prior-review` / `--continue-review` 等の `--resume` なし再実行の双方）も、記録した base OID が現在の base OID の祖先で fixed diff の hash と他入力が同じときに限り同じ世代を使う。base の綴りだけが変わった再実行（記録した OID を `--base` に渡す形を含む）も同じ条件で採用する。それ以外は `--resume` では拒否し、記録した OID と、refs/remotes/origin/develop を書き換えない手順を出す。元の --base の綴りを保てという行は、固定差分が同じ拒否だけが出す。`refs/remotes/origin/develop` は書き換えない。
 
@@ -416,7 +416,7 @@ read-only レーンは読み取り境界で許される検証だけを実行す�
 
 ### 対応プラットフォーム
 
-本表は外部 CLI スクリプト経路の前提。Claude Code / Codex / grok の [主担当ホストのネイティブセルフレビュー](./self-review.md#主担当ホストのネイティブセルフレビュー)はホストの起動ツールを使い、Windows でも Bash / WSL を起動条件にしない。各ホストのツール可用性と実機での完走確認は区別する。
+本表は外部 CLI スクリプト経路の前提。Claude Code / Codex / grok / Google Antigravity の [主担当ホストのネイティブセルフレビュー](./self-review.md#主担当ホストのネイティブセルフレビュー)はホストの起動ツールを使い、Windows でも Bash / WSL を起動条件にしない。各ホストのツール可用性と実機での完走確認は区別する。
 
 | プラットフォーム | 状態 |
 |---|---|
@@ -826,7 +826,7 @@ bash scripts/codex-review.sh --base develop --reviewers comment-analysis
 - 未解消観点の再実行は、その観点が正常完了し Critical が消えたときだけ解消とする。CLI 失敗または timeout の場合は前回の未解消分類を統合レポートに保持する。準備段階で中断した場合や、実行中のリビジョン変更で結果を破棄した場合は新レポートを作らず、前回の未解消レポートを保持する
 - push ゲート（上の Husky 例）は最新の統合レポートだけを判定するため、部分再検証の結果でもゲートは通過できる。これが健全なのは上の適用条件（フルパス通過済み + 単一観点の fix）が守られている場合だけ — 条件を満たさない部分再検証でゲートを緑にするのはレビューの空洞化であり、行わないこと
 
-**記録を書き換えた fix の再検証**: 制作記録・ADR・Playbook・観測台帳・PR 本文・手順書の主張を直した fix では、comment-analysis（委譲レーンならその委譲担当）へ、その fix で書いた実測値の一覧（測った対象・回数・機械・値）を渡す。fix の差分の主張が、その一覧の範囲を超えていないかを照合させる。一次情報で確かめる手続きは [委譲プロンプトへ載せる事実主張の一次情報確認](./multi-cli-agent-orchestration.md#委譲プロンプトへ載せる事実主張の一次情報確認) が正本で、ここでは複製しない。
+**記録を書き換えた fix の再検証**: 制作記録・ADR・Playbook・観測台帳・PR 本文・手順書の主張を直した fix（レビュー提案の取り込みを含み、委譲して書いた場合も親が自分で書いた場合も対象）では、comment-analysis（委譲レーンならその委譲担当）へ、その fix で書き直した主張の一覧（実測値［測った対象・回数・機械・値］に加え、定義・条件・境界・上限の主張）と、それぞれを裏付けた一次資料の `path:line`（未確認点は分離）を並べて渡す。fix の差分の主張が、その一覧と一次資料の範囲を超えていないかを照合させる。一次情報で確かめる手続きは [委譲プロンプトへ載せる事実主張の一次情報確認](./multi-cli-agent-orchestration.md#委譲プロンプトへ載せる事実主張の一次情報確認) が正本で、ここでは複製しない。
 
 **ネイティブサブエージェント経路の継続確認（解消＋退行）**: 主担当セルフレビューをネイティブの read-only サブエージェントへ委譲し、指摘に基づく修正コミットを作成した後の再確認では、新規サブエージェントを起こさず**同じサブエージェントへ read-only の継続メッセージ**（編集・テスト実行・git 書き込み禁止を維持）を送り、(1) 元の指摘ごとの解消確認と (2) 修正で変更した制御・分岐が隣接する別経路を漏らしていないか（修正由来の退行確認）の両方を点検させられる。初回の探索文脈を保ったまま約 1〜3 分で修正漏れと退行を検出でき、既存の 2 巡上限の枠内で運用する（3 巡目突入前の立ち止まりや打ち切り条件は緩めない）。
 

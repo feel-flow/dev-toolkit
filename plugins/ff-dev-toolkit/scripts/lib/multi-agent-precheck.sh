@@ -204,7 +204,14 @@ apply_lane_precheck() {
       fi
     fi
     if [[ -z "$cause" ]]; then
-      read -r state cap <<<"$(run_lane_precheck "$cli")"
+      local pre_cached=""
+      if [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" == "true" ]] \
+        && pre_cached="$(continued_precheck_cache_get "$cli")"; then
+        state="${pre_cached%% *}"
+        cap="${pre_cached#* }"
+      else
+        read -r state cap <<<"$(run_lane_precheck "$cli")"
+      fi
       echo "  🔎 Lane precheck: ${cli} — $(lane_precheck_state_phrase "$state" "$cap")" >&2
       case "$state" in
         exhausted)       cause="billing" ;;
@@ -331,9 +338,21 @@ print_lane_precheck_direct_read_advice() {
 show_lane_precheck() { # <cli>
   [[ "$DRY_RUN" == "true" ]] || return 0
   lane_precheck_enabled || return 0
-  lane_precheck_applies_to "$1" || return 0
-  local state cap
-  read -r state cap <<<"$(run_lane_precheck "$1")"
+  if [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" == "true" ]]; then
+    task_is_delegated "$1" && return 0
+  else
+    lane_precheck_applies_to "$1" || return 0
+  fi
+  local pre state cap
+  if [[ "${CONTINUED_PLAN_FROM_EVIDENCE:-false}" == "true" ]] \
+    && pre="$(continued_precheck_cache_get "$1")"; then
+    state="${pre%% *}"
+    cap="${pre#* }"
+  else
+    pre="$(run_lane_precheck "$1")"
+    state="${pre%% *}"
+    cap="${pre#* }"
+  fi
   case "$state" in
     available)       echo "     🔎 起動前の確認（モデルは起動しない）: 利用枠あり" >&2 ;;
     exhausted)       echo "     🔎 起動前の確認（モデルは起動しない）: 利用枠切れ — 実行時はこのレーンを起動せず「未確認（利用枠）」と記録する" >&2 ;;

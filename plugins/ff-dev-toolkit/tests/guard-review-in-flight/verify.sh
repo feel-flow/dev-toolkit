@@ -2311,6 +2311,149 @@ k_deny $'OUT="${TMPDIR:-/tmp}/review"; cat <<EOF > "$OUT/log"\nready\nEOF' "未�
 k_silent 'OUT="${TMPDIR:-/tmp}/review"; printf %s "$review_fixture_argument" > "$OUT/log"' "値を変えない単純参照が別の引数にあっても、確定した出力先は使える"
 k_deny 'true || OUT="${TMPDIR:-/tmp}/review"; mkdir -p "$OUT"' "条件付きで実行される代入を確定値として使わない"
 k_deny 'OUT="${review_fixture_private_var:-/tmp}/review"; mkdir -p "$OUT"' "対象外の環境変数はリテラルの既定値付きでも判定しない"
+# (k3056) レーン走行中の python heredoc: pathlib.Path("...") / '...' の単純代入と p.write_text / p.write_bytes、
+# およびインタプリタ判定不能時の案内（絶対パスのリテラル・Write ツールでツリー外へ書く）
+K3056_OUT_DQ="$(printf 'python3 -I - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\ns = p.read_text(encoding="utf-8")\np.write_text(s.replace("a", "b"), encoding="utf-8")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_OUT_DQ" "(k3056) レーン走行中でも pathlib.Path 二重引用符のツリー外絶対パス + p.write_text は通る"
+K3056_OUT_SQ="$(printf "python3 - <<'EOF'\nimport pathlib\np = pathlib.Path('%s/body-sq.md')\np.write_text('x', encoding='utf-8')\nEOF\n" "$TEST_OUT")"
+k_silent "$K3056_OUT_SQ" "(k3056) pathlib.Path 単一引用符のツリー外絶対パス + p.write_text は通る"
+K3056_OUT_PATH="$(printf 'python3 - <<%sEOF%s\nfrom pathlib import Path\np = Path("%s/body-p.md")\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_OUT_PATH" "(k3056) Path 二重引用符のツリー外絶対パス + p.write_text は通る"
+K3056_OUT_BYTES="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.bin")\np.write_bytes(b"x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_OUT_BYTES" "(k3056) pathlib.Path のツリー外絶対パス + p.write_bytes は通る"
+K3056_IN_DQ="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("README.md")\np.write_text("x", encoding="utf-8")\nEOF\n' "'" "'")"
+k_deny "$K3056_IN_DQ" "(k3056) pathlib.Path のツリー内相対パス + p.write_text は deny される"
+case "$REASON" in
+  *'作業ツリー内へ書き込みます:'*'README.md'*) ok "(k3056) pathlib.Path のツリー内相対パスをリテラル解決してツリー内と判定する" ;;
+  *) bad "(k3056) ツリー内判定の理由が違う: [$REASON]" ;;
+esac
+K3056_IN_SQ="$(printf "python3 - <<'EOF'\nimport pathlib\np = pathlib.Path('README.md')\np.write_bytes(b'x')\nEOF\n")"
+k_deny "$K3056_IN_SQ" "(k3056) pathlib.Path 単一引用符のツリー内相対パス + p.write_bytes は deny される"
+case "$REASON" in
+  *'作業ツリー内へ書き込みます:'*'README.md'*) ok "(k3056) 単一引用符でもツリー内相対パスをリテラル解決して止める" ;;
+  *) bad "(k3056) 単一引用符のツリー内判定理由が違う: [$REASON]" ;;
+esac
+K3056_JOIN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s") / "body.md"\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_JOIN" "(k3056) pathlib.Path の / 連結式は判定不能として止まる"
+K3056_MULTI_ARG="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s", "body.md")\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_MULTI_ARG" "(k3056) pathlib.Path の複数引数は判定不能として止まる"
+K3056_ATTR="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md").parent\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_ATTR" "(k3056) pathlib.Path の属性連鎖は判定不能として止まる"
+K3056_OBJ_RECV="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\nobj.p.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_OBJ_RECV" "(k3056) obj.p.write_text はローカル変数 p として解決せず止める"
+K3056_RECV_PARENT="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\np.parent.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_RECV_PARENT" "(k3056) p.parent.write_text は派生先の書き込みとして止める"
+K3056_SAME_LINE_STR="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("README.md")\ns = "%s/other.md"; p.write_text(s)\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_SAME_LINE_STR" "(k3056) 同一行の別文字列リテラルでツリー内変数 p の write_text を素通しにしない"
+case "$REASON" in
+  *'作業ツリー内へ書き込みます:'*'README.md'*) ok "(k3056) 同一行の先行文字列に惑わされず p のツリー内パスで止める" ;;
+  *) bad "(k3056) 同一行先行文字列の理由が違う: [$REASON]" ;;
+esac
+K3056_REBIND="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\np = target\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_REBIND" "(k3056) 非リテラルへの再代入後は古い pathlib.Path を使わない"
+K3056_UNDET="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path(target)\np.write_text("x")\nEOF\n' "'" "'")"
+k_deny "$K3056_UNDET" "(k3056) python の書き込み先が判定できない形は deny される"
+case "$REASON" in
+  '⚠️ ff-dev-toolkit guard（レビュー走行中・作業ツリー編集の抑止）: ツリー外への書き込みなら、書き込み先を絶対パスのリテラルで置いて再実行するか、Write ツールでツリー外へ書いてください。'*)
+    ok "(k3056) python 判定不能の案内に絶対パスのリテラルで置く・Write ツールでツリー外へ書くが含まれる" ;;
+  *) bad "(k3056) python 判定不能の案内が違う: [$REASON]" ;;
+esac
+K3056_REPLACE_UNDET="$(printf 'python3 - <<%sEOF%s\nfrom pathlib import Path\nPath("%s/body.md").replace(dst)\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_REPLACE_UNDET" "(k3056) Path.replace の移動先が判定できない形は deny される"
+case "$REASON" in
+  *'絶対パスのリテラルで置いて'*'Write ツールでツリー外へ書いて'*)
+    ok "(k3056) Path.replace 判定不能でも通る形の案内が出る" ;;
+  *) bad "(k3056) Path.replace 判定不能の案内が違う: [$REASON]" ;;
+esac
+k_deny "node -e 'fs.writeFileSync(target, \"x\")'" "(k3056) node の書き込み先が判定できない形も deny される"
+case "$REASON" in
+  *'絶対パスのリテラルで置いて'*'Write ツールでツリー外へ書いて'*)
+    ok "(k3056) node 判定不能でも通る形の案内が出る" ;;
+  *) bad "(k3056) node 判定不能の案内が違う: [$REASON]" ;;
+esac
+K3056_SUBPROC="$(printf 'python3 - <<%sEOF%s\nimport subprocess\nsubprocess.run(["echo", "hi"])\nEOF\n' "'" "'")"
+k_deny "$K3056_SUBPROC" "(k3056) subprocess を使う python は deny される"
+case "$REASON" in
+  *'書き込み先を絶対パスのリテラルで置いて'*)
+    bad "(k3056) リテラル指定では通らない subprocess に誤った案内を出した: [$REASON]" ;;
+  *) ok "(k3056) subprocess の判定不能にはリテラル指定の案内を出さない" ;;
+esac
+# Round 1 レビュー指摘の回帰固定（空白付き属性参照・括弧内空白・複合代入 /=・型注釈代入・同一行再代入・直接/変数引数レシーバ・glob 文字・perl/ruby 案内）
+K3056_OBJ_SP1="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\nobj. p.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_OBJ_SP1" "(k3056) obj. p.write_text（ドット直後の空白）はローカル変数 p と解決せず止める"
+K3056_OBJ_SP2="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\nobj . p.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_OBJ_SP2" "(k3056) obj . p.write_text（ドット両側の空白）はローカル変数 p と解決せず止める"
+K3056_ATTR_PATH="$(printf 'python3 - <<%sEOF%s\nother. Path("%s/body.md").write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_ATTR_PATH" "(k3056) other. Path(...) の属性参照は直接リテラルとして通さない"
+K3056_ATTR_PATHLIB="$(printf 'python3 - <<%sEOF%s\nother . pathlib.Path("%s/body.md").write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_ATTR_PATHLIB" "(k3056) other . pathlib.Path(...) の属性参照は直接リテラルとして通さない"
+K3056_ATTR_PATH_VAR="$(printf 'python3 - <<%sEOF%s\np = "%s/body.md"\nother. Path(p).write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_ATTR_PATH_VAR" "(k3056) other. Path(p) の属性参照は変数引数として通さない"
+K3056_PAREN_SP_DIRECT="$(printf 'python3 - <<%sEOF%s\nfrom pathlib import Path\nPath( "%s/body-sp.md" ).write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_PAREN_SP_DIRECT" "(k3056) 括弧内に空白がある Path( \"...\" ).write_text はツリー外なら通る"
+K3056_PAREN_SP_PATHLIB="$(printf 'python3 - <<%sEOF%s\nimport pathlib\npathlib.Path( "%s/body-sp-pl.md" ).write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_PAREN_SP_PATHLIB" "(k3056) 括弧内に空白がある pathlib.Path( \"...\" ).write_text はツリー外なら通る"
+K3056_PAREN_SP_ASSIGN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path( "%s/body-sp2.md" )\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_PAREN_SP_ASSIGN" "(k3056) 括弧内に空白がある代入 p = pathlib.Path( \"...\" ) もツリー外なら通る"
+K3056_DIRECT_OUT="$(printf 'python3 - <<%sEOF%s\nimport pathlib\npathlib.Path("%s/direct.md").write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_DIRECT_OUT" "(k3056) 直接レシーバ pathlib.Path(ツリー外).write_text は通る"
+K3056_DIRECT_IN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\npathlib.Path("README.md").write_text("x")\nEOF\n' "'" "'")"
+k_deny "$K3056_DIRECT_IN" "(k3056) 直接レシーバ pathlib.Path(ツリー内).write_text は deny される"
+case "$REASON" in
+  *'作業ツリー内へ書き込みます:'*'README.md'*) ok "(k3056) 直接レシーバ pathlib.Path(README.md) をツリー内として判定する" ;;
+  *) bad "(k3056) 直接レシーバ pathlib.Path の理由が違う: [$REASON]" ;;
+esac
+K3056_VARARG_OUT="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = "%s/vararg.md"\npathlib.Path(p).write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_VARARG_OUT" "(k3056) 変数引数レシーバ pathlib.Path(p).write_text はツリー外なら通る"
+K3056_VARARG_IN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = "README.md"\npathlib.Path(p).write_text("x")\nEOF\n' "'" "'")"
+k_deny "$K3056_VARARG_IN" "(k3056) 変数引数レシーバ pathlib.Path(p).write_text はツリー内なら deny される"
+case "$REASON" in
+  *'作業ツリー内へ書き込みます:'*'README.md'*) ok "(k3056) 変数引数レシーバ pathlib.Path(p) をツリー内として判定する" ;;
+  *) bad "(k3056) 変数引数レシーバ pathlib.Path(p) の理由が違う: [$REASON]" ;;
+esac
+K3056_GLOB_LIT="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/dir[1]/body.md")\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_GLOB_LIT" "(k3056) glob メタ文字 [ を含むツリー外パスでも pathlib.Path 単純代入は通る"
+K3056_BAD_QUOTE="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md%s) # "\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT" "'")"
+k_deny "$K3056_BAD_QUOTE" "(k3056) 引用符不一致の pathlib.Path は判定不能として止まる"
+K3056_TRUEDIV_ASSIGN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s")\np /= "%s/README.md"\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT" "$REPO")"
+k_deny "$K3056_TRUEDIV_ASSIGN" "(k3056) 複合代入 p /= ... の後は古いツリー外パスを使わず止める"
+K3056_ANNOT_ASSIGN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\np: pathlib.Path = pathlib.Path("README.md")\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_ANNOT_ASSIGN" "(k3056) 型注釈付き再代入の後は古いツリー外パスを使わず止める"
+K3056_SAME_LINE_REASSIGN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\np = pathlib.Path("README.md"); p.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_SAME_LINE_REASSIGN" "(k3056) 同一行での同名変数 p の再代入＋write_text は古いツリー外パスを使わず止める"
+K3056_SAME_LINE_MID_REASSIGN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\nx = 1; p = pathlib.Path("README.md"); p.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_SAME_LINE_MID_REASSIGN" "(k3056) 同一行中盤での同名変数 p の再代入＋write_text も古いツリー外パスを使わず止める"
+k_deny "ruby -e 'File.write(target, \"x\")'" "(k3056) ruby の書き込み先が判定できない形は deny される"
+case "$REASON" in
+  *'書き込み先を絶対パスのリテラルで置いて'*)
+    bad "(k3056) リテラル指定では通らない ruby に誤った案内を出した: [$REASON]" ;;
+  *'Write ツールでツリー外へ書いて'*)
+    ok "(k3056) ruby 判定不能では Write ツールのみ案内しリテラル指定は案内しない" ;;
+  *) bad "(k3056) ruby 判定不能の案内が違う: [$REASON]" ;;
+esac
+k_deny "perl -e 'open(my \$fh, \">\", \$target)'" "(k3056) perl の書き込み先が判定できない形は deny される"
+case "$REASON" in
+  *'書き込み先を絶対パスのリテラルで置いて'*)
+    bad "(k3056) リテラル指定では通らない perl に誤った案内を出した: [$REASON]" ;;
+  *'Write ツールでツリー外へ書いて'*)
+    ok "(k3056) perl 判定不能では Write ツールのみ案内しリテラル指定は案内しない" ;;
+  *) bad "(k3056) perl 判定不能の案内が違う: [$REASON]" ;;
+esac
+# Round 2 codex-cli 指摘の回帰固定（非 ASCII 識別子末尾・コンストラクタ直後空白・先行文字列内の p=old）
+K3056_UNICODE_IDENT="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body.md")\nあp = pathlib.Path("README.md")\nあp.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_deny "$K3056_UNICODE_IDENT" "(k3056) 非 ASCII を含む識別子 あp は末尾の p に解決せず止める"
+K3056_CTOR_SP_DIRECT="$(printf 'python3 - <<%sEOF%s\nfrom pathlib import Path\nPath ("%s/body-ctor-sp.md").write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_CTOR_SP_DIRECT" "(k3056) コンストラクタ名直後に空白がある Path (\"...\").write_text はツリー外なら通る"
+K3056_CTOR_SP_PATHLIB="$(printf 'python3 - <<%sEOF%s\nimport pathlib\npathlib.Path ("%s/body-ctor-sp2.md").write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_CTOR_SP_PATHLIB" "(k3056) コンストラクタ名直後に空白がある pathlib.Path (\"...\").write_text はツリー外なら通る"
+K3056_CTOR_SP_ASSIGN="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path ("%s/body-ctor-sp3.md")\np.write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_CTOR_SP_ASSIGN" "(k3056) コンストラクタ名直後に空白がある代入 p = pathlib.Path (\"...\") もツリー外なら通る"
+K3056_CTOR_SP_VARARG="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = "%s/body-ctor-sp4.md"\npathlib.Path (p).write_text("x")\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_CTOR_SP_VARARG" "(k3056) コンストラクタ名直後に空白がある変数引数 pathlib.Path (p).write_text もツリー外なら通る"
+K3056_STR_EQ_OPEN="$(printf 'python3 - <<%sEOF%s\np = "%s/body-str-open.md"\nlabel = "draft: p=old"; open(p, "w").write(label)\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_STR_EQ_OPEN" "(k3056) 先行文字列内の p=old を再代入と誤認せず open(p, \"w\") を通す"
+K3056_STR_EQ_WRITE="$(printf 'python3 - <<%sEOF%s\nimport pathlib\np = pathlib.Path("%s/body-str-write.md")\nlabel = "draft: p=old"; p.write_text(label)\nEOF\n' "'" "'" "$TEST_OUT")"
+k_silent "$K3056_STR_EQ_WRITE" "(k3056) 先行文字列内の p=old を再代入と誤認せず p.write_text を通す"
 run_hook "$(subagent_stop_json pr-review-toolkit:code-reviewer k-agent-1)"
 clear_lanes
 # stale ロックは警告のみ

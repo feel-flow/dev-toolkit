@@ -140,6 +140,12 @@ ff_precheck_security_record_eval() { # <files> <files_rc> <files_err_why> <empty
     reason="セキュリティに関わる変更かを判定できません（${why}）。該当なしとは読まず、PR 本文に専用セキュリティゲートの記録行を求めます"
   fi
   next="主担当の専用セキュリティゲート（review-route.sh の REVIEW_SECURITY_GATE）を実行し、PR 本文にreview-route.sh の REVIEW_SECURITY_RECORD_DONE の書式（例「専用セキュリティゲート: /security-review 実施（指摘 <N> 件）」。ゲート名は主担当の出力に従う）の <N> を件数で埋めた結果の行、実行できなかった回は「専用セキュリティゲート: 未確認（<理由>）」の <理由> を埋めた行を書いてから ${recheck_cmd} を再実行する。「対象外」「未実施」と「… を実行する（…）」の計画行、<N> や <理由> の置き場所を残したまま貼った行は記録に数えない。glob の誤検知と判断した回も理由を書いた「未確認」で残す。専用ゲートを使わない導入先は review.security_review: \"off\" を設定する（設定ファイルを読むには yq が要る。無い環境では環境変数 MULTI_AGENT_SECURITY_REVIEW=off）"
+  # Claude Code の /security-review は最終応答をレポートだけにする指定を持ち、主担当が Skill で直接呼ぶと
+  # レポートの時点でターンが閉じて記録と再実行の手前で止まる。委譲の形を出すのはこのゲートの回だけ
+  # （他ホストに Claude のサブエージェントを案内しない）
+  if [[ "$gate" == "security-review" ]]; then
+    next="${next}。/security-review は Skill で直接呼ばず、Agent ツールを使えるサブエージェント（general-purpose など）へ read-only で委譲する（直接呼ぶと、スキルの「最終応答はレポートだけ」の指定でターンが閉じる）。委譲先には worktree の絶対パスと差分（git -C <worktree の絶対パス> diff origin/HEAD...HEAD）を渡し、候補ごとのサブタスクにもファイルをその絶対パスで読ませ、レポートと指摘件数を受け取ったら同じターンで結果の行を本文へ書いて再実行へ進む。/security-review の基点は origin/HEAD に固定なので、base が origin/HEAD と違う PR は review-route.sh --git --base <base> の結果（unverified なら「未確認（<理由>）」）に従う"
+  fi
   if [[ "$files_rc" -eq 2 && -n "$fetch_base" ]]; then
     next="先に $(ff_shell_argv git fetch origin "$fetch_base" "$fetch_head") で PR の差分を取り込み、${recheck_cmd} を再実行する（取り込めれば分類できる）。取り込めない回は、${next}"
   fi

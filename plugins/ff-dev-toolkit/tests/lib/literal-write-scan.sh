@@ -837,10 +837,13 @@ ff_literal_write_scan() { # <cmd> [親から引き継ぐ未 export の名前（�
   printf '%s\n' "$1" | LC_ALL=C "${FF_LITERAL_WRITE_AWK:-awk}" -v inherit="${2:-}" -v nested="${3:-}" "$_FF_LITERAL_WRITE_AWK_PROG"
 }
 
+_FF_LITERAL_WRITE_SEP=$'\003'
+_FF_LITERAL_WRITE_FSEP=$'\004'
+
 ff_literal_write_scan_all() { # <cmd>
   local queue next out rc first_rc depth line nested sep fsep names body done_seen nflag
-  sep="$(printf '\003')"
-  fsep="$(printf '\004')"
+  sep="$_FF_LITERAL_WRITE_SEP"
+  fsep="$_FF_LITERAL_WRITE_FSEP"
   queue="${fsep}$1"
   first_rc=0
   depth=0
