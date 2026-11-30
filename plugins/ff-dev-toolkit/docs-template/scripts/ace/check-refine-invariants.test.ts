@@ -2594,3 +2594,29 @@ describe("isLiveMergedIntoHref", () => {
     expect(isLiveMergedIntoHref("../process/../review.md#ace-7-2", "ACE-7-2")).toBe(false);
   });
 });
+
+describe("休眠在庫・A/D 卒業アーカイブの provenance 整合（ADR-098）", () => {
+  it("> Archived: YYYY-MM-DD (graduated: ...) が archivedProvenance として認識され違反ゼロで通る", () => {
+    const archiveBlock = [
+      "### ACE-91-1: 卒業した手続き知見",
+      "",
+      "> Archived: 2026-04-01 (graduated: D — 手続きのための手続き)",
+      "",
+      "| Category | process | Origin | test |",
+      "| Date | 2025-10-01 |",
+      "| Helpful | 2 | Harmful | 0 |",
+      "| Status | active |",
+      "",
+      "本文。",
+      "",
+    ].join("\n");
+    expect(archivedProvenance(archiveBlock)).toBe("> Archived: 2026-04-01 (graduated: D — 手続きのための手続き)");
+    const violations = evaluateRefineInvariants({
+      playbookContent: "## Changelog\n\n### [1.1.0] - 2026-04-01\n\n#### 整理（/ace-refine）\n\n- Archived: ACE-91-1（A/D 卒業）\n",
+      liveBlocks: [],
+      archiveBlocks: splitEntryBlocks(archiveBlock, "playbook/archive/process.md"),
+      patternsContent: null,
+    });
+    expect(violations).toEqual([]);
+  });
+});

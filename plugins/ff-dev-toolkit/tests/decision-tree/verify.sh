@@ -19,6 +19,7 @@
 #      DT_ROUTE=none を出して exit 2。契約 path（docs-template / CLAUDE.md / AGENTS.md / skills 配下の
 #      references / tree.tsv / Jev fixture / HOST-PARITY）は 1 行でも full。差分モードは git fixture で
 #      fast / full に加え、untracked の行数加算・バイナリ差分の行数 `-`・共通祖先なしの exit 2 を実測
+#      セキュリティ分類は媒体の拡張子、RBAC の語境界、認証コードと明示 glob の検出を確かめる。
 #   E. FF_JEV_MODE=on: 偽 jev-decide.sh で exit 0（採用）/ 10（閾値未満 → none）/ 11（失敗 → none）/
 #      12（名簿外 → 規則）/ 2（入力不正 → exit 2）と、state に変更ファイル一覧と Issue 本文が載り
 #      criteria が root.json であることを固定。実物の jev-decide.sh は FF_JEV_ENABLED 無しで
@@ -52,6 +53,10 @@
 # 空振り検出: route.sh の非コメント行へ here-string を 1 行足すと (J0) が赤になる（2026-10-28 実測）。sandbox を起動できたのに
 #   here-document が成功する環境は (J-probe) が赤になる。
 # 空振り検出: tree.tsv の contract-path から hook の .sh を外すと D5h / D5i が赤になる（2026-11-05 実測）。root.json の criteria から同じ語を外すと D5p が赤になる。
+# 空振り検出: 修正前の分類に回帰すると D31〜D34・D36 が赤になる。媒体に加え、拡張子が .ts の paperback と混在差分の根拠も照合する（2026-11-28 実測）。
+# 空振り検出: Git の表示用引用符を付けたまま判定すると D37 / D38 が赤になる（2026-11-29 実測）。
+# 空振り検出: Git の内側のエスケープを復号せず、直接指定で改行を分割すると D39 / D40 / D42 が赤になる（2026-11-29 実測）。
+# 空振り検出: 改行を含む実パスを表示用の引用付きで経路判定へ渡すと、契約パスと docs-only の判定が外れる（D45〜D47、2026-11-29 実測）。
 #
 # J の sandbox 再現（2026-10-28、bash 5.2.37 で実測）:
 #   書き込み不可の TMPDIR だけでは here-document は落ちない。bash は TMPDIR が書けないと
@@ -468,6 +473,98 @@ run_router -- --files 'src/my login.ts' --lines 20
 assert_route "D30 空白を含む path は 1 件のまま full（implementation）" full implementation rules
 [ "$(kv DT_FILES)" = "1" ] && [ "$(kv DT_SECURITY)" = "yes" ] && [ "$(kv DT_SECURITY_EVIDENCE)" = "src/my login.ts" ] \
   && ok "D30b 空白 path の件数と security 根拠" || bad "D30b files=$(kv DT_FILES) sec=$(kv DT_SECURITY) ev=[$(kv DT_SECURITY_EVIDENCE)]"
+
+assert_security() { # <label> <state> <reason> [<evidence path> ...]
+  local label="$1" state="$2" reason="$3" evidence
+  shift 3
+  evidence="$(printf '%s\n' "$OUT" | sed -n 's/^DT_SECURITY_EVIDENCE=//p')"
+  if [ "$RC" -eq 0 ] && [ "$(kv DT_SECURITY)" = "$state" ] \
+    && [ "$(kv DT_SECURITY_REASON)" = "$reason" ] && [ "$evidence" = "$(printf '%s\n' "$@")" ]; then
+    ok "$label"
+  else
+    bad "$label: rc=$RC sec=$(kv DT_SECURITY) reason=$(kv DT_SECURITY_REASON) ev=[$evidence]"
+  fi
+}
+
+run_router -- --files images/cover_paperback.jpg
+assert_security "D31 紙版の表紙は対象外" no no-match
+run_router -- --files images/cover_paperback.pdf images/session.png images/auth.jpeg \
+  images/login.gif images/permission.webp images/session.svg images/session.PDF
+assert_security "D32 既定の対象外拡張子は大文字表記も含めて除外する" no no-match
+run_router -- --files src/paperback.ts
+assert_security "D33 paperback の一部を rbac として扱わない" no no-match
+run_router -- --files images/auth.png src/paperback.ts src/auth.ts src/rbac.ts src/user_rbac.go \
+  RBAC/rules.go src/roles-rbac.yaml rbac src/rbac
+assert_security "D34 混在差分では認証と区切りのある RBAC だけを根拠にする" yes match \
+  src/auth.ts src/rbac.ts src/user_rbac.go RBAC/rules.go src/roles-rbac.yaml rbac src/rbac
+run_router -- --files images/session.svg --security-glob 'images/*.svg'
+assert_security "D35 置き換え glob は媒体にも適用する" yes match images/session.svg
+run_router -- --files images/session.svg images/session.jpg --security-glob-extra 'images/*.svg'
+assert_security "D36 追加 glob で指定した媒体だけを検出する" yes match images/session.svg
+
+# 引用符入りの名前を worktree に置かず、Git が引用する差分を index から作る。
+QUOTED_FIX="$TEST_TMP/quoted-paths"
+ff_git_fixture_init "$QUOTED_FIX"
+d37_prev_pwd="$PWD"
+cd "$QUOTED_FIX"
+git commit --allow-empty -qm base
+quoted_blob="$(printf x | git hash-object -w --stdin)"
+quoted_media=(
+  $'images/auth\0022code.jpg'
+  $'images/auth\tproof.jpg'
+  $'images/auth\nfold.jpg'
+  'images/auth"cover.jpg'
+  'images/auth\"adjacent.jpg'
+  'images/auth\backup.jpg'
+)
+for quoted_image in "${quoted_media[@]}"; do
+  git -c core.protectNTFS=false update-index --add --cacheinfo "100644,$quoted_blob,$quoted_image"
+done
+quoted_doc='docs/auth"example.jpg'
+git -c core.protectNTFS=false update-index --add --cacheinfo "100644,$quoted_blob,$quoted_doc"
+git commit -qm media
+run_router -- --git --base HEAD~1 --lines 1
+assert_security "D37 Git が引用する JPG も分類対象外" no no-match
+
+quoted_globs='images/auth?2code.jpg images/auth?proof.jpg images/auth?fold.jpg images/auth?cover.jpg images/auth??adjacent.jpg images/auth?backup.jpg *auth?example.jpg'
+for glob_option in --security-glob --security-glob-extra; do
+  run_router -- --git --base HEAD~1 --lines 1 "$glob_option" "$quoted_globs"
+  assert_security "D39 Git の引用付きパスを実ファイル名として照合する $glob_option" yes match \
+    '"images/auth\0022code.jpg"' '"images/auth\tproof.jpg"' '"images/auth\nfold.jpg"' \
+    '"images/auth\"cover.jpg"' '"images/auth\\\"adjacent.jpg"' '"images/auth\\backup.jpg"'
+  run_router -- --files "${quoted_media[@]}" "$quoted_doc" "$glob_option" "$quoted_globs"
+  assert_security "D40 直接指定でも同じファイルを照合する $glob_option" yes match \
+    "${quoted_media[0]}" "${quoted_media[1]}" '"images/auth\nfold.jpg"' \
+    "${quoted_media[3]}" "${quoted_media[4]}" "${quoted_media[5]}"
+  run_router -- --git --base HEAD~1 --lines 1 "$glob_option" 'images/auth?adjacent.jpg'
+  assert_security "D41 Git 差分で特殊文字 2 文字は ? 1 個に当たらない $glob_option" no no-match
+  run_router -- --files "${quoted_media[@]}" "$glob_option" 'images/auth?adjacent.jpg'
+  assert_security "D42 直接指定で特殊文字 2 文字は ? 1 個に当たらない $glob_option" no no-match
+done
+
+literal_quotes='"images/auth.jpg"'
+run_router -- --files "$literal_quotes" --security-glob "$literal_quotes"
+assert_security "D43 直接指定の実名の両端にある引用符も照合する" yes match "$literal_quotes"
+printf '%s\n' "$literal_quotes" > "$TEST_TMP/raw-security-paths"
+run_router -- --files-from "$TEST_TMP/raw-security-paths" --security-glob "$literal_quotes"
+assert_security "D44 --files-from は入力行を実パスとして照合する" yes match "$literal_quotes"
+
+git -c core.protectNTFS=false update-index --add --cacheinfo "100644,$quoted_blob,src/my\"notes/rbac"
+git commit -qm rbac
+run_router -- --git --base HEAD~2 --lines 2
+assert_security "D38 Git が引用するパスの末尾でも RBAC を検出する" yes match '"src/my\"notes/rbac"'
+
+workflow_path=$'.github/workflows/ci\nnext.yml'
+workflow_record='".github/workflows/ci\nnext.yml"'
+run_router -- --files "$workflow_path" --lines 1
+assert_route "D45 改行を含む契約パスの直接指定は full" full "contract-change:$workflow_record" rules
+run_router -- --files $'docs/manual\nnext.md' --lines 25
+assert_route "D46 改行を含む docs パスの直接指定は docs-only" fast docs-only rules
+git -c core.protectNTFS=false update-index --add --cacheinfo "100644,$quoted_blob,$workflow_path"
+git commit -qm workflow
+run_router -- --git --base HEAD~1 --lines 1
+assert_route "D47 改行を含む契約パスの Git 差分は full" full "contract-change:$workflow_record" rules
+cd "$d37_prev_pwd"
 
 # ============================================================================
 echo "decision-tree E: FF_JEV_MODE=on（二段構え）"

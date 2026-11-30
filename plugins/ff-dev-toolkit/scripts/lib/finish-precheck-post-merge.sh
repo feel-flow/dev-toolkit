@@ -129,56 +129,9 @@ ff_precheck_post_merge_emit() { # <Issue> <body|report> : stdin の本文から�
 # 見ない（過去の Refs の PR の報告が、後の Closes の PR を毎回止めるため）。
 # 本文を jq の引数へ載せない（Windows の引数上限。Issue `#2029`）。
 ff_precheck_fetch_report_bodies() { # <owner/repo#N> <PR番号>
-  local tok="$1" marker="<!-- close-issue-report:PR-$2 -->" owner num err text json page count
-  owner="${tok%%#*}"
-  num="${tok##*#}"
-  local filter='if (type == "object") and (.comments | type == "array") and all(.comments[]; (type == "object") and (.body == null or (.body | type == "string")))
-    then [.comments[] | (.body // "") | select(contains($marker))] else error("comments") end'
-  if [[ -n "$github_input" ]]; then
-    jq -n --arg repository "$github_repository" --arg issue "$tok" '{repository:$repository, issue:$issue}' >"$github_tmp/issue-scope.json" || exit 2
-    printf '[]\n' >"$github_tmp/issue-comments-all.json" || exit 2
-    page=0
-    while :; do
-      page=$((page + 1))
-      [[ "$page" -le 50 ]] || die_env "Issue ${tok} のコメントのページ送りが 50 ページを超えました。一致なしとは読まない" "index の last を確かめて再実行する"
-      jq -n --argjson page "$page" '{page:$page}' >"$github_tmp/comments-position.json" || exit 2
-      github_file_read "$github_input" finish.precheck.issue-comments "$github_tmp/issue-scope.json" initial "$github_tmp/comments-position.json" >"$github_tmp/issue-comments.json" || exit 2
-      [[ -z "$GITHUB_INPUT_HTTP_STATUS" || "$GITHUB_INPUT_HTTP_STATUS" == 200 ]] \
-        || die_env "Issue ${tok} のコメントの応答が 200 ではありません（http_status=${GITHUB_INPUT_HTTP_STATUS} / page=${page}）。一致なしとは読まない" "取得し直した raw を渡して再実行する"
-      count="$(jq -ej 'if type == "array" then length else error("comments") end' "$github_tmp/issue-comments.json")" \
-        || die_env "Issue ${tok} のコメントが配列ではありません（page=${page}）。一致なしとは読まない" "file 入力の raw を確かめて再実行する"
-      case "$GITHUB_INPUT_LAST" in
-        true) [[ "$count" -eq 0 ]] || die_env "Issue ${tok} のコメントの最後のページが空ではありません（page=${page}）" "終端は last:true の空ページにして再実行する"; break ;;
-        false) [[ "$count" -gt 0 ]] || die_env "Issue ${tok} のコメントに last:true の無い空ページがあります（page=${page}）" "終端を last:true にして再実行する" ;;
-        *) die_env "Issue ${tok} のコメントのページに last がありません（page=${page}）。全件を読めた保証が無く、一致なしとは読まない" "各 page に last を付けて再実行する" ;;
-      esac
-      jq -s '.[0] + .[1]' "$github_tmp/issue-comments-all.json" "$github_tmp/issue-comments.json" >"$github_tmp/issue-comments-next.json" || exit 2
-      mv "$github_tmp/issue-comments-next.json" "$github_tmp/issue-comments-all.json" || exit 2
-    done
-    jq --arg marker "$marker" "{comments:.} | ${filter}" "$github_tmp/issue-comments-all.json" \
-      || die_env "Issue ${tok} のコメントを解釈できません。取得失敗を一致なしとは読まない" "file 入力の body を文字列か null にして再実行する"
-    return 0
-  fi
-  err="$(mktemp)" || die_env "一時ファイルを作れません" "TMPDIR を書ける場所へ向けて再実行する"
-  if ! json="$(gh issue view "$num" --repo "$owner" --json comments 2>"$err")"; then
-    text="$(cat "$err")"
-    rm -f "$err"
-    if ff_gh_is_graphql_unavailable "$text"; then
-      local rest_err rest_text
-      rest_err="$(mktemp)" || die_env "一時ファイルを作れません" "TMPDIR を書ける場所へ向けて再実行する"
-      if ! json="$(ff_gh_rest_issue_comments "$num" "$owner" "$PWD" "$rest_err")"; then
-        rest_text="$(cat "$rest_err" 2>/dev/null || true)"
-        rm -f "$rest_err"
-        die_env "Issue ${tok} のコメント取得で GraphQL が利用できず、REST API フォールバックも失敗しました（REST: ${rest_text:-不明} / GraphQL: ${text}）。取得失敗を一致なしとは読まない" "$(ff_gh_github_input_hint precheck)"
-      fi
-      rm -f "$rest_err"
-    else
-      die_env "Issue ${tok} のコメントを取得できません（gh: ${text}）。取得失敗を一致なしとは読まない" "gh issue view ${num} --repo ${owner} --json comments が通る状態で finish.sh precheck を再実行する"
-    fi
-  else
-    rm -f "$err"
-  fi
-  printf '%s' "$json" | jq --arg marker "$marker" "$filter" \
+  local tok="$1" marker="<!-- close-issue-report:PR-$2 -->" json
+  json="$(ff_precheck_fetch_issue_comments_json "$tok")" || exit $?
+  printf '%s' "$json" | jq --arg marker "$marker" '[.comments[] | (.body // "") | select(contains($marker))]' \
     || die_env "Issue ${tok} のコメントを解釈できません。取得失敗を一致なしとは読まない" "gh issue view の JSON を確かめて再実行する"
 }
 

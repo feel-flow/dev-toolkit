@@ -37,11 +37,12 @@
 # security-glob は経路とは独立の分類（セキュリティに関わる変更か）で、docs-glob に当たる path を除いた
 # 残りが 1 つでも当たれば該当とする。大文字小文字を区別しない。既定は汎用の値で、プロジェクトの上書き・
 # 追加は review-route.sh が設定から解決して route.sh の --security-glob / --security-glob-extra へ渡す。
+# 既定の rbac はパスの先頭・末尾または / _ . - を境界にする。
 node	root	choice	依頼の経路 — 変更ファイル一覧（または Issue 本文）から fast / full のどちらで回すか
 rule	root	docs-glob	*.md docs/* changelog.d/* .version-claims/*
 rule	root	contract-path	*/hooks/hooks.json *PUBLIC-SURFACE.md .claude-plugin/* */.claude-plugin/* skills/*/* */skills/*/* docs-template/* */docs-template/* CLAUDE.md AGENTS.md */scripts/decision-tree/* */scripts/jev/questions/* docs/06-reference/HOST-PARITY.md docs/06-reference/DECISIONS.md hooks/*.sh */hooks/*.sh .github/workflows/* */.github/workflows/* .github/actions/* */.github/actions/* package.json */package.json package-lock.json */package-lock.json
 rule	root	fast-max-lines	10
-rule	root	security-glob	*auth* *login* *logout* *signin* *signup* *oauth* *oidc* *saml* *session* *token* *jwt* *csrf* *cors* *password* *passwd* *credential* *secret* *security* *permission* *rbac* *middleware* *payment* *billing* *checkout* *stripe* *webhook* *upload* *crypt* *sanitiz* *fetch* *proxy* .env* */.env* *.sql *migration* *migrate*
+rule	root	security-glob	*auth* *login* *logout* *signin* *signup* *oauth* *oidc* *saml* *session* *token* *jwt* *csrf* *cors* *password* *passwd* *credential* *secret* *security* *permission* rbac rbac[/_.-]* *[/_.-]rbac *[/_.-]rbac[/_.-]* *middleware* *payment* *billing* *checkout* *stripe* *webhook* *upload* *crypt* *sanitiz* *fetch* *proxy* .env* */.env* *.sql *migration* *migrate*
 answer	root	fast	node:fast
 answer	root	full	node:full
 answer	root	none	none

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
-# 同じ Issue のブランチ作成と PR 作成を実行前に止めるガード（PreToolUse / Bash）。
+# 同じ Issue のブランチ作成・PR 作成・PR 再オープンを実行前に検査するガード（PreToolUse / Bash）。
 #
 # open PR が同じ Issue を閉じている、またはリモートに */#N-* のブランチがあるとき、
 # git switch -c / git checkout -b / git worktree add -b と、その Issue を閉じる gh pr create を止める。
+# gh pr reopen <N> の前には、PR の最後の close コメントの要約と同じ Issue を参照する別の open PR を
+# note で名指しする（止めない。照会に失敗した回は「未確認」と出して黙って通さない）。
 # 判定は tests/lib/issue-collision-scan.sh（同じ呼び出しの cd などの追跡は tests/lib/shell-cwd-track.sh）。
 # この hook は停止文と通知だけを持つ。
 #
@@ -36,7 +38,7 @@ asdd_rc=$?
 if ff_l4_skipped 'issue-collision'; then exit 0; fi
 
 case "$input" in
-  *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*) ;;
+  *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*|*reopen*) ;;
   *) exit 0 ;;
 esac
 command -v jq >/dev/null 2>&1 || exit 0
@@ -98,7 +100,7 @@ cmd="${cmd//$'\r'/}"
 [ "$rc" -eq 0 ] || exit 0
 [ -n "$cmd" ] || exit 0
 case "$cmd" in
-  *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*) ;;
+  *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*|*reopen*) ;;
   *) exit 0 ;;
 esac
 
@@ -122,7 +124,7 @@ line="${result%%$'\n'*}"
 rest="${result#*$'\n'}"
 case "$line" in
   allow) exit 0 ;;
-  note) note "ℹ️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: ${rest%%$'\n'*}" ;;
+  note) note "ℹ️ ff-dev-toolkit guard（同じ Issue のブランチと PR）: ${rest%$'\n'}" ;;
   deny)
     detail=""
     rewrite=""

@@ -46,11 +46,11 @@
 #     許可プロンプトに出るため、利用者は文面を読んでから決められる。
 #
 # ロックの探索範囲（既知の限界）:
-#   cwd の `git rev-parse --show-toplevel` 配下の **既定の OUTPUT_DIR**
-#   （`.review-results/`）だけを見る。`multi-agent.sh --output-dir <other>` で既定から
-#   動かした実行のロックは検出できない（黙って素通しになる = fail-open）。hook 入力には
+#   cwd の `git rev-parse --show-toplevel` 配下の **既定の OUTPUT_DIR**（`.review-results/`）と
+#   先行段の固定出力先（`.review-results-precheck/`）だけを見る。`multi-agent.sh --output-dir <other>`
+#   で上記 2 つ以外へ動かした実行のロックは検出できない（黙って素通しになる = fail-open）。hook 入力には
 #   走行中の orchestrator の引数が無く、探索を repo 全体へ広げると PreToolUse の
-#   timeout（hooks.json の登録値）に見合わないため、既定パスに限る線引きを採る。
+#   timeout（hooks.json の登録値）に見合わないため、上記 2 つの固定パスに限る線引きを採る。
 #
 # 判定の限界（既知）:
 #   - PID 再利用: ロックに書かれた PID が別プロセスへ再利用されると、生存判定だけでは
@@ -407,8 +407,12 @@ review_round_finish() { # EXIT trap: 無音の出口で記録し、警告を 1 �
 LOCK="${ROOT}/.review-results/.review-in-flight"
 # C のレーン置き場。A のロックと同じ出力先の下に置くので、探索範囲・opt-out・回収手順は
 # A と同じ 1 組で済む（ディレクトリ 1 つの追加であって、別系統のロックではない）。
+# 先行段の固定出力先（.review-results-precheck）も同じ探索・免除・symlink 検査の対象にする。
 OUTPUT_DIR_NAME=".review-results"
+PRECHECK_OUTPUT_DIR_NAME=".review-results-precheck"
+OUTPUT_DIR_NAMES="${OUTPUT_DIR_NAME} ${PRECHECK_OUTPUT_DIR_NAME}"
 LANE_DIR="${ROOT}/${OUTPUT_DIR_NAME}/.review-in-flight.d"
+PRECHECK_LANE_DIR="${ROOT}/${PRECHECK_OUTPUT_DIR_NAME}/.review-in-flight.d"
 
 # レーンを取る subagent_type の名簿（空白区切り・glob 可）。既定は pr-review-toolkit の
 # **read-only な**レビュアーだけにしてある。`code-simplifier` を入れないのは、あれが
@@ -527,9 +531,14 @@ case "$tool" in
     esac
     case "$edit_path" in
       # `..` / `.` を含む未正規化のパスは早抜けさせない（`.review-results/../src/x` がツリー内の
-      # 書き込みのまま免除される）。下の resolve_target で物理パスへ解決してから判定する
+      # 書き込みのまま免除される）。下の resolve_target で物理パスへ解決してから判定する。
+      # `.review-results-precheck/` も symlink 脱出検査を確実に通すため早抜けさせず下へ流す。
       */../* | */./* | */.. | */.) : ;;
-      "${ROOT}/${OUTPUT_DIR_NAME}/"*) exit 0 ;;
+      "${ROOT}/${OUTPUT_DIR_NAME}/"*)
+        case " ${ACTIVE_OUTPUT_DIR_NAMES:-$OUTPUT_DIR_NAME} " in
+          *" ${OUTPUT_DIR_NAME} "*) exit 0 ;;
+        esac
+        ;;
     esac
     # 出力先の外でも、**レビュー対象の指紋に映らない書き込み先**は止めない。判定面は
     # Bash 経由の書き込みと同じ `target_in_tree`（作業ツリー外 / 出力先 / gitignore 済み）
@@ -550,7 +559,7 @@ case "$tool" in
         && [ "$(type -t ff_write_scan_init 2>/dev/null)" = "function" ] \
         && [ "$(type -t resolve_target 2>/dev/null)" = "function" ] \
         && [ "$(type -t target_in_tree 2>/dev/null)" = "function" ]; then
-        ff_write_scan_init "$ROOT_PHYS" "$(phys_dir "$CWD")" "$OUTPUT_DIR_NAME" "$PROTECT_TREES"
+        ff_write_scan_init "$ROOT_PHYS" "$(phys_dir "$CWD")" "${ACTIVE_OUTPUT_DIR_NAMES:-$OUTPUT_DIR_NAME}" "$PROTECT_TREES"
         # ツールの file_path は文字どおりのパス（`$` や `~` をシェルとして展開しない）
         WS_LITERAL_PATHS=1
         resolve_target "$edit_path"
@@ -613,12 +622,16 @@ case "$tool" in
     case "${OSTYPE:-}" in
       msys* | cygwin*) WS_IS_MSYS=1 ;;
     esac
+    _exempt_display=""
+    for _ed in ${ACTIVE_OUTPUT_DIR_NAMES:-$OUTPUT_DIR_NAME}; do
+      _exempt_display="${_exempt_display:+${_exempt_display} ・ }${ROOT}/${_ed}/"
+    done
     # shellcheck source=../tests/lib/review-write-scan.sh
     if [ -r "$WRITE_SCAN_LIB" ] && . "$WRITE_SCAN_LIB" 2>/dev/null \
       && [ "$(type -t ff_write_scan_init 2>/dev/null)" = "function" ] \
       && [ "$(type -t ff_worktree_git_write_scan 2>/dev/null)" = "function" ] \
       && [ "$(type -t ff_write_scan 2>/dev/null)" = "function" ]; then
-      ff_write_scan_init "$ROOT_PHYS" "$(phys_dir "$CWD")" "$OUTPUT_DIR_NAME" "$PROTECT_TREES" FF_REVIEW_LOCK_ACK
+      ff_write_scan_init "$ROOT_PHYS" "$(phys_dir "$CWD")" "${ACTIVE_OUTPUT_DIR_NAMES:-$OUTPUT_DIR_NAME}" "$PROTECT_TREES" FF_REVIEW_LOCK_ACK
       if ff_worktree_git_write_scan "$code_only" "$CWD" "$WS_IS_MSYS"; then
         is_write_git=1
         [ "${WRITE_GIT_OVERRIDE:-0}" -eq 1 ] && cmd_override=1
@@ -632,7 +645,7 @@ case "$tool" in
           cmd_override=0
         fi
         write_note="このコマンドは${WRITE_REASON}。判定できない書き込みは deny 側へ倒します。
-下書き・一時出力は作業ツリーの外（scratchpad や \`mktemp -d\` の一時ディレクトリ）へ書いてください。レビュー出力先 ${ROOT}/${OUTPUT_DIR_NAME}/ への書き込みは止めません。
+下書き・一時出力は作業ツリーの外（scratchpad や \`mktemp -d\` の一時ディレクトリ）へ書いてください。レビュー出力先 ${_exempt_display} への書き込みは止めません。
 "
       fi
     else
@@ -640,7 +653,7 @@ case "$tool" in
       WRITE_REASON="書き込み先を判定できません（走査ライブラリ ${WRITE_SCAN_LIB} を読めない）"
       WRITE_OVERRIDE=0
       write_note="このコマンドは${WRITE_REASON}。判定できない書き込みは deny 側へ倒します。
-下書き・一時出力は作業ツリーの外（scratchpad や \`mktemp -d\` の一時ディレクトリ）へ書いてください。レビュー出力先 ${ROOT}/${OUTPUT_DIR_NAME}/ への書き込みは止めません。
+下書き・一時出力は作業ツリーの外（scratchpad や \`mktemp -d\` の一時ディレクトリ）へ書いてください。レビュー出力先 ${_exempt_display} への書き込みは止めません。
 "
     fi
     [ "$is_write_git" -eq 1 ] || [ "$is_write_bash" -eq 1 ] || exit 0
@@ -661,8 +674,9 @@ if [ "$LANE_DONE" -gt 0 ]; then
 "
 fi
 if [ "$LANE_RECLAIMED" -gt 0 ]; then
+  _reclaimed_lane_display="$(printf '%s\n' "${LANE_RECLAIMED_DIR_PATHS:-$LANE_DIR}" | awk 'NF' | paste -sd ' ' -)"
   guard_notes="${guard_notes}ℹ️ ff-dev-toolkit guard（レビュー走行中レーン）: 寿命を過ぎた未終端のレーンを ${LANE_RECLAIMED} 本回収しました（対応づけ済み ${LANE_MAX_AGE} 秒 / 未対応づけ ${LANE_PENDING_MAX_AGE} 秒）。解放イベントを取りこぼしたレーンの自動回収で、この回収によって凍結が解けています。
-レーン置き場: ${LANE_DIR}
+レーン置き場: ${_reclaimed_lane_display:-$LANE_DIR}
 "
 fi
 
@@ -695,10 +709,22 @@ if [ "$lock_live" -eq 1 ]; then
   観点:     ${lock_perspectives:-n/a}
 "
 fi
+_active_lane_display=""
+_active_lane_rm_args=""
+while IFS= read -r _ld; do
+  [ -n "$_ld" ] || continue
+  _active_lane_display="${_active_lane_display:+${_active_lane_display} }${_ld}"
+  _active_lane_rm_args="${_active_lane_rm_args:+${_active_lane_rm_args} }$(shq "$_ld")"
+done <<EOF
+${LANE_ACTIVE_DIR_PATHS:-$LANE_DIR}
+EOF
+[ -n "$_active_lane_display" ] || _active_lane_display="$LANE_DIR"
+[ -n "$_active_lane_rm_args" ] || _active_lane_rm_args="$(shq "$LANE_DIR")"
+
 if [ "$LANE_LIVE" -gt 0 ]; then
   deny_head="${deny_head}ホストのサブエージェントによるレビューが ${LANE_LIVE} 本走行中です（未終端のレーン）。
 ${LANE_SUMMARY}一部のレビュアーが返ってきただけでは凍結は解けません。残っているレーンが 0 本になるまでこのガードは開きません。
-  レーン置き場: ${LANE_DIR}
+  レーン置き場: ${_active_lane_display}
 TaskStop は task_id がレーンの agent_id、または起動時の tool_use_id（ファイル名の鍵）と一致するレーンだけを閉じます。完了通知のあとにファイルが残っているのは解放の取りこぼし、停止のあとに残っているのは id が一致しなかったレーンです。外側のシェルの TaskStop は子プロセスを止めません。ロックに書いた pid がそのプロセスで、その pid を止めるコマンドはレビューの起動には数えません。
 "
 fi
@@ -761,7 +787,7 @@ emit_deny "⚠️ ff-dev-toolkit guard（レビュー走行中・作業ツリー
 待ち時間にできることは multi-review スキルの「レビュー待ち時間の使い方」節を参照してください。
 続行する必要がある場合（走行が既に終わっている / 結果の破棄を承知で編集する）:
   1) ツール非依存の復旧: ロックを消す → rm -- $(shq "$LOCK")
-     サブエージェントのレーンを消す → rm -rf -- $(shq "$LANE_DIR")
+     サブエージェントのレーンを消す → rm -rf -- ${_active_lane_rm_args}
      （どのツールからでも効きます。次のレビュー実行がロックを置き直します。レーンは
      対応づけ済みで ${LANE_MAX_AGE} 秒・未対応づけで ${LANE_PENDING_MAX_AGE} 秒を過ぎると
      走査時に自動で回収されるので、放置しても凍結は永続しません）

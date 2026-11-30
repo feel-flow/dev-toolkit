@@ -282,6 +282,11 @@ function is_gate_launch(s,   w, raw) {
   # export しないので、診断で終わる普通のスクリプトは赤にならない。echo / printf は
   # 診断であって起動ではない。
   if (ENVIRON["ff_exit_code_any_launch"] == "1") {
+    # 既に前のゲートの rc を変数へ捕獲して保持中（g_state == 2）で、この行が exit 以外でその変数を
+    # 消費しないログ要約・表示区間（`grep ... | grep -v ... | tail -8` / `sed` / `ls` / `tail > file` 等）は
+    # 新規ゲート起動に数えない。後続の独立した検査（`npm test` / `pnpm build` 等）は引き続き追跡し、
+    # 末尾の `exit $rc` を落とせば元のゲート行が単位終端で gate-exit-dropped になる（Issue `#2907` / `#2839`）
+    if (skip_other_launch && is_log_summary_seg(s)) return is_named_gate(s)
     w = s
     sub(/[[:space:]].*$/, "", w)
     # 代入だけの区間（`SP=<dir>` / `FF_DEV_TOOLKIT_ROOT="<path>"`。後ろにコマンドが続く
@@ -315,6 +320,8 @@ function is_gate_launch(s,   w, raw) {
     # `set -euo pipefail` などシェルの状態を変えるだけの組み込みも、終了コードの主体ではない
     # （1 行目に置いた背景起動を、その行を名指した dropped で止めていた。Issue `#2813` の調査で実測）
     if (w ~ /^(set|shopt|unset|umask|trap)$/) return 0
+    # ブロック境界の予約語（複数行 `if ... then ... fi` の `fi` 等）は単独の起動ではない（Issue `#2907`）
+    if (w ~ /^(fi|done|esac|else|elif|then|do)$/) return 0
     sub(/^.*\//, "", w)
     if (w == "" || w == "echo" || w == "printf") return 0
     # 表示だけのコマンド（出力整形の語と `git status`）も echo / printf と同じく主体にしない（Issue `#2813`）
@@ -323,12 +330,31 @@ function is_gate_launch(s,   w, raw) {
   }
   return is_named_gate(s)
 }
+# `rc=$?` 保持中（g_state == 2）にログ要約・状態表示として許す区間か（パイプの全段が読み取り・要約コマンド）。
+# `npm test` / `pnpm build` や `npm test | tail -8` のような後続の検証コマンドは 0 を返し、引き続き追跡する。
+function is_log_summary_seg(s,   k, arr, i, seg, w) {
+  k = split(s, arr, "[|]")
+  if (k < 1) return 0
+  for (i = 1; i <= k; i++) {
+    seg = arr[i]
+    sub(/^[[:space:]]*&?[[:space:]]*/, "", seg)
+    seg = strip_prefix(seg)
+    if (seg == "") return 0
+    w = seg
+    sub(/[[:space:]].*$/, "", w)
+    sub(/^.*\//, "", w)
+    if (w ~ /^(grep|egrep|fgrep|rg|sed|awk|cut|sort|uniq|tr|ls|stat|file|jq|head|tail|cat|wc|less|more|echo|printf)$/) continue
+    if (is_display_only(seg)) continue
+    return 0
+  }
+  return 1
+}
 # 背景実行で終了コードの主体にしない、表示だけの区間か（s は strip_prefix 済み）。出力整形の語
 # （is_fmt_word。引数のファイルへ書く tee は除く）と、作業ツリーの状態を見せる `git status`（`-C <dir>` などの大域オプションを挟んでもよい）。
 # これらの rc は検査の成否ではないので、落としても偽の緑にならない。ここを主体にすると、
 # `pnpm build > log; rc=$?` ⏎ `tail -n 15 log` ⏎ `echo "EXIT=$rc"; exit $rc` の tail や、ゲートより
 # 前の `git status --short <file>` を名指した dropped で、伝播している背景起動を止める（Issue `#2813`）。
-# ファイルへ書く形（出力のリダイレクト `>` と heredoc `<<`。`cat a b > c` や `cat > <script> <<'EOF'`）は
+# ファイルへ書く形（出力のリダイレクト `>` と heredoc `<<`。`cat a b > c` や `cat > <script> <<EOF`）は
 # 表示ではなく、データやスクリプトを用意する起動として従来どおり数える（heredoc の cat / tee は
 # is_prep_launch の準備の行）。判定は**主体を落とされる側**の性質で行う — ゲートの rc を持ち越して
 # いる最中に表示の行が来れば、ゲートの rc は従来どおり dropped になる（track_gate の持ち越しは起動の
@@ -397,10 +423,11 @@ function is_named_gate(s,   w, rest, i, prefix, after) {
 # `{ gate | tail; exit; }` / `nohup gate & exit` / `gate | tail || exit` / `gate | tail && exit`）が
 # 無音で素通しする — 本ガードが塞ぐべき「偽の緑」そのもの。実測で 14 形を旧実装と突き合わせ、
 # 偽陽性 3 と引き換えに偽陰性 5 が開くことを確認して元へ戻した（PR の設計疑義メモ）。
-function is_status_exit(s) {
-  sub(/^[[:space:]]+/, "", s)
-  sub(/[[:space:]]+$/, "", s)
-  return (s ~ /^(exit|return)[[:space:]]+\$\?$/)
+function is_status_exit(s, s1,   t) {
+  t = (s1 != "") ? s1 : s
+  sub(/^[[:space:]]+/, "", t)
+  sub(/[[:space:]]+$/, "", t)
+  return (t ~ /^(exit|return)[[:space:]]+\.?\$(\?|\{\?\})\.?$/)
 }
 # 位置 i の `&` が background 起動の区切り子か。リダイレクト由来の `&`（`2>&1` / `>&2` /
 # `&>log` / `>&-` / `<&0`）は区切りではない: 直前の非空白が `>` / `<`、または直後が `>` /
@@ -416,19 +443,19 @@ function is_bg_amp(s, i,   j, p, nx) {
   if (nx == ">" || nx == "-" || nx ~ /[0-9]/) return 0
   return 1
 }
-# 論理行を区間へ割り、区切り子の種別を保つ。単一の `|` では割らない（パイプは区間の内側）。
-# 単独の `&`（background 起動）は区切り子（seps = "&"）。
-function split_segments(s, segs, seps,   i, c, seg, n) {
-  n = 0; seg = ""
+# 論理行を区間へ割り、区切り子の種別と各区間の開始位置（1 始まり）を保つ。単一の `|` では割らない
+# （パイプは区間の内側）。単独の `&`（background 起動）は区切り子（seps = "&"）。
+function split_segments(s, segs, seps, spos,   i, c, seg, n, st) {
+  n = 0; seg = ""; st = 1
   for (i = 1; i <= length(s); i++) {
     c = substr(s, i, 1)
-    if (c == ";") { segs[++n] = seg; seps[n] = ";"; seg = "" }
-    else if (c == "&" && substr(s, i + 1, 1) == "&") { segs[++n] = seg; seps[n] = "&&"; seg = ""; i++ }
-    else if (c == "|" && substr(s, i + 1, 1) == "|") { segs[++n] = seg; seps[n] = "||"; seg = ""; i++ }
-    else if (c == "&" && is_bg_amp(s, i)) { segs[++n] = seg; seps[n] = "&"; seg = "" }
+    if (c == ";") { segs[++n] = seg; seps[n] = ";"; spos[n] = st; seg = ""; st = i + 1 }
+    else if (c == "&" && substr(s, i + 1, 1) == "&") { segs[++n] = seg; seps[n] = "&&"; spos[n] = st; seg = ""; st = i + 2; i++ }
+    else if (c == "|" && substr(s, i + 1, 1) == "|") { segs[++n] = seg; seps[n] = "||"; spos[n] = st; seg = ""; st = i + 2; i++ }
+    else if (c == "&" && is_bg_amp(s, i)) { segs[++n] = seg; seps[n] = "&"; spos[n] = st; seg = ""; st = i + 1 }
     else seg = seg c
   }
-  segs[++n] = seg
+  segs[++n] = seg; seps[n] = ""; spos[n] = st
   return n
 }
 # 区間のどこか（パイプの段を含む）にゲート起動があるか。入力供給パイプ
@@ -440,70 +467,117 @@ function seg_has_gate(s,   k, arr, i) {
   for (i = 1; i <= k; i++) if (is_gate_launch(arr[i])) return 1
   return 0
 }
-# 背景実行で起動に数える区間のうち、ファイルを用意するだけの準備の区間か。heredoc で
-# スクリプトを書く `cat` / `tee`（`cat > <script> <<'EOF'`）と、mkdir / chmod / touch / cp /
-# mv / ln / rm を準備とみなす。準備の行の rc は、次の行の別の起動へ引き継がせてよい
-# （track_gate）。判定は**引き継がれる側**で行う — 引き継ぐ側で選ぶと、`npm test` ⏎
-# `sed -n 1,20p log` ⏎ `rc=$?; exit $rc` のように検査の rc を後続のコマンドが黙って奪う形まで
-# 通してしまう（Issue `#2672` のレビューで、別モデル 2 本が独立に指摘した偽の緑）。
-function is_prep_launch(s,   w) {
+# 背景実行で起動に数える区間のうち、ファイルやデータを用意する準備の区間か。mkdir / chmod /
+# touch / cp / mv / ln / rm、heredoc でスクリプトを書く cat / tee、および `2>&1` を伴わない
+# ファイル出力リダイレクト（`> file`）付きの非名簿 heredoc（`python3 - <<EOF > /tmp/prompt.txt` 等）を
+# 準備とみなす。出力ファイルを持たない heredoc（`bash -s <<EOF` / `npm test <<EOF`）やログ採取の
+# `2>&1` 付き heredoc は検査として扱い、準備にしない（Issue `#2907` / `#2837` 2026-11-28 実測）。
+function has_stdout_file_redir(s,   t) {
+  if (s ~ /2>&1/) return 0
+  t = s; gsub(/[0-9]*>&[0-9-]+/, "", t); gsub(/2>>?[^[:space:]]*/, "", t)
+  return (index(t, ">") > 0)
+}
+function is_prep_launch(s,   w, t) {
   s = strip_prefix(s)
   w = s
   sub(/[[:space:]].*$/, "", w)
   sub(/^.*\//, "", w)
   if (w ~ /^(mkdir|chmod|touch|cp|mv|ln|rm)$/) return 1
-  if (w ~ /^(cat|tee)$/ && index(s, "<<")) return 1
+  t = s; gsub(/<<</, "", t)
+  if (w ~ /^(cat|tee)$/ && index(t, "<<")) return 1
+  if (index(t, "<<") && !is_named_gate(s) && has_stdout_file_redir(s)) return 1
   return 0
 }
-# 論理行 m（伏せた版）にブロック（サブシェル・グループ・制御構文・関数定義）や、終了コードの意味を変える前置き
-# の印があれば blk_seen を立てる。印は括弧・波括弧（位置に関わらず。`${var}` の展開は除く。置換の `$( … )` は
-# strip_subst が伏せ済み）と、空白で区切った語が予約語（if / then / else / elif / fi / for / while / until /
-# select / do / done / case / esac / function / time / coproc と、終了時に終了コードを書き換えうる trap）であるもの、区間の先頭の `!`（終了コードを反転する。
-# `[ ! -d x ]` の `!` は test の演算子なので数えない — 先頭の `!` の前に置ける語は time / if / while 等の印だけ）。
-# 予約語の位置（命令の位置か引数か）は
-# 見ない — 位置を読み分けると、`time {` や引数の `echo done` のように読み違えた分だけ印を取りこぼし、PR の
-# クロスモデルレビューが 5 巡にわたってそこから偽の緑を示した。印は多めに取る側（= 修正前と同じく止める側）へ
-# 倒し、引数の `done` / `{h}` の後の平坦な fail-fast まで止めるのは受け入れる。深さも数えない — analyze が
-# 「単位の中で一度でも印が出たか」（blk_ever）を持ち越し、failfast_tail はそれ以降の行を例外にしない。
-function blk_scan(m,   k, arr, i, t) {
-  gsub(/[$][{][^}]*[}]/, "_", m)
-  blk_seen = (m ~ /[(){}]/)
-  k = split(m, arr, /[[:space:];&|]+/)
+# 論理行・区間 s（伏せた版）に永続ブロック（サブシェル・グループ・ループ・case・関数定義・time・
+# coproc・trap）や区間の先頭の `!`（終了コードを反転する）があれば 1 を返す。`${var}` の展開は除く。
+# `if` / `then` / `else` / `elif` / `fi` はトップレベルの開閉を if_depth で追うためここには含めない
+# （閉じた `if ... fi` ガードの後ろの平坦な `[ ... ] || exit 2` を誤拒否しない。Issue `#2907`）。
+function has_blk_mark(s,   k, arr, i, t) {
+  gsub(/[$][{][^}]*[}]/, "_", s)
+  if (s ~ /[(){}]/) return 1
+  k = split(s, arr, /[[:space:];&|]+/)
   # coproc は文字クラスで綴る — env-branch-contract は行をまたぐ引用符の 2 行目以降を引用符の外と読み（既知の
   # 限界）、この awk 本体の語を能力層の外の環境分岐と数える。照合する語は coproc のまま変わらない
-  for (i = 1; i <= k; i++) if (arr[i] ~ /^(if|then|else|elif|fi|for|while|until|select|do|done|case|esac|function|time|copro[c]|trap)$/) blk_seen = 1
-  k = split(m, arr, /[;&|]+/)
-  for (i = 1; i <= k; i++) { t = arr[i]; sub(/^[[:space:]]+/, "", t); if (t ~ /^!([[:space:]]|$)/) blk_seen = 1 }
+  for (i = 1; i <= k; i++) if (arr[i] ~ /^(for|while|until|select|do|done|case|esac|function|time|copro[c]|trap)$/) return 1
+  k = split(s, arr, /[;&|]+/)
+  for (i = 1; i <= k; i++) { t = arr[i]; sub(/^[[:space:]]+/, "", t); if (t ~ /^!([[:space:]]|$)/) return 1 }
+  return 0
 }
-# `<ゲート> || exit N`（N は 0 以外の数字の literal。256 の倍数は 0 へ丸まるので除く）だけの平坦な行か。
-# `||` の右辺はゲートが失敗したときだけ走り、プロセスは非 0 で終わるので、赤は赤のまま外へ出る
-# （緑はゲートの 0 のまま次へ進む）。fail-fast の準備の行（`git checkout -- <file> || exit 1` /
-# `[ -d "$ROOT" ] || exit 9`）を握り潰しと取り違えて止めていた（Issue `#2813`）。
-# 例外にするのは、exit がシェル自体を終えると字面から言える最小の形だけにする — ゲートの直後が `||` で、
-# 右辺が素の `exit N` だけ。次はどれも従来どおり握り潰しとして止める:
-#   - 単位（stdin / ファイル / フェンス）の中で、この行かそれより前の行にブロックの印が一度でも出た行
-#     （blk_ever。blk_scan）。サブシェル `( … )`・パイプや末尾の `&` に繋いだグループやループの本体の中の exit は、
-#     そのサブシェルだけを終えて親は続行する（`( gate || exit 1; )` ⏎ `echo done`、`{` ⏎ `gate || exit 1` ⏎
-#     `} | tee log`、`cat list | while …; do gate || exit 1; done`）。最初の印より前の行は、どのブロックにも
-#     囲まれていないと字面から言える。PR のクロスモデルレビューがスコープ越えの偽の緑を 4 巡続けて示した
-#     （括弧・パイプ・case の分岐のパターン・引数の予約語での深さの読み違え）ので、深さを数えずにこの 1 規則へ
-#     絞った（ブロックの後の平坦な fail-fast や、パイプに繋がない if / for の本体も止める側 = 修正前と同じ）
-#   - ゲートの区間がパイプの手前の段にある（`gate | tail || exit 1`。呼び出し側）、ゲートと `||` の間に
-#     別の区間がある（`gate1 && gate2 || exit 1` / `gate1 && gate2 | tail || exit 1`）
-#   - `exit` がラッパ越し（`|| env exit 1`。exit は組み込みなので env からは起動できず、続行する）。
-#     strip_prefix を通さず生の区間で照合する
-#   - 末尾の `&` で並び全体を背景へ回す形（`gate || exit 1 &`）
-function failfast_tail(segs, seps, gi, n,   t, v) {
-  if (n != gi + 1 || seps[gi] != "||") return 0
-  if (seps[n] == "&") return 0
-  if (blk_ever) return 0
-  t = segs[n]
-  sub(/^[[:space:]]+/, "", t)
-  sub(/[[:space:]]+$/, "", t)
-  if (t !~ /^exit[[:space:]]+[0-9]+$/) return 0
-  v = t
+# 区間 s の先頭語（パイプの各段を含む）に if 系予約語があるか。
+function has_if_word(s,   k, arr, i, t, w) {
+  k = split(s, arr, /[|]/)
+  for (i = 1; i <= k; i++) {
+    t = arr[i]; sub(/^[[:space:]]*&?[[:space:]]*/, "", t)
+    w = t; sub(/[[:space:]].*$/, "", w)
+    if (w ~ /^(if|then|else|elif|fi)$/) return 1
+  }
+  return 0
+}
+# 論理行 m（split_segments 済みの segs[1..n0]）にあるコマンド位置の if / fi で if_depth を更新する。
+# 条件部に入れ子の if が並ぶ形（`if if ...; then ...; fi; then`）も全段加算し、空白なしリダイレクト
+# （`fi>/dev/null`）も語境界として扱う。対応する if が無い fi は安全側として blk_ever を立てる。
+function update_if_depth(segs, n0,   i, k, arr, j, t, w) {
+  for (i = 1; i <= n0; i++) {
+    k = split(segs[i], arr, /[|]/)
+    for (j = 1; j <= k; j++) {
+      t = arr[j]; sub(/^[[:space:]]*&?[[:space:]]*/, "", t)
+      while (t ~ /^(if|then|else|elif)[[:space:]]+/) {
+        if (t ~ /^if[[:space:]]+/) if_depth++
+        sub(/^(if|then|else|elif)[[:space:]]+/, "", t)
+      }
+      w = t; sub(/([[:space:]]|[<>]).*$/, "", w)
+      if (w == "if") if_depth++
+      else if (w == "fi") {
+        if (if_depth > 0) if_depth--
+        else blk_ever = 1
+      }
+    }
+  }
+}
+# 生の区間（strip_prefix を通さない）が 0 以外（256 の倍数を除く）の数字リテラルの `exit N` か。
+function is_nonzero_exit_literal(s,   v) {
+  sub(/^[[:space:]]+/, "", s)
+  sub(/[[:space:]]+$/, "", s)
+  if (s !~ /^exit[[:space:]]+[0-9]+$/) return 0
+  v = s
   sub(/^exit[[:space:]]+/, "", v)
   return ((v + 0) % 256 != 0)
+}
+# `<ゲート> || exit N` または `<ゲート> || { echo/printf ...; exit N; }`（N は 0 以外・256 の倍数を除く）
+# だけの平坦な行か（Issue `#2813` / `#2816`）。
+# `||` の右辺はゲートが失敗したときだけ走り、プロセスは非 0 で終わるので、赤は赤のまま外へ出る。
+# グループの形（`|| { echo …; exit N; }`）は、先頭が `{`・末尾が `}`（fd 複製リダイレクト `>&2` 以外の
+# 後続やパイプ・`&` を持たない）・中が `;` 区切りの素の `echo` / `printf`（パイプ・括弧なし）と
+# 末尾の素の `exit N`（ラッパなし）だけに限る。サブシェル `( … )`・`exit 0` / 256 の倍数・ラッパ越し
+# `exit`・`echo`/`printf` 以外のコマンド・`||` 区切り・`&` / `|` 付き・未閉鎖の `if` や永続ブロックの
+# 印（blk_before / 前半の has_blk_mark）がある形はすべて従来どおり握り潰しとして止める。
+function failfast_tail(segs, seps, gi, n, n0, blk_before, if_before,   i, d, dchk, w) {
+  if (blk_before || if_before > 0) return 0
+  if (seps[gi] != "||") return 0
+  for (i = 1; i <= gi; i++) {
+    if (has_blk_mark(segs[i]) || has_if_word(segs[i])) return 0
+  }
+  if (n == gi + 1 && n == n0 && seps[n] != "&") {
+    return is_nonzero_exit_literal(segs[n])
+  }
+  if (n >= gi + 2 && n + 1 == n0 && seps[n] == ";" && seps[n0] != "&") {
+    if (segs[n + 1] !~ /^[[:space:]]*\}([[:space:]]+[0-9]*>&[0-9-]+)*[[:space:]]*$/) return 0
+    if (segs[gi + 1] !~ /^[[:space:]]*\{[[:space:]]+/) return 0
+    for (i = gi + 1; i < n; i++) {
+      if (seps[i] != ";") return 0
+      d = segs[i]
+      if (i == gi + 1) sub(/^[[:space:]]*\{[[:space:]]+/, "", d)
+      sub(/^[[:space:]]+/, "", d)
+      sub(/[[:space:]]+$/, "", d)
+      if (d ~ /[|]/) return 0
+      dchk = d; gsub(/[$][{][^}]*[}]/, "_", dchk)
+      if (dchk ~ /[(){}]/) return 0
+      w = d; sub(/[[:space:]].*$/, "", w)
+      if (w != "echo" && w != "printf") return 0
+    }
+    return is_nonzero_exit_literal(segs[n])
+  }
+  return 0
 }
 # パイプの**手前の段**にゲート起動があるか（`bash tests/run-all.sh 2>&1 | tail -20` の形）。
 function pipe_head_has_gate(s,   k, arr, i) {
@@ -513,8 +587,10 @@ function pipe_head_has_gate(s,   k, arr, i) {
   return 0
 }
 # その区間がゲートの成否を運ぶか。運ばない＝診断・出力整形で終端している。
-# `exit $rc` / `exit $?` / 代入 / 制御構文は運ぶ側（後段で使える）なので対象外。
-function is_silent_tail(s,   w, rest) {
+# `exit $rc` / `exit "$rc"` / `exit $?` / 代入 / 制御構文は運ぶ側（後段で使える）なので対象外。
+# 二重引用符の中の変数参照（`exit "$rc"`）を見るため、s1（mask(line, 1) 側の対応スライス）を使う。
+function is_silent_tail(s, s1,   w, rest, raw1) {
+  raw1 = (s1 != "") ? s1 : s
   # 起動側と同じ前置き剥がし（`FOO=1 echo done` / `command tail -5 log` / `{ … }` の閉じ）
   s = strip_prefix(s)
   if (s == "") return 0
@@ -528,13 +604,19 @@ function is_silent_tail(s,   w, rest) {
   # 赤を消す最短手そのもの。診断文が「抜け道も塞ぐ」と書く以上、実際に塞ぐ。
   if (w ~ /^(true|:)$/) return 1
   if (w == "exit") {
-    rest = s
+    rest = strip_prefix(raw1)
     sub(/^exit[[:space:]]*/, "", rest)
-    # `exit $rc` / `exit $?` は伝播させる形。`exit 0` / 素の `exit`（直前の rc になるが、
-    # 診断を挟んだ後では 0 になる）は成否を運ばない。
+    # `exit $rc` / `exit "$rc"` / `exit $?` は変数参照を持つ。`exit 0` / 素の `exit` は成否を運ばない。
     return (rest !~ /\$/)
   }
   return 0
+}
+function is_exit_cmd(s,   w) {
+  s = strip_prefix(s)
+  w = s
+  sub(/[[:space:]].*$/, "", w)
+  sub(/^.*\//, "", w)
+  return (w == "exit")
 }
 function is_status(s) {
   sub(/^[[:space:]]+/, "", s)
@@ -550,35 +632,116 @@ function is_status(s) {
   if (s ~ /^case[[:space:]]/) return 1
   return 0
 }
+# グループ閉じ（`}` / `)`）またはその直後にリダイレクトだけが付いた区間か（パイプや他コマンドは含まない）。
+function is_group_close_seg(s) {
+  if (strip_prefix(s) == "") return 1
+  return (s ~ /^[[:space:]]*[})]([[:space:]]*[0-9]*[<>]+(&[0-9-]+|[^[:space:]|&;]*))*[[:space:]]*$/)
+}
+# 代入区間の右辺が 0 相当のリテラル（0・256 の倍数・空）か。`gate || rc=0; exit "$rc"` の偽の緑を弾く。
+function assign_is_zero(s,   t, v) {
+  t = strip_prefix(s)
+  sub(/^(local|export|declare|typeset)[[:space:]]+(-[A-Za-z]+[[:space:]]+)?/, "", t)
+  if (t !~ /^[A-Za-z_][A-Za-z0-9_]*=/) return 0
+  v = t
+  sub(/^[^=]*=/, "", v)
+  sub(/[[:space:]].*$/, "", v)
+  gsub(/\./, "", v)
+  if (v == "") return 1
+  if (v ~ /^[0-9]+$/) return ((v + 0) % 256 == 0)
+  return 0
+}
 # ゲートの終了コードが、この論理行のプロセス rc として残らない形か。
 #
-# rc が残るのは次のどちらか:
+# rc が残るのは次のどれか:
 #   (1) ゲート区間がそのまま終端（単体起動）
 #   (2) ゲート以降の区切り子が**全部 `&&`** — 短絡するのでゲートが赤なら後続は走らない
+#   (3) `<ゲート> || exit N` / `<ゲート> || { echo/printf ...; exit N; }`（failfast_tail）
+#   (4) 同じ行の中で直後に変数へ捕獲し（`; rc=$?` / `|| rc=$?` 等）、上書き・再捕獲せずに
+#       末尾でその変数を `exit "$rc"` で返すか、非 silent の後続区間へ引き継ぐ形
 # 落ちるのは:
 #   (a) ゲートがパイプの最終段でない（rc はパイプ終端のものになる。後続の区切り子に関係なく）
-#   (b) ゲート以降に `;` か `||` か単独の `&` が 1 つでもある
-# ただし終端が成否を運ぶ形（代入・制御構文・非フィルタ終端）なら、後段で使える形なので見ない。
-function gate_swallowed(m,   segs, seps, n, i, gi) {
+#   (b) グループ閉じ直後のパイプ（`{ ...; } | cmd`）や末尾の背景化（`exit "$rc" &`）
+#   (c) ゲート以降に `;` か `||` か単独の `&` があり、捕獲した変数を上書き・再捕獲・silent 終端・
+#       別変数 exit する形、または未捕獲のまま silent 終端・非直後 `exit $?`・任意 `exit` で終わる形
+function gate_swallowed(line, m, m1, blk_before, if_before,   segs, seps, spos, n0, n, i, gi, last1, only_and, cap_idx, cap_v, cap_re, v1, v2, ev, cond_prev, seg1, a) {
+  ff_tail_matched = 0
+  line_cap_v = ""
   if (ENVIRON["ff_exit_code_any_launch"] != "1" && consumer_gate_n == 0 && index(m, "run-all.sh") == 0) return 0
-  n = split_segments(m, segs, seps)
-  if (n < 1) return 0
+  n0 = split_segments(m, segs, seps, spos)
+  if (n0 < 1) return 0
   gi = 0
-  for (i = 1; i <= n; i++) if (seg_has_gate(segs[i])) { gi = i; break }
+  for (i = 1; i <= n0; i++) if (seg_has_gate(segs[i])) { gi = i; break }
   if (gi == 0) return 0
-  # 末尾がグループの閉じ（`{ echo done; }` の `}`）だけなら、その手前の区間を終端として見る
-  while (n > gi && strip_prefix(segs[n]) == "") n--
-  # `exit $?` は「ゲート区間の直後」でだけ伝播する。診断を 1 つでも挟むとその 0 を読むので、
-  # 規定を読んだ人が最も踏みやすい取り違え（`rc=$?` を取り忘れた形）がここで止まる。
-  if (is_status_exit(segs[n])) { if (n == gi + 1) return 0 }
-  else if (!is_silent_tail(segs[n])) return 0
+  # グループ閉じ直後にパイプが続く形（`{ ...; } | true` / `{ ...; } | sed ...`）はサブシェルで握り潰す
+  if (n0 > gi && segs[n0] ~ /^[[:space:]]*[})][[:space:]]*\|/) return 1
+  # 末尾がグループの閉じ（`{ echo done; }` / `} >&2` / `} >/dev/null`）だけなら、その手前の区間を終端として見る
+  n = n0
+  while (n > gi && is_group_close_seg(segs[n])) n--
+  last1 = substr(m1, spos[n], length(segs[n]))
   # (a) ゲートがパイプの手前の段にある = rc は既に落ちている。
-  if (pipe_head_has_gate(segs[gi])) return 1
+  # 引用符付き `exit "$rc"` を含む exit 終端も、パイプ末段の rc を返すだけなので握り潰しとする。
+  if (pipe_head_has_gate(segs[gi])) {
+    if (is_status_exit(segs[n], last1) || is_silent_tail(segs[n], last1) || is_exit_cmd(segs[n])) return 1
+    return 0
+  }
   if (gi == n) return 0
-  # (c) `<ゲート> || exit N`（N は 0 以外）は失敗を非 0 のまま外へ出す fail-fast の形（failfast_tail）
-  if (failfast_tail(segs, seps, gi, n)) return 0
-  # (b) ゲート以降の区切り子に `&&` 以外が混ざっていれば落ちる。
-  for (i = gi; i < n; i++) if (seps[i] != "&&") return 1
+  # (c) `<ゲート> || exit N` / `<ゲート> || { echo/printf ...; exit N; }` の fail-fast 形（failfast_tail）
+  if (failfast_tail(segs, seps, gi, n, n0, blk_before, if_before)) {
+    ff_tail_matched = 1
+    return 0
+  }
+  # ゲート以降の区切り子がすべて `&&` なら短絡するので rc は残る
+  only_and = 1
+  for (i = gi; i < n; i++) if (seps[i] != "&&") only_and = 0
+  if (only_and) return 0
+  # 同じ論理行の中で失敗時の rc を変数へ捕獲しているか（`; rc=$?` / `|| rc=$?` / `|| failed=1` / `&& ok=1 || ok=0` / `out=$(cmd) rc=$?`）
+  # `&& rc=$?` はゲート失敗時にスキップされ、`|| rc=0` は失敗を 0 に変えるため捕獲とみなさない。
+  cap_idx = 0; cap_v = ""
+  v1 = capture_var(substr(m1, spos[gi], length(segs[gi])))
+  if (v1 != "" && seps[gi] != "&") {
+    cap_idx = gi; cap_v = v1
+  } else if (gi + 1 <= n && (seps[gi] == ";" || seps[gi] == "||")) {
+    v1 = capture_var(substr(m1, spos[gi + 1], length(segs[gi + 1])))
+    if (v1 != "") {
+      cap_idx = gi + 1; cap_v = v1
+    } else if (seps[gi] == "||") {
+      v1 = assign_var(segs[gi + 1])
+      if (v1 != "" && !assign_is_zero(segs[gi + 1])) { cap_idx = gi + 1; cap_v = v1 }
+    }
+  } else if (gi + 2 <= n && seps[gi] == "&&" && seps[gi + 1] == "||") {
+    v1 = assign_var(segs[gi + 1]); v2 = assign_var(segs[gi + 2])
+    if (v1 != "" && v1 == v2 && !assign_is_zero(segs[gi + 2])) { cap_idx = gi + 2; cap_v = v1 }
+  }
+  if (cap_v != "") {
+    if (cap_idx == n) { line_cap_v = cap_v; return 0 }
+    if (seps[n] == "&") return 1
+    # 末尾が silent（echo / tail / true / exit 0 等）なら途中に参照があっても終了コードは 0 になる
+    if (is_silent_tail(segs[n], last1)) return 1
+    ev = var_event(line, cap_v, spos[cap_idx + 1], 1)
+    if (ev == 2) return 1
+    if (is_exit_cmd(segs[n])) {
+      cap_re = "[$][{]?" cap_v "([^A-Za-z0-9_]|$)"
+      if (last1 !~ cap_re) return 1
+      if (seps[n - 1] == "||") return 1
+      # 末尾の exit より前の区間で捕獲変数が無条件に上書き・再捕獲されていないか確認する
+      for (i = cap_idx + 1; i < n; i++) {
+        cond_prev = (i > cap_idx + 1 && (seps[i - 1] == "&&" || seps[i - 1] == "||"))
+        seg1 = substr(m1, spos[i], length(segs[i]))
+        a = assign_var(segs[i])
+        if (!cond_prev && a == cap_v && seg1 !~ cap_re && !(seg1 ~ /\(\(/ && seg1 ~ ("[^A-Za-z0-9_$]" cap_v "[^A-Za-z0-9_]"))) return 1
+      }
+      return 0
+    }
+    if (ev == 1) return 0
+    line_cap_v = cap_v
+    return 0
+  }
+  # `exit $?` / `exit "$?"` は「ゲート区間の直後」（かつ `&` でない）でだけ伝播する。
+  if (is_status_exit(segs[n], last1)) {
+    return (n == gi + 1 && seps[gi] != "&") ? 0 : 1
+  }
+  if (is_silent_tail(segs[n], last1)) return 1
+  if (is_exit_cmd(segs[n])) return 1
   return 0
 }
 # ── 論理行をまたぐ持ち越しの追跡（Issue `#1748`）────────────────────────────────
@@ -589,7 +752,7 @@ function gate_swallowed(m,   segs, seps, n, i, gi) {
 function capture_var(s,   t) {
   t = strip_prefix(s)
   sub(/^(local|export|declare|typeset)[[:space:]]+(-[A-Za-z]+[[:space:]]+)?/, "", t)
-  if (t ~ /^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*\$\?/) { sub(/=.*$/, "", t); return t }
+  if (t ~ /^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*\$(\?|\{\?\})/) { sub(/=.*$/, "", t); return t }
   return ""
 }
 function assign_var(s,   t) {
@@ -639,11 +802,11 @@ function is_block_boundary(s,   w) {
 # `&&` / `||` の直後の代入は短絡で実行されないことがある（`false && rc=0; exit $rc` は元の rc を
 # 伝播する）ので、そこで打ち切らず印だけ付ける。後続の区間が参照すれば消費（1）、参照が無ければ
 # 上書き（2。行を分けた `cond && rc=0` を上書きと数える従来の判定と同じ）を返す。
-function var_event(line, var,   m0, m1, i, n, c, k, st, seg0, seg1, w, a, re, cond, ow) {
-  m0 = mask(line); m1 = mask(line, 1)
+function var_event(line, var, from_pos, no_recapture,   m0, m1, i, n, c, k, st, seg0, seg1, w, a, re, cond, ow) {
+  m0 = strip_subst(mask(line)); m1 = mask(line, 1)
   re = "[$][{]?" var "([^A-Za-z0-9_]|$)"
-  n = length(m0); st = 1; cond = 0; ow = 0
-  for (i = 1; i <= n + 1; i++) {
+  n = length(m0); st = (from_pos + 0 > 1) ? (from_pos + 0) : 1; cond = 0; ow = 0
+  for (i = st; i <= n + 1; i++) {
     c = (i <= n) ? substr(m0, i, 1) : ";"
     k = 0
     if (c == ";") k = 1
@@ -659,7 +822,7 @@ function var_event(line, var,   m0, m1, i, n, c, k, st, seg0, seg1, w, a, re, co
       if (w !~ /^(echo|printf)$/) return 1
     }
     a = assign_var(seg0)
-    if (a == var && capture_var(seg0) == "" && seg1 !~ re) {
+    if (a == var && (no_recapture || capture_var(seg0) == "") && seg1 !~ re) {
       if (!(seg1 ~ /\(\(/ && seg1 ~ ("[^A-Za-z0-9_$]" var "[^A-Za-z0-9_]"))) {
         if (!cond) return 2
         ow = 1
@@ -670,12 +833,14 @@ function var_event(line, var,   m0, m1, i, n, c, k, st, seg0, seg1, w, a, re, co
   }
   return ow ? 2 : 0
 }
-function track_gate(line, start, m, swallowed,   segs, seps, n, n0, i, gi, last, v, only_and, t, ev, q) {
+function track_gate(line, start, m, swallowed,   m1, segs, seps, spos, n, n0, i, gi, last, last1, seg1_first, v, only_and, t, ev, q) {
   if (ENVIRON["ff_exit_code_any_launch"] != "1" && g_state == 0 && g_pvar == "" && consumer_gate_n == 0 && index(m, "run-all.sh") == 0) return
-  n0 = split_segments(m, segs, seps)
+  m1 = line_m1
+  n0 = split_segments(m, segs, seps, spos)
   gi = 0
   for (i = 1; i <= n0; i++) if (seg_has_gate(segs[i])) { gi = i; break }
   t = strip_prefix(segs[1])
+  seg1_first = substr(m1, spos[1], length(segs[1]))
   # 0) ブロック境界の行（判定は is_block_boundary。先頭語だけを見る）は `$?` を書き換えない
   #    透過行。`$?` のまま持ち越し中（g_state=1）なら、ゲートがそのブロックの最終コマンド =
   #    ブロックの rc としてそのまま外へ出る形（関数本体の暗黙 return / `if … then` ⏎ ゲート ⏎
@@ -719,14 +884,14 @@ function track_gate(line, start, m, swallowed,   segs, seps, n, n0, i, gi, last,
   }
   if (g_state == 1) {
     # `$?` を持ち越している。この行の先頭区間で読まなければ失われる（後段では読めない）。
-    v = capture_var(segs[1])
+    v = capture_var(seg1_first)
     if (v != "") {
       g_state = 2; g_var = v
       # 捕獲と同じ行の後続区間（`rc=$?; rc=0; exit $rc`）も実行順に見る
       ev = var_event(line, v)
       if (ev == 2) print g_start ":gate-exit-dropped:" g_line
       if (ev != 0) g_state = 0
-    } else if (is_status_exit(segs[1])) {
+    } else if (is_status_exit(segs[1], seg1_first)) {
       g_state = 0
     } else if (is_status(segs[1]) && t !~ /^(echo|printf)([[:space:]]|$)/) {
       # 制御構文が読む形（`if [ $? -ne 0 ]` / `case $? in`）は消費。echo / printf が読む形は
@@ -769,20 +934,22 @@ function track_gate(line, start, m, swallowed,   segs, seps, n, n0, i, gi, last,
   g_prep = 1
   for (i = gi; i <= n0; i++) if (seg_has_gate(segs[i]) && !is_prep_launch(segs[i])) g_prep = 0
   if (swallowed) return
+  if (line_cap_v != "") { g_state = 2; g_var = line_cap_v; return }
   n = n0
-  while (n > gi && strip_prefix(segs[n]) == "") n--
+  while (n > gi && is_group_close_seg(segs[n])) n--
   # 末尾 `&` の background 起動は rc を `$?` に残さない（`wait` が運ぶ）ので追わない
   if (n < n0 && seps[n] == "&") return
   last = segs[n]
+  last1 = substr(m1, spos[n], length(segs[n]))
   only_and = 1
   for (i = gi; i < n; i++) if (seps[i] != "&&") only_and = 0
-  v = capture_var(last)
+  v = capture_var(last1)
   # `$?` 由来でない末尾代入（`… && ok=1 || ok=0`）は `||` を含む形だけ捕獲とみなす。
   # `gate && ok=1` は短絡でゲートの rc が `$?` に残る（代入は緑のときしか走らない）ので
   # 変数ではなく `$?` の持ち越し（grok-cli の実測: 単位末尾に置くと偽陽性になっていた）。
   if (v == "" && !only_and) v = assign_var(last)
   if (v != "") { g_state = 2; g_var = v; return }
-  if (n > gi && (is_status_exit(last) || is_status(last))) return
+  if (n > gi && (is_status_exit(last, last1) || is_status(last))) return
   if (n == gi || only_and) g_state = 1
 }
 # 単位（stdin / ファイル / フェンス）の終端。持ち越したまま終わっていれば赤。
@@ -814,8 +981,8 @@ function pipefail_decl(s,   t) {
 }
 # `&&` の左辺が tail / tee で終わるパイプか（タグ pipe-and-chain。判定の範囲はヘッダ）。
 # 区間を実行順に見て、pipefail の宣言・解除を同じ行の後続区間と後続行へ持ち越す（pipefail_on）。
-function pipe_and_chain(m,   segs, seps, n, i, d, hit) {
-  n = split_segments(m, segs, seps)
+function pipe_and_chain(m,   segs, seps, spos, n, i, d, hit) {
+  n = split_segments(m, segs, seps, spos)
   hit = 0
   for (i = 1; i <= n; i++) {
     d = pipefail_decl(segs[i])
@@ -825,17 +992,36 @@ function pipe_and_chain(m,   segs, seps, n, i, d, hit) {
   }
   return hit
 }
-function analyze(line, start,   m, k, arr, i, hit, swallowed) {
+function analyze(line, start,   m, m1, k, arr, segs, seps, spos, n0, i, hit, swallowed, blk_before, if_before, non_exit_consume, seg1_i, w_i, re_g) {
   if (index(line, "PIPESTATUS") && mask(line, 1) ~ /\$\{?PIPESTATUS/) print start ":pipestatus:" line
   # 背景実行の起動判定がコマンド置換の代入を見分けるため（is_gate_launch）。伏せた版では `$(` と
   # 二重引用符の中のバッククォートが消えるので生の行で見る（単一引用符の中も数える過大近似 =
   # 止める側へ倒す）
   line_subst = (index(line, "$(") > 0 || index(line, "`") > 0)
   m = strip_subst(mask(line))
-  # この単位でブロックの印が一度でも出たか（この行を含む。failfast_tail が見る）
-  blk_scan(m)
-  if (blk_seen) blk_ever = 1
+  m1 = strip_subst(mask(line, 1))
+  blk_before = blk_ever
+  if_before = if_depth
   sub(/[[:space:]]*(;|&&|[|][|])[[:space:]]*$/, "", m)
+  m1 = substr(m1, 1, length(m))
+  line_m1 = m1
+  n0 = split_segments(m, segs, seps, spos)
+  # 既に前のゲートの rc を変数へ捕獲済み（g_state == 2）の行では、exit 以外の区間がその変数を
+  # 消費して新ゲートへ進む形（`[ "$rc" -eq 0 ] && <ゲート2>` / `echo ...; [ "$rc" -eq 0 ] && <ゲート2>`）
+  # を除き、ログ要約・表示区間（is_log_summary_seg）を新規ゲート起動に数えない（Issue `#2907` / `#2839`）。
+  skip_other_launch = 0
+  if (ENVIRON["ff_exit_code_any_launch"] == "1" && g_state == 2) {
+    non_exit_consume = 0
+    re_g = "[$][{]?" g_var "([^A-Za-z0-9_]|$)"
+    for (i = 1; i <= n0; i++) {
+      seg1_i = substr(m1, spos[i], length(segs[i]))
+      if (seg1_i ~ re_g || (seg1_i ~ /^[[:space:]]*\(\(/ && seg1_i ~ ("[^A-Za-z0-9_$]" g_var "[^A-Za-z0-9_]"))) {
+        w_i = strip_prefix(segs[i]); sub(/[[:space:]].*$/, "", w_i); sub(/^.*\//, "", w_i)
+        if (w_i !~ /^(echo|printf|exit)$/) { non_exit_consume = 1; break }
+      }
+    }
+    if (!non_exit_consume) skip_other_launch = 1
+  }
   k = split(m, arr, SEP)
   hit = 0
   if (prev_pipe == 1 && is_status(arr[1])) hit = 1
@@ -843,11 +1029,17 @@ function analyze(line, start,   m, k, arr, i, hit, swallowed) {
   if (hit) print start ":pipe-exit-read:" line
   # ゲート起動を含む論理行が診断・出力整形で終端していると、その**プロセスの終了コード**が
   # ゲートの成否を運ばない。区間が 2 つ以上あるときだけ見る（単体起動は正しい形）。
-  swallowed = gate_swallowed(m)
+  swallowed = gate_swallowed(line, m, m1, blk_before, if_before)
   if (swallowed) print start ":gate-exit-swallowed:" line
   # pipefail の状態は毎行更新する（gate-exit-swallowed の行でも宣言は後続行へ効く）
   if (pipe_and_chain(m) && !swallowed) print start ":pipe-and-chain:" line
   track_gate(line, start, m, swallowed)
+  # 平坦な failfast_tail 行（`|| exit N` / `|| { echo/printf ...; exit N; }`）は行内で完結するため、
+  # 後続行の blk_ever / if_depth を汚染しない。それ以外の行は次行へ向けてブロック状態を更新する。
+  if (!ff_tail_matched) {
+    if (has_blk_mark(m)) blk_ever = 1
+    update_if_depth(segs, n0)
+  }
   prev_pipe = is_pipe(arr[k]) ? 1 : 0
 }
 # 論理行の確定（空行・コメント行・単位の終端）。引用符が閉じないまま単位の終端へ達したときは、
@@ -966,7 +1158,7 @@ BEGIN {
     if (prefix != "") consumer_gates[++consumer_gate_n] = prefix
   }
 }
-FNR == 1 { unit_close(); buf = ""; prev_pipe = 0; in_block = 0; g_state = 0; g_pvar = ""; hd_n = 0; hd_cnt = 0; pipefail_on = 0; blk_ever = 0 }
+FNR == 1 { unit_close(); buf = ""; prev_pipe = 0; in_block = 0; g_state = 0; g_pvar = ""; hd_n = 0; hd_cnt = 0; pipefail_on = 0; blk_ever = 0; if_depth = 0 }
 { sub(/\r$/, "") }
 mode != "md" { feed($0, FNR); next }
 in_block == 0 {
@@ -981,7 +1173,7 @@ in_block == 0 {
     sub(/[[:space:]].*$/, "", info)
     in_block = 1
     is_bash = (info ~ /^(bash|sh|shell|zsh)$/) ? 1 : 0
-    buf = ""; prev_pipe = 0; g_state = 0; g_pvar = ""; hd_n = 0; hd_cnt = 0; pipefail_on = 0; blk_ever = 0
+    buf = ""; prev_pipe = 0; g_state = 0; g_pvar = ""; hd_n = 0; hd_cnt = 0; pipefail_on = 0; blk_ever = 0; if_depth = 0
   }
   next
 }

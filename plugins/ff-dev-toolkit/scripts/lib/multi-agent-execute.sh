@@ -158,14 +158,39 @@ guard_outstanding_delegations() {
 # （既定 1800 秒）まで編集が凍結され、「正常完了」が「手で拒否された起動」と同じ扱いになる。
 # レーンの形式は hook 側の正本に合わせる（`perspectives=delegated-review` を持つ *.lane）。
 release_delegated_review_lanes() {
-  local lane_dir lane
+  local lane_dir lane out_phys sibling_out sibling_lane_dir lane_of
   lane_dir="${OUTPUT_DIR}/.review-in-flight.d"
-  [[ -d "$lane_dir" ]] || return 0
-  for lane in "$lane_dir"/*.lane; do
-    [[ -f "$lane" ]] || continue
-    grep -qx 'perspectives=delegated-review' "$lane" 2>/dev/null || continue
-    rm -f "$lane" 2>/dev/null || true
-  done
+  if [[ ! -L "$lane_dir" && -d "$lane_dir" ]]; then
+    for lane in "$lane_dir"/*.lane; do
+      [[ ! -L "$lane" && -f "$lane" ]] || continue
+      grep -qx 'perspectives=delegated-review' "$lane" 2>/dev/null || continue
+      rm -f "$lane" 2>/dev/null || true
+    done
+  fi
+  # 先行段出力先（.review-results-precheck）の委譲レーンは既定の .review-results/.review-in-flight.d
+  # 側へ記帳されるため、兄弟ディレクトリも探索し、output_file が今回の OUTPUT_DIR 配下を指す
+  # レーンだけを解放する（同時走行中の別出力先レーンは誤って消さない）。
+  out_phys="$(cd -P -- "$OUTPUT_DIR" 2>/dev/null && pwd -P)" || out_phys=""
+  if [[ -n "$out_phys" ]]; then
+    case "${out_phys##*/}" in
+      .review-results-precheck) sibling_out="${out_phys%/*}/.review-results" ;;
+      .review-results) sibling_out="${out_phys%/*}/.review-results-precheck" ;;
+      *) sibling_out="" ;;
+    esac
+    if [[ -n "$sibling_out" && ! -L "$sibling_out" && -d "$sibling_out" ]]; then
+      sibling_lane_dir="${sibling_out}/.review-in-flight.d"
+      if [[ ! -L "$sibling_lane_dir" && -d "$sibling_lane_dir" ]]; then
+        for lane in "$sibling_lane_dir"/*.lane; do
+          [[ ! -L "$lane" && -f "$lane" ]] || continue
+          grep -qx 'perspectives=delegated-review' "$lane" 2>/dev/null || continue
+          lane_of="$(sed -n 's/^output_file=//p' "$lane" 2>/dev/null | head -n 1)"
+          case "$lane_of" in
+            "${out_phys}/"* | "${OUTPUT_DIR}/"*) rm -f "$lane" 2>/dev/null || true ;;
+          esac
+        done
+      fi
+    fi
+  fi
   return 0
 }
 

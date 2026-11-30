@@ -17,8 +17,16 @@ BASE_WORKTREE_OID=""
 BASE_WORKTREE_DETACHED=0
 
 if [ "$NO_SWITCH_MODE" = "1" ]; then
-  echo "ℹ️ 呼び出し元は '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持しています（base=${PR_BASE} / PR head=${PR_HEAD} のいずれでもありません）。"
-  echo "   呼び出し元と別 worktree の HEAD を変更しないため、base への復帰・pull を行わない掃除モードで続行します。"
+  if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+      echo "ℹ️ (dry-run) 実行時は対象 PR の linked worktree を元のブランチ '${IN_PR_WORKTREE_ORIG_BRANCH}' から origin/${PR_BASE} へ detach して switch なし掃除モードで続行します。"
+    else
+      echo "ℹ️ 対象 PR の linked worktree（元のブランチ: '${IN_PR_WORKTREE_ORIG_BRANCH}'）から switch なし掃除モードで続行します。"
+    fi
+  else
+    echo "ℹ️ 呼び出し元は '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持しています（base=${PR_BASE} / PR head=${PR_HEAD} のいずれでもありません）。"
+    echo "   呼び出し元と別 worktree の HEAD を変更しないため、base への復帰・pull を行わない掃除モードで続行します。"
+  fi
 
   # base を保持する worktree があれば報告だけする（detach も削除もしない。`#758`:
   # 他セッションの worktree は保持者パス・clean/dirty・最終更新を報告し、処分は

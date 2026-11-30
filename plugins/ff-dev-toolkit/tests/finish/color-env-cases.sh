@@ -17,7 +17,7 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1 $2" "${5:-}" \
   "${FORCE_COLOR+x}" "${CLICOLOR_FORCE+x}" "${CLICOLOR+x}" "${NO_COLOR+x}" "${NO_COLOR-}" \
   >>"${STUB_COLOR_ENV_LOG:?}"
 case "$1 $2" in
-  'pr view'|'repo view'|'api graphql')
+  'pr view'|'pr list'|'repo view'|'api graphql')
     # 現行の実 gh でも、CLICOLOR_FORCE は pipe と NO_COLOR より優先される。
     # FORCE_COLOR 単独の着色を実 gh で再現したとは扱わない。
     if [ -n "${CLICOLOR_FORCE:-}" ] && [ "${CLICOLOR_FORCE}" != 0 ]; then
@@ -76,13 +76,14 @@ COLOR_GH
       { n++; if (NF != 7 || $3 != "" || $4 != "" || $5 != "" || $6 != "x" || $7 != "1") invalid++ }
       $1 == "pr view" { pr++ }
       $1 == "pr view" && $2 == "statusCheckRollup" { checks_json++ }
+      $1 == "pr list" { pr_list++ }
       $1 == "repo view" { repo++ }
       $1 == "issue view" && $2 == "owner/repo" { issue++ }
       $1 == "pr checks" { watch++ }
       $1 == "api graphql" { threads++ }
-      END { exit !(n == 7 && pr == 3 && checks_json == 1 && repo == 1 && issue == 1 && watch == 1 && threads == 1 && !invalid) }
+      END { exit !(n == 8 && pr == 3 && pr_list == 1 && checks_json == 1 && repo == 1 && issue == 1 && watch == 1 && threads == 1 && !invalid) }
     ' "$color_log"; then
-      ok "COLOR2/${color_case}: gh 全7呼出しで3変数が未指定、NO_COLOR を保持（JSON 各境界へ到達）"
+      ok "COLOR2/${color_case}: gh 全8呼出しで3変数が未指定、NO_COLOR を保持（JSON 各境界へ到達）"
     else
       bad "COLOR2/${color_case}: gh の環境または対象経路が不足: $(cat "$color_log")"
     fi

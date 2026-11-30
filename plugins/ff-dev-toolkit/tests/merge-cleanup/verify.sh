@@ -142,10 +142,13 @@
 #  37. (44.x / Issue 758 / 749) 呼び出し元が base でも PR head でもないブランチにいる
 #      場合は switch せずに掃除を完遂し、base 保持 worktree は報告のみ（detach しない）。
 #      dirty でも中断せず、未実施項目（base 復帰・pull）をサマリーで名指しする
-#  38. (45.x) 対象 PR のブランチを保持する linked worktree を cwd にして起動した場合は、
-#      破壊的処理の前に中断する。main tree のパスが取れれば再実行コマンドを引用付きで
-#      示し（空白を含むパスでも貼って実行できる）、bare リポジトリのようにパスが
-#      取れない構成でも素通しせず原因と対処を示す。main tree からの起動は完走する
+#  38. (45.x / Issue 3054) 対象 PR のブランチを保持する linked worktree を cwd にして
+#      起動した場合、clean かつ git fetch origin <base> に成功すれば origin/<base> の
+#      detached HEAD へ自動切替して switch なし掃除モードで完走する（bare main で
+#      remote.origin.fetch 未設定の構成でも明示 refspec で完走、ignored ファイル上書きは
+#      --no-overwrite-ignore で保護）。未コミット変更や fetch 失敗時は破壊的処理の前に
+#      中断し、main tree への cd ではなく「この worktree で detach して再実行する」案内を
+#      元の CLI オプション・空白やメタ文字の引用付きで示す。main tree からの起動は完走する
 #  39. (46.x) 破壊的処理を伴わない確認手段（--dry-run / --help）。--dry-run は削除対象を
 #      一覧するだけでブランチ・worktree・リモート参照を 1 つも変えず、保護ブランチ・
 #      dirty worktree・fail-closed な縮退の判定は通常実行と 1 行も違わない。予告は
@@ -184,6 +187,7 @@
 # run-all-not-depends: /README.md fixture リポジトリへ書くファイル名
 # run-all-not-depends: /.claude/settings.json 運用の説明（読まない）
 # run-all-not-depends: mcp/dist/index.js 長いパスの fixture の中のファイル名
+# run-all-not-depends: mcp/.gitignore fixture リポジトリへ書くファイル名
 
 set -euo pipefail
 

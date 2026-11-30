@@ -699,3 +699,30 @@ describe("main（git fixture）", () => {
     expect(result.stderr).toContain("Usage:");
   });
 });
+
+describe("A/D 卒業・休眠在庫アーカイブの verbatim 正規化（ADR-098）", () => {
+  it("> Archived: YYYY-MM-DD (graduated: ...) と休眠在庫 provenance を行差として許容する", () => {
+    const live = [
+      "### ACE-90-1: 上位原則へ吸収された細部指示",
+      "",
+      "| Category | process | Origin | test |",
+      "| Date | 2025-10-01 |",
+      "| Helpful | 2 | Harmful | 0 |",
+      "| Status | active |",
+      "",
+      "原則から推論で導出可能になった細部。",
+      "",
+      "---",
+    ].join("\n");
+    const graduated = live.replace(
+      "### ACE-90-1: 上位原則へ吸収された細部指示\n",
+      "### ACE-90-1: 上位原則へ吸収された細部指示\n\n> Archived: 2026-04-01 (graduated: A — 上位原則＋推論で再導出可能)\n",
+    );
+    const dormant = live.replace(
+      "### ACE-90-1: 上位原則へ吸収された細部指示\n",
+      "### ACE-90-1: 上位原則へ吸収された細部指示\n\n> Archived: 2026-04-01 / 理由: 休眠在庫・最終活動日から90日以上無活動（/ace-refine）\n",
+    );
+    expect(normalizeVerbatimBlock(graduated, false)).toBe(normalizeVerbatimBlock(live, false));
+    expect(normalizeVerbatimBlock(dormant, false)).toBe(normalizeVerbatimBlock(live, false));
+  });
+});

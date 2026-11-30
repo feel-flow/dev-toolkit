@@ -23,7 +23,7 @@ precommit_suites_table() {
   printf '%s\n' \
     'A docs-gates' 'A plugin-root-contract' 'A skill-references-existence' \
     'B sync-forbidden-patterns' 'B skill-count-consistency' \
-    'C run-all' 'C shellcheck' \
+    'C run-all' 'C repository-test-contracts' 'C shellcheck' \
     'D docs-version-changelog' 'D docs-frontmatter-repo' \
     'E changelog-fragments' \
     'F git-fixture-isolation' \

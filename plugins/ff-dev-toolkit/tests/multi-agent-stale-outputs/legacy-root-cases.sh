@@ -59,13 +59,103 @@ run_legacy_root_cases() {
     ok 'standalone prepare still refuses a legacy root in place and prints pasteable next steps'
   fi
 
-  if run_review "$TMP/legacy-explicit.log" --output-dir "$OUT" \
-     || [[ "$(cat "$OUT/legacy.md")" != LEGACY-RESULT || -e "$OUT/.multi-agent-output-owner" ]] \
-     || ! grep -q -- '--output-dir "$(mktemp -d)/output"' "$TMP/legacy-explicit.log"; then
-    bad 'explicit --output-dir at a legacy root was moved or adopted'
+  if ff_review_output_prepare "$REPO" "$OUT" true review >"$TMP/legacy-hook-explicit.log" 2>&1 \
+     || [[ "$(cat "$OUT/legacy.md")" != LEGACY-RESULT || -e "$OUT/.multi-agent-output-owner" ]]; then
+    bad 'standalone prepare (explicit=true) moved a legacy root'
   else
-    ok 'explicit --output-dir at a legacy root is refused without moving it'
+    ok 'standalone prepare (explicit=true) still refuses a legacy root in place'
   fi
+
+  # Explicit --output-dir pointing to the exact built-in default path (canonical,
+  # trailing slash, or relative from repo root) recovers safely like the implicit default.
+  before="$(count_invocations)"
+  if run_review "$TMP/legacy-explicit-default.log" --output-dir "$OUT" \
+     && [[ "$(count_invocations)" != "$before" ]] \
+     && [[ "$(ff_review_output_stat "$OUT" mode)" == 700 && -f "$OUT/.multi-agent-output-owner" ]] \
+     && got="$(find "$OUT" -maxdepth 1 -name '.prev-*-legacy' -type d)" && [[ -n "$got" ]] \
+     && [[ "$(cat "$got/legacy.md")" == LEGACY-RESULT && ! -e "$got/.multi-agent-run.lock" ]] \
+     && [[ -z "$(find "$REPO" -maxdepth 1 -name '.review-results.legacy-*')" ]] \
+     && grep -q 'moved it unread' "$TMP/legacy-explicit-default.log"; then
+    ok 'explicit --output-dir matching the built-in default recovers a legacy root unread'
+  else
+    bad "explicit --output-dir matching the built-in default was not recovered: $(tail -5 "$TMP/legacy-explicit-default.log")"
+  fi
+
+  rm -rf "$OUT" "$REPO"/.review-results.legacy-*
+  mkdir "$OUT"; chmod 755 "$OUT"; printf 'LEGACY-SLASH\n' > "$OUT/legacy.md"
+  if run_review "$TMP/legacy-explicit-slash.log" --output-dir "${OUT}/" \
+     && [[ "$(ff_review_output_stat "$OUT" mode)" == 700 && -f "$OUT/.multi-agent-output-owner" ]] \
+     && got="$(find "$OUT" -maxdepth 1 -name '.prev-*-legacy' -type d)" && [[ -n "$got" ]] \
+     && [[ "$(cat "$got/legacy.md")" == LEGACY-SLASH ]]; then
+    ok 'explicit --output-dir with trailing slash on built-in default recovers a legacy root'
+  else
+    bad "explicit --output-dir with trailing slash was not recovered: $(tail -5 "$TMP/legacy-explicit-slash.log")"
+  fi
+
+  rm -rf "$OUT" "$REPO"/.review-results.legacy-*
+  mkdir "$OUT"; chmod 755 "$OUT"; printf 'LEGACY-REL\n' > "$OUT/legacy.md"
+  if run_review "$TMP/legacy-explicit-rel.log" --output-dir ".review-results" \
+     && [[ "$(ff_review_output_stat "$OUT" mode)" == 700 && -f "$OUT/.multi-agent-output-owner" ]] \
+     && got="$(find "$OUT" -maxdepth 1 -name '.prev-*-legacy' -type d)" && [[ -n "$got" ]] \
+     && [[ "$(cat "$got/legacy.md")" == LEGACY-REL ]]; then
+    ok 'explicit relative --output-dir .review-results from repo root recovers a legacy root'
+  else
+    bad "explicit relative --output-dir .review-results was not recovered: $(tail -5 "$TMP/legacy-explicit-rel.log")"
+  fi
+
+  # Non-default explicit --output-dir (custom name or another task's default) is still refused in place.
+  rm -rf "$REPO/custom-legacy" "$REPO/custom-legacy.legacy-"*
+  mkdir "$REPO/custom-legacy"; chmod 755 "$REPO/custom-legacy"
+  printf 'CUSTOM-LEGACY\n' > "$REPO/custom-legacy/legacy.md"
+  if run_review "$TMP/legacy-explicit-custom.log" --output-dir "$REPO/custom-legacy" \
+     || [[ "$(cat "$REPO/custom-legacy/legacy.md")" != CUSTOM-LEGACY || -e "$REPO/custom-legacy/.multi-agent-output-owner" ]] \
+     || [[ -n "$(find "$REPO" -maxdepth 1 -name 'custom-legacy.legacy-*')" ]] \
+     || ! grep -q -- '--output-dir "$(mktemp -d)/output"' "$TMP/legacy-explicit-custom.log"; then
+    bad 'explicit --output-dir at a non-default legacy root was moved or adopted'
+  else
+    ok 'explicit --output-dir at a non-default legacy root is still refused without moving it'
+  fi
+  rm -rf "$REPO/custom-legacy"
+
+  rm -rf "$REPO/.explore-results" "$REPO/.explore-results.legacy-"*
+  mkdir "$REPO/.explore-results"; chmod 755 "$REPO/.explore-results"
+  printf 'EXPLORE-LEGACY\n' > "$REPO/.explore-results/legacy.md"
+  if run_review "$TMP/legacy-explicit-other-default.log" --output-dir "$REPO/.explore-results" \
+     || [[ "$(cat "$REPO/.explore-results/legacy.md")" != EXPLORE-LEGACY || -e "$REPO/.explore-results/.multi-agent-output-owner" ]] \
+     || [[ -n "$(find "$REPO" -maxdepth 1 -name '.explore-results.legacy-*')" ]]; then
+    bad 'explicit --output-dir at another task default was moved during review'
+  else
+    ok 'explicit --output-dir at another task default is refused in place during review'
+  fi
+  rm -rf "$REPO/.explore-results"
+
+  # Symlink ancestor pointing to the repo must NOT trigger set-aside (not even a
+  # temporary move+restore) or pass prepare.
+  rm -rf "$OUT" "$REPO"/.review-results.legacy-* "$REPO/link-to-repo"
+  mkdir "$OUT"; chmod 755 "$OUT"; printf 'LEGACY-RESULT\n' > "$OUT/legacy.md"
+  ln -s . "$REPO/link-to-repo"
+  if run_review "$TMP/legacy-explicit-symlink.log" --output-dir "$REPO/link-to-repo/.review-results" \
+     || [[ "$(cat "$OUT/legacy.md")" != LEGACY-RESULT || -e "$OUT/.multi-agent-output-owner" ]] \
+     || [[ -n "$(find "$REPO" -maxdepth 1 -name '.review-results.legacy-*')" ]] \
+     || grep -Fq 'put back unread' "$TMP/legacy-explicit-symlink.log"; then
+    bad 'explicit --output-dir via symlink ancestor moved or adopted the default legacy root'
+  else
+    ok 'explicit --output-dir via symlink ancestor is refused without moving the default root'
+  fi
+  rm -f "$REPO/link-to-repo"
+
+  # Explicit --output-dir pointing to a separate valid directory must leave a
+  # legacy built-in default root untouched (never adopt it into the other output dir).
+  rm -rf "$TMP/separate-valid-out"
+  if run_review "$TMP/legacy-explicit-separate.log" --output-dir "$TMP/separate-valid-out" \
+     && [[ "$(cat "$OUT/legacy.md")" == LEGACY-RESULT && ! -e "$OUT/.multi-agent-output-owner" ]] \
+     && [[ -z "$(find "$TMP/separate-valid-out" -maxdepth 1 -name '.prev-*-legacy')" ]] \
+     && [[ -z "$(find "$REPO" -maxdepth 1 -name '.review-results.legacy-*')" ]]; then
+    ok 'explicit --output-dir at a separate valid path leaves a legacy default root untouched'
+  else
+    bad 'explicit --output-dir at a separate valid path disturbed the legacy default root'
+  fi
+  rm -rf "$TMP/separate-valid-out"
 
   before="$(count_invocations)"
   if run_review "$TMP/legacy-default.log" \
@@ -155,4 +245,26 @@ run_legacy_root_cases() {
     bad 'legacy root with tracked content was moved'
   else ok 'legacy root with tracked content is refused in place'; fi
   git -C "$REPO" rm -q --cached .review-results/legacy.md
+
+  # On a case-insensitive filesystem, tracked content stored under another case
+  # spelling (including non-ASCII filenames quoted by core.quotePath) must block set-aside.
+  if ff_review_output_fs_folds_case "$REPO"; then
+    rm -rf "$OUT" "$REPO/.REVIEW-RESULTS" "$REPO"/.review-results.legacy-*
+    mkdir "$REPO/.REVIEW-RESULTS"; chmod 755 "$REPO/.REVIEW-RESULTS"
+    printf 'TRACKED-UPPER\n' > "$REPO/.REVIEW-RESULTS/メモ.md"
+    git -C "$REPO" add -f ".REVIEW-RESULTS/メモ.md"
+    if run_review "$TMP/legacy-tracked-icase.log" --output-dir "$REPO/.REVIEW-RESULTS" \
+       || [[ "$(cat "$REPO/.REVIEW-RESULTS/メモ.md")" != TRACKED-UPPER ]] \
+       || [[ -e "$REPO/.REVIEW-RESULTS/.multi-agent-output-owner" ]] \
+       || ! no_sibling "$OUT" \
+       || grep -Fq 'put back unread' "$TMP/legacy-tracked-icase.log"; then
+      bad 'case-folded tracked legacy root (.REVIEW-RESULTS with non-ASCII file) was moved or adopted'
+    else
+      ok 'case-folded tracked legacy root (.REVIEW-RESULTS with non-ASCII file) is refused in place without moving'
+    fi
+    git -C "$REPO" rm -q --cached ".REVIEW-RESULTS/メモ.md"
+    rm -rf "$REPO/.REVIEW-RESULTS"
+  else
+    ok 'filesystem is case-sensitive; case-folded tracked legacy root case not applicable'
+  fi
 }

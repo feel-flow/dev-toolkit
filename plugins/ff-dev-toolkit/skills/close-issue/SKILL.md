@@ -68,8 +68,9 @@ rc **0 = 続行または対象なし** / **1 = 停止** / **2 = 判定不能**�
 - `CLOSES` は `closingIssuesReferences` ∪ 本文の closing keyword（API は PR 本文だけを見る。空を理由に打ち切ると Refs が無検査になる）。`REFS` の拾う綴りは `Ref` / `Refs` のみ（`gh issue` には URL を渡す）。`CLOSES_TEXT_ONLY=` は AC 対象外（[merge-gate.md](references/merge-gate.md)）。
 - 両群空で `#N` 候補ありは `PRECHECK=blocked`（PR 本文へ `Refs #N` / `Closes #N` 追記して再実行）。候補なしの `PRECHECK=no-target` は「参照から検出できる対象 Issue はありません」と報告して終了。
 - `AUTO_CLOSE_UNRELIABLE=1` も照合し手順 8 で手動クローズを案内。複数 Issue・`bundle` は sub-issue 全件へ手順 3〜6 を実行し、子と bundle が本文の `Closes` か `Refs`（印）に全部並ぶかを見る（[merge-gate.md](references/merge-gate.md)）。
+- `OTHER_OPEN_PRS_STATUS` が `found` なら `OTHER_OPEN_PR=` に出た同じ Issue 参照の別 open PR と一本化・重複の有無をマージ前に確かめる。`unverified`（照会失敗・上限到達）は「未確認」をそのまま報告し 0 件へ倒さない。
 
-<!--fa8253116ea3ab3b-->
+<!--19d35c5742f411c4-->
 MCP: 取得値: MCPでheadRefName/headRefOid と全 sub_issues。形式: PR JSON / 全 page 配列。渡し先: Git fetch/checkout の OID照合と全子のAC/参照照合。不足時: MCP 必須不足は停止。
 
 ### 2. closing keyword 抵触検査（Refs 運用の Issue がある場合）

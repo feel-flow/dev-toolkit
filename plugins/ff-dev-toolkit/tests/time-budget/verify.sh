@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 #
-# time-budget — suite ごとの時間予算（Issue `#3005`。親 `#2989`）の基線・判定 CLI・ランナーへの配線を検査する。
-# 空振り検出: 基線が空（suite の行が 0 件）・形式違反・計測値の無い suite・空の入力を与えると F5 が赤になる（判定不能を緑にしない）。
+# time-budget — suite ごとの時間予算（Issue `#3005`・`#3026`。親 `#2989`）の基線・判定 CLI・ランナーへの配線を検査する。
+# 空振り検出: 基線が空（suite の行が 0 件）・形式違反・計測値の無い suite・空の入力を与えると F5 が赤になり、測り直し無効化変異（REMEASURE_REPS=0）で F14g が赤、run-all.sh の --tests-dir 配線除去変異で W11 が赤になる（判定不能・空振りを緑にしない）。
 #
 # 判定の正本は tests/time-budget/budget.sh の先頭コメント、運用は docs/04-quality/TESTING.md「suite の時間予算」。
 #
 #   L1. 実体の基線が形式どおりで、suite 名がすべて tests/<名>/verify.sh として実在する
 #   L2. 実体の基線を、merge-base(origin/HEAD, HEAD) 時点の版から緩めていない
 #       （比較 base を決められない checkout では L2 だけを部分 skip）
-#   F1〜F13. budget.sh の振る舞い（較正は FF_TIME_BUDGET_CALIBRATION_MS で固定して決定的にする）
+#   F1〜F14. budget.sh の振る舞い（較正は FF_TIME_BUDGET_CALIBRATION_MS で固定して決定的にする。
+#       F14 は超過 suite の単独測り直しの両分岐・最小値・失敗/skip/不正名の fail-closed・変異検出）
 #   W1〜W9. tests/run-all.sh を写した木（git 管理外の一時領域）で既定一覧を回し、
 #       予算超過・判定不能（計測値の無い通過 suite・基線なし）がゲートを赤にすること、明示引数の
 #       実行は判定しないこと、較正値の差し込み口がゲートの判定では効かないこと、落ちた suite を
-#       判定に数えないこと、FF_RUN_ALL_TIME_BUDGET=off だけが判定を外すことを、逐次・並列の両方の
-#       経路で実測する
+#       判定に数えないこと、FF_RUN_ALL_TIME_BUDGET=off だけが判定を外すことを、逐次・並列の経路で実測する
+#   W10〜W11. 並列実行で 1 周目に跳ねた suite が単独測り直しで上限内へ収まれば緑（元の値と
+#       測り直しの値の両方を観測行へ出力）になり、--tests-dir 配線除去変異で赤になることを実測する
 #
 # 実装上の制約: macOS 標準の bash 3.2 で動くこと。ネットワークは使わない。
 
@@ -377,9 +379,10 @@ else
 fi
 
 echo "== F11: 較正は正の整数のミリ秒を返す =="
+CAL_MS=150
 run_cli -- calibrate
 case "$RC:$OUT" in
-  0:[1-9]*) case "$OUT" in *[!0-9]*) bad "F11: 較正の出力が整数でない: ${OUT}" ;; *) ok "F11: 較正 ${OUT} ms" ;; esac ;;
+  0:[1-9]*) case "$OUT" in *[!0-9]*) bad "F11: 較正の出力が整数でない: ${OUT}" ;; *) CAL_MS="$OUT"; ok "F11: 較正 ${OUT} ms" ;; esac ;;
   *) bad "F11: 較正を測れない（rc=${RC}）: ${OUT} ${ERR}" ;;
 esac
 # 較正の仕事だけが失敗する（grep が常に失敗する。bash / sed / awk は本物）回は、失敗した仕事の短い
@@ -426,6 +429,294 @@ run_cli -- frobnicate
 [[ "$RC" -eq 2 ]] && ok "F12a: 未知のサブコマンドは rc=2" || bad "F12a: 未知のサブコマンドで rc=${RC}"
 run_cli -- judge
 [[ "$RC" -eq 2 ]] && ok "F12b: --baseline の無い judge は rc=2" || bad "F12b: --baseline 無しで rc=${RC}"
+
+echo "== F14: 超過 suite の単独測り直し（両分岐・最小値・fail-closed・変異検出）=="
+RM="$WORK/rm-tests"
+mkdir -p "$RM/fast-suite" "$RM/untouched-suite" "$RM/slow-suite" "$RM/min-first-suite" \
+  "$RM/recover-suite" "$RM/flaky-suite" "$RM/fail-suite" "$RM/skip-suite" \
+  "$RM/stdin-eater" "$RM/rel-git-suite" "$RM/lib" "$WORK/escape"
+cat >"$RM/lib/git-isolated.gitconfig" <<'GITCFG'
+[user]
+	useConfigOnly = true
+GITCFG
+cat >"$RM/fast-suite/verify.sh" <<'PROBE'
+#!/usr/bin/env bash
+for i in 1 2; do /bin/echo "fast $i" >/dev/null; done
+exit 0
+PROBE
+chmod +x "$RM/fast-suite/verify.sh"
+
+cat >"$RM/untouched-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+: >"$WORK/untouched.ran"
+exit 0
+PROBE
+chmod +x "$RM/untouched-suite/verify.sh"
+
+cat >"$RM/slow-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+bash "$CLI" __calibration-workload >/dev/null 2>&1
+exit 0
+PROBE
+chmod +x "$RM/slow-suite/verify.sh"
+
+cat >"$RM/min-first-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+if [[ ! -f "$WORK/minfirst.try1" ]]; then
+  : >"$WORK/minfirst.try1"
+  bash "$CLI" __calibration-workload >/dev/null 2>&1
+  exit 0
+fi
+bash "$CLI" __calibration-workload >/dev/null 2>&1
+bash "$CLI" __calibration-workload >/dev/null 2>&1
+bash "$CLI" __calibration-workload >/dev/null 2>&1
+exit 0
+PROBE
+chmod +x "$RM/min-first-suite/verify.sh"
+
+cat >"$RM/recover-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+if [[ ! -f "$WORK/recover.try1" ]]; then
+  : >"$WORK/recover.try1"
+  bash "$CLI" __calibration-workload >/dev/null 2>&1
+  bash "$CLI" __calibration-workload >/dev/null 2>&1
+  exit 0
+fi
+/bin/echo "recover fast" >/dev/null
+exit 0
+PROBE
+chmod +x "$RM/recover-suite/verify.sh"
+
+cat >"$RM/flaky-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+if [[ ! -f "$WORK/flaky.try1" ]]; then
+  : >"$WORK/flaky.try1"
+  exit 1
+fi
+/bin/echo "flaky ok" >/dev/null
+exit 0
+PROBE
+chmod +x "$RM/flaky-suite/verify.sh"
+
+cat >"$RM/fail-suite/verify.sh" <<'PROBE'
+#!/usr/bin/env bash
+exit 1
+PROBE
+chmod +x "$RM/fail-suite/verify.sh"
+
+printf '#!/usr/bin/env bash\necho "%s skip: env"\nexit 0\n' "○" >"$RM/skip-suite/verify.sh"
+chmod +x "$RM/skip-suite/verify.sh"
+
+cat >"$RM/stdin-eater/verify.sh" <<'PROBE'
+#!/usr/bin/env bash
+cat >/dev/null
+/bin/echo "ate stdin" >/dev/null
+exit 0
+PROBE
+chmod +x "$RM/stdin-eater/verify.sh"
+
+cat >"$RM/rel-git-suite/verify.sh" <<PROBE
+#!/usr/bin/env bash
+printf '%s\n' "\${GIT_CONFIG_GLOBAL:-}" >"$WORK/rel-git-global.txt"
+exit 0
+PROBE
+chmod +x "$RM/rel-git-suite/verify.sh"
+
+cat >"$WORK/escape/verify.sh" <<PROBE
+#!/usr/bin/env bash
+: >"$WORK/escape.ran"
+exit 0
+PROBE
+chmod +x "$WORK/escape/verify.sh"
+
+RM_B="$WORK/rm-base.tsv"
+write_baseline "$RM_B" "@calibration-ms:150" "@default-limit:180" \
+  "fast-suite:10" "untouched-suite:10" "flaky-suite:10" "fail-suite:10" "skip-suite:10" \
+  "stdin-eater:10" "rel-git-suite:10"
+RM_B_SLOW="$WORK/rm-base-slow.tsv"
+write_baseline "$RM_B_SLOW" "@calibration-ms:100000000" "@default-limit:180" "slow-suite:180"
+RM_B_MIN="$WORK/rm-base-min.tsv"
+write_baseline "$RM_B_MIN" "@calibration-ms:15000" "@default-limit:180" "recover-suite:10" "min-first-suite:10"
+
+rm -f "$WORK/untouched.ran"
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf 'fast-suite\t0m20.000s 0m0.000s\tpass\nuntouched-suite\t0m5.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 0 ]] && [[ ! -e "$WORK/untouched.ran" ]] \
+  && has "$OUT" "time-budget-remeasure: fast-suite orig=20.0s(norm=20.0s) remeasure=" \
+  && has "$OUT" "limit=10s tries=1 result=ok" \
+  && has "$OUT" "time-budget: judged=2 over=0 unmeasured=0 calibration=150ms ref=150ms remeasured=1" \
+  && ! has "$ERR" "✗ 時間予算:"; then
+  ok "F14a: 1 周目で超過した suite だけを単独測り直しし、上限内なら緑で元の値・測り直しの値の両方を観測行へ出す"
+else
+  bad "F14a: 単独測り直しで上限内に収まった suite が緑または観測行不足/超過外を再実行（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B_SLOW" --tests-dir "$RM" \
+  < <(printf 'slow-suite\t0m5.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 1 ]] \
+  && has "$OUT" "time-budget-remeasure: slow-suite orig=5.0s(" \
+  && has "$OUT" "limit=180s tries=2 result=over" \
+  && has "$OUT" "time-budget: judged=1 over=1 unmeasured=0 calibration=150ms ref=100000000ms remeasured=1" \
+  && has "$ERR" "✗ 時間予算: slow-suite が上限 180 秒（基線）を超えました:" \
+  && has "$ERR" "単独測り直し 2 回の最小値、元の実測"; then
+  ok "F14b: 単独測り直し 2 回とも超過する suite は赤で、suite 名と測り直し最小値・元の値を名指す"
+else
+  bad "F14b: 測り直し後も超過する suite を赤にしない、または名指し不足（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+# F14b2: 2 回とも超過し、1 回目（~15s）が 2 回目（~45s）より小さいとき、最後の値ではなく 1 回目の最小値を採用する
+rm -f "$WORK/minfirst.try1"
+run_cli FF_TIME_BUDGET_CALIBRATION_MS="$CAL_MS" -- judge --baseline "$RM_B_MIN" --tests-dir "$RM" \
+  < <(printf 'min-first-suite\t0m5.000s 0m0.000s\tpass\n')
+_min_norm="$(printf '%s\n' "$OUT" | LC_ALL=C awk '/^time-budget-remeasure: min-first-suite / { for (i = 1; i <= NF; i++) if ($i ~ /^remeasure=/) { s = $i; sub(/^.*\(norm=/, "", s); sub(/s\)$/, "", s); print s } }')"
+if [[ "$RC" -eq 1 ]] && has "$OUT" "limit=10s tries=2 result=over" \
+  && [[ -n "$_min_norm" ]] && LC_ALL=C awk -v v="$_min_norm" 'BEGIN { exit !(v > 10.0 && v < 30.0) }' \
+  && has "$ERR" "実測 ${_min_norm} 秒"; then
+  ok "F14b2: 2 回とも超過で 1 回目 < 2 回目のとき、最後の値でなく 1 回目の最小値（${_min_norm}s）を観測行とエラーへ出す"
+else
+  bad "F14b2: 2 回超過時に 1 回目の最小値を選べていない（rc=${RC} norm=${_min_norm}）: ${OUT} ${ERR}"
+fi
+
+rm -f "$WORK/recover.try1"
+run_cli FF_TIME_BUDGET_CALIBRATION_MS="$CAL_MS" -- judge --baseline "$RM_B_MIN" --tests-dir "$RM" \
+  < <(printf 'recover-suite\t0m5.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 0 ]] \
+  && has "$OUT" "time-budget-remeasure: recover-suite orig=5.0s(" \
+  && has "$OUT" "limit=10s tries=2 result=ok" \
+  && has "$OUT" "time-budget: judged=1 over=0 unmeasured=0 calibration=${CAL_MS}ms ref=15000ms remeasured=1"; then
+  ok "F14c: 1 回目の測り直しが超過でも 2 回目が上限内なら最小値で緑（tries=2）"
+else
+  bad "F14c: 2 回目の測り直し最小値で緑にならない（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+rm -f "$WORK/flaky.try1"
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf 'flaky-suite\t0m20.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 0 ]] && has "$OUT" "time-budget-remeasure: flaky-suite orig=20.0s(norm=20.0s) remeasure=" \
+  && has "$OUT" "tries=2 result=ok"; then
+  ok "F14d1: 1 回目の測り直しが失敗しても 2 回目の通過実測が上限内なら緑（tries=2）"
+else
+  bad "F14d1: 1 回目失敗後の 2 回目再測で緑にならない（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf 'fail-suite\t0m20.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 1 ]] && has "$OUT" "time-budget-remeasure: fail-suite orig=20.0s(norm=20.0s) remeasure=failed limit=10s tries=2 result=over" \
+  && has "$ERR" "失敗/skip/計測不能のため元の実測で判定"; then
+  ok "F14d2: 測り直しが非 0 終了の安い値で終わっても緑にせず元の超過で赤（fail-closed）"
+else
+  bad "F14d2: 測り直し失敗を緑へ倒した（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf 'skip-suite\t0m20.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 1 ]] && has "$OUT" "time-budget-remeasure: skip-suite orig=20.0s(norm=20.0s) remeasure=failed limit=10s tries=2 result=over"; then
+  ok "F14d3: 測り直しが丸ごと skip した安い値を緑にせず元の超過で赤（fail-closed）"
+else
+  bad "F14d3: 測り直しの丸ごと skip を緑へ倒した（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$WORK/no-such-tests-dir" \
+  < <(printf 'fast-suite\t0m5.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 2 ]] && has "$ERR" "--tests-dir のディレクトリを読めません"; then
+  ok "F14e: 実在しない --tests-dir は rc=2（黙って測り直しを飛ばさない）"
+else
+  bad "F14e: 不正な --tests-dir を通した（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "" \
+  < <(printf 'fast-suite\t0m5.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 2 ]] && has "$ERR" "--tests-dir に値がありません"; then
+  ok "F14e2: 空の --tests-dir は rc=2（黙って測り直しを無効化しない）"
+else
+  bad "F14e2: 空の --tests-dir を通した（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+rm -f "$WORK/escape.ran"
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf '../escape\t4m0.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 1 ]] && [[ ! -e "$WORK/escape.ran" ]] \
+  && has "$OUT" "time-budget-remeasure: ../escape orig=240.0s(norm=240.0s) remeasure=unavailable limit=180s tries=0 result=over"; then
+  ok "F14f: パストラバーサル名（../escape）は実行せず unavailable 扱いで元の超過のまま赤"
+else
+  bad "F14f: 不正な suite 名を実行したか赤にしなかった（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+# F14h: stdin を読み切る超過 suite の後ろに、別の超過/未計測 suite が並んでも消費されず判定される
+run_cli FF_TIME_BUDGET_CALIBRATION_MS=150 -- judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf 'stdin-eater\t0m20.000s 0m0.000s\tpass\nfail-suite\t0m20.000s 0m0.000s\tpass\n')
+if [[ "$RC" -eq 1 ]] && has "$OUT" "time-budget-remeasure: stdin-eater orig=20.0s(norm=20.0s) remeasure=" \
+  && has "$OUT" "time-budget-remeasure: fail-suite orig=20.0s(norm=20.0s) remeasure=failed limit=10s tries=2 result=over" \
+  && has "$OUT" "time-budget: judged=2 over=1 unmeasured=0 calibration=150ms ref=150ms remeasured=2"; then
+  ok "F14h: stdin を EOF まで読む suite を測り直しても後続 suite の判定行が消費されない（judged=2 over=1）"
+else
+  bad "F14h: 測り直しが判定ループの stdin を消費した（rc=${RC}）: ${OUT} ${ERR}"
+fi
+
+# F14i: budget_eval_ms（awk）の失敗時に空文字の比較で緑へ倒れず元の超過のまま赤になる
+EVAL_FAIL_BIN="$WORK/eval-fail-bin"
+mkdir -p "$EVAL_FAIL_BIN"
+cat >"$EVAL_FAIL_BIN/awk" <<WRAP
+#!/bin/sh
+if [ "\${2:-}" = "ms=\${2#ms=}" ] && [ "\${1:-}" = "-v" ]; then
+  case "\${2:-}" in ms=*) exit 2 ;; esac
+fi
+exec "$(command -v awk)" "\$@"
+WRAP
+chmod +x "$EVAL_FAIL_BIN/awk"
+if env -u FF_TIME_BUDGET_CALIBRATION_MS FF_TIME_BUDGET_CALIBRATION_MS=150 PATH="$EVAL_FAIL_BIN:$PATH" \
+  bash "$CLI" judge --baseline "$RM_B" --tests-dir "$RM" \
+  < <(printf 'fast-suite\t0m20.000s 0m0.000s\tpass\n') >"$WORK/eout" 2>"$WORK/eerr"; then
+  ERC=0
+else
+  ERC=$?
+fi
+EOUT="$(cat "$WORK/eout")"
+EERR="$(cat "$WORK/eerr")"
+if [[ "$ERC" -eq 1 ]] && has "$EOUT" "time-budget-remeasure: fast-suite orig=20.0s(norm=20.0s) remeasure=failed limit=10s tries=2 result=over" \
+  && has "$EOUT" "time-budget: judged=1 over=1 unmeasured=0"; then
+  ok "F14i: 正規化評価（budget_eval_ms）が失敗しても空文字比較で緑にせず fail-closed で赤"
+else
+  bad "F14i: budget_eval_ms 失敗時に緑へ倒れた（rc=${ERC}）: ${EOUT} ${EERR}"
+fi
+
+# F14j: 相対パスの --tests-dir でも GIT_CONFIG_GLOBAL は絶対パスへ正規化される
+rm -f "$WORK/rel-git-global.txt"
+if ( cd "$WORK" && env -u FF_TIME_BUDGET_CALIBRATION_MS FF_TIME_BUDGET_CALIBRATION_MS=150 \
+  bash "$CLI" judge --baseline "$RM_B" --tests-dir "rm-tests" \
+  < <(printf 'rel-git-suite\t0m20.000s 0m0.000s\tpass\n') ) >"$WORK/rout_rel" 2>"$WORK/rerr_rel"; then
+  RRC=0
+else
+  RRC=$?
+fi
+REL_GCFG="$(cat "$WORK/rel-git-global.txt" 2>/dev/null || true)"
+if [[ "$RRC" -eq 0 ]] && [[ "$REL_GCFG" == /*/rm-tests/lib/git-isolated.gitconfig ]]; then
+  ok "F14j: 相対パスの --tests-dir でも GIT_CONFIG_GLOBAL が物理絶対パスへ正規化される"
+else
+  bad "F14j: 相対パスの --tests-dir で GIT_CONFIG_GLOBAL が絶対化されていない（rc=${RRC} cfg=${REL_GCFG}）"
+fi
+
+# F14g: 変異検出（測り直しを外した budget.sh で F14a が赤になることを実測する）
+MUT_CLI="$WORK/budget-no-remeasure.sh"
+sed 's/^REMEASURE_REPS=2$/REMEASURE_REPS=0/' "$CLI" >"$MUT_CLI"
+if [[ "$(grep -c '^REMEASURE_REPS=0$' "$MUT_CLI")" -ne 1 ]]; then
+  bad "F14g: 変異の差し替え（REMEASURE_REPS=2 -> 0）が当たっていない（F14g は空振りする）"
+else
+  if env -u FF_TIME_BUDGET_CALIBRATION_MS FF_TIME_BUDGET_CALIBRATION_MS=150 \
+    bash "$MUT_CLI" judge --baseline "$RM_B" --tests-dir "$RM" \
+    < <(printf 'fast-suite\t0m20.000s 0m0.000s\tpass\n') >"$WORK/mout" 2>"$WORK/merr"; then
+    MRC=0
+  else
+    MRC=$?
+  fi
+  MOUT="$(cat "$WORK/mout")"
+  MERR="$(cat "$WORK/merr")"
+  if [[ "$MRC" -eq 1 ]] && has "$MOUT" "time-budget: judged=1 over=1" && ! has "$MOUT" "time-budget-remeasure:" && has "$MERR" "✗ 時間予算: fast-suite"; then
+    ok "F14g: 変異検出 — 測り直しを外した変異（REMEASURE_REPS=0）では F14a の入力が rc=1 / over=1 で赤になる"
+  else
+    bad "F14g: 測り直しを外した変異が赤にならない（rc=${MRC}）: ${MOUT} ${MERR}"
+  fi
+fi
 
 # ── W: tests/run-all.sh への配線 ─────────────────────────────────────────────
 # 既定一覧（SCRIPTS）・必須名簿・空振り検出の免除名簿を fixture の 2 本へ差し替えた複製ランナーを、
@@ -632,6 +923,78 @@ if [[ "$RC" -ne 0 ]] && has "$OUT" "FF_RUN_ALL_TIME_BUDGET の値を解釈でき
 else
   bad "W9b: off 以外の値で判定を外した（rc=${RC}）"
   printf '%s\n' "$OUT" | tail -20 | sed 's/^/    | /' >&2
+fi
+
+echo "== W10: 1 周目で跳ねた suite が単独測り直しで上限内ならゲートは緑（run-all.sh の配線）=="
+RX4="$WORK/replica4/tests"
+mkdir -p "$RX4/budget-probe-a" "$RX4/budget-probe-spike" "$RX4/time-budget"
+cp "$RX/budget-probe-a/verify.sh" "$RX4/budget-probe-a/verify.sh"
+cat >"$RX4/budget-probe-spike/verify.sh" <<PROBE
+#!/usr/bin/env bash
+if [[ ! -f "$WORK/spike.seen" ]]; then
+  : >"$WORK/spike.seen"
+  bash "$CLI" __calibration-workload >/dev/null 2>&1
+  bash "$CLI" __calibration-workload >/dev/null 2>&1
+  bash "$CLI" __calibration-workload >/dev/null 2>&1
+  echo "SPIKE-RUN-1"
+  exit 0
+fi
+/bin/echo "spike remeasure fast" >/dev/null
+echo "SPIKE-REMEASURE"
+exit 0
+PROBE
+chmod +x "$RX4/budget-probe-spike/verify.sh"
+cp "$CLI" "$RX4/time-budget/budget.sh"
+write_baseline "$RX4/time-budget/baseline.tsv" "@calibration-ms:15000" "@default-limit:180" \
+  "budget-probe-a:180" "budget-probe-spike:10"
+sed -e 's|"$SCRIPT_DIR/budget-probe-b/verify.sh"|"$SCRIPT_DIR/budget-probe-spike/verify.sh"|' \
+  -e 's|^  budget-probe-b$|  budget-probe-spike|' "$RX/run-all.sh" >"$RX4/run-all.sh"
+if [[ "$(grep -c 'budget-probe-spike' "$RX4/run-all.sh")" -ne 2 ]]; then
+  bad "W10: 4 つ目の写しの差し替えが当たっていない（W10/W11 は空振りする）"
+else
+  rm -f "$WORK/spike.seen"
+  if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_SKIP \
+    -u FF_RUN_ALL_ELAPSED_RECORD -u FF_TIME_BUDGET_CALIBRATION_MS -u FF_RUN_ALL_TIME_BUDGET \
+    FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_GATE_RECORD=0 FF_DEV_TOOLKIT_STATE_DIR="$WORK/state" FF_RUN_ALL_JOBS=2 \
+    bash "$RX4/run-all.sh" >"$WORK/rout" 2>&1; then
+    RC=0
+  else
+    RC=$?
+  fi
+  OUT="$(cat "$WORK/rout")"
+  if [[ "$RC" -eq 0 ]] && has "$OUT" "🧵 並列実行" && has "$OUT" "SPIKE-RUN-1" \
+    && has "$OUT" "time-budget-remeasure: budget-probe-spike orig=" \
+    && has "$OUT" "remeasure=" && has "$OUT" "limit=10s tries=1 result=ok" \
+    && has "$OUT" "time-budget: judged=2 over=0 unmeasured=0" && has "$OUT" "remeasured=1"; then
+    ok "W10: 並列実行で 1 周目に跳ねた suite が単独測り直しで上限内へ収まり、元の値・測り直しの値の両方を観測行へ出して緑"
+  else
+    bad "W10: 1 周目の跳ねが単独測り直しで緑にならない、または観測行が不足（rc=${RC}）"
+    printf '%s\n' "$OUT" | tail -25 | sed 's/^/    | /' >&2
+  fi
+
+  echo "== W11: 変異検出 — run-all.sh の --tests-dir 配線を外すと W10 の跳ねが赤になる =="
+  sed 's/ --tests-dir "\$SCRIPT_DIR"//' "$RX4/run-all.sh" >"$RX4/run-all-mut.sh"
+  if [[ "$(grep -c -- '--tests-dir "\$SCRIPT_DIR"' "$RX4/run-all.sh")" -ne 1 \
+    || "$(grep -c -- '--tests-dir "\$SCRIPT_DIR"' "$RX4/run-all-mut.sh")" -ne 0 ]]; then
+    bad "W11: 配線除去変異の差し替えが当たっていない（W11 は空振りする）"
+  else
+    rm -f "$WORK/spike.seen"
+    if env -u FF_RUN_ALL_NESTED -u FF_RUN_ALL_FAST -u FF_RUN_ALL_FULL -u FF_RUN_ALL_CHANGED -u FF_RUN_ALL_ALLOW_SKIP \
+      -u FF_RUN_ALL_ELAPSED_RECORD -u FF_TIME_BUDGET_CALIBRATION_MS -u FF_RUN_ALL_TIME_BUDGET \
+      FF_RUN_ALL_ALLOW_DIRTY=1 FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 FF_GATE_RECORD=0 FF_DEV_TOOLKIT_STATE_DIR="$WORK/state" FF_RUN_ALL_JOBS=2 \
+      bash "$RX4/run-all-mut.sh" >"$WORK/rout" 2>&1; then
+      RC=0
+    else
+      RC=$?
+    fi
+    OUT="$(cat "$WORK/rout")"
+    if [[ "$RC" -ne 0 ]] && has "$OUT" "time-budget: judged=2 over=1" && ! has "$OUT" "time-budget-remeasure:"; then
+      ok "W11: 変異検出 — --tests-dir 配線を外した変異では W10 の跳ねが rc=${RC} / over=1 で赤になる"
+    else
+      bad "W11: 配線除去変異が赤にならない（rc=${RC}）"
+      printf '%s\n' "$OUT" | tail -25 | sed 's/^/    | /' >&2
+    fi
+  fi
 fi
 
 echo

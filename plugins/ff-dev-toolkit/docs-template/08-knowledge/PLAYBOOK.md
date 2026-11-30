@@ -34,9 +34,9 @@ GitHub Discussions が「人間が読むためのナラティブ（物語的記�
 | **カウンターはインクリメントのみ** | Helpful/Harmful は +1 のみ。減算・リセットはしない（`/ace-refine` の重複統合時の合算は例外）                                   |
 | **削除禁止**                       | エントリを物理的に削除しない。不要な場合は `Status: deprecated` に変更、または `/ace-refine` で `playbook/archive/` へ原文保全のうえ移動 |
 | **密度超過時は正準化 → refine → 必要なら分割** | 行数上限は**件数から導出**する（`ヘッダ行数 + 件数 × 16`。16 = 行数バジェット 15 + ブロック間の空行 1）。超過は「ファイルが大きい」ではなく「**1 エントリが太い**」の意味なので、第一対応は旧テーブル形式の正準化、次に `/ace-refine`。件数ゲートは二段（refine 目安 130 件・警告 / ブロック上限 380 件・exit 1）。分割は「同一カテゴリ内で検索語彙が明確に分岐する」ときだけ。ファイル分割だけでは Category 値が合算されるため件数ゲートは解除されない。分割レイアウトの索引 `PLAYBOOK.md` は行数監視対象外 |
-| **追記の新規性バー**               | 判定は「**読者が取る実行可能なアクションが既存エントリと同一か**」（`/ace-refine` の統合判定と同一基準）。同一なら新規追加せず `Helpful` +1。**追記件数の上限は設けない**。件数を減らせるのは archive と統合の 2 つだが、**archive の供給は「作成から閾値日数の経過 かつ（git 参照が無い または 最終参照から閾値日数の経過）かつ `helpful === 0`」**に限られるため、均衡は入口で作る（ff-dev-toolkit ADR-033） |
+| **追記の新規性バー**               | 判定は「**読者が取る実行可能なアクションが既存エントリと同一か**」（`/ace-refine` の統合判定と同一基準）。同一なら新規追加せず `Helpful` +1。**追記件数の上限は設けない**。件数の均衡は入口（新規性バー・抽象度下限）と定期 Refine（`Helpful === 0` stale・`Helpful >= 1` 休眠在庫・A〜D 卒業アーカイブおよび近似重複統合）の両面で保つ（ff-dev-toolkit ADR-033 / ff-dev-toolkit ADR-098） |
 | **追記の抽象度の下限**             | 判定は「**適用条件が固有名なしで書けるか**」（ff-dev-toolkit ADR-047）。本文（タイトル・適用条件・アクション）の固有名（Issue/PR 番号・ファイルパス・特定コマンド/API/スクリプト名）のうち、**別の名前へ置き換えても主張とアクションが成立するもの**は 1 段上の性質へ書き直す。置き換えると処方が導出できない固有名は残す。**例示としての固有名は常に残してよい**。過度な抽象化は新規性バーを逆向きに使って棄却する（下の「抽象度の下限と棄却基準」を見ること）。機械ゲートではない — `ace-abstraction-report.ts` が候補を出し、判定は `/ace-curate` の新規性バーで行う |
-| **定期 Refine**                    | 月次または件数・行数ゲート発火時に `/ace-refine` で stale アーカイブ・圧縮・統合・昇格を実行（dry-run → 承認 → 適用）。stale 閾値は**作成からの経過と最終参照からの経過の両方**に適用される（`ACE_REUSE_STALE_DAYS`）。**実施可能件数は `/ace-refine` 側で見る** — `ace-reuse-report` の候補数は `helpful === 0` で絞る前の母数 |
+| **定期 Refine**                    | 月次または件数・行数ゲート発火時に `/ace-refine` で stale・休眠在庫アーカイブ、A〜D 卒業アーカイブ、圧縮・統合・昇格を実行（dry-run → 承認 → 適用）。`Helpful === 0` の stale 閾値は作成日と最終参照日の両方に適用（`ACE_REUSE_STALE_DAYS`、既定 30 日）。`1 <= Helpful < 昇格閾値` の長期無活動在庫は最終活動日（`Date`・非キュレーション git 参照・Changelog `Helpful +1` の最新）から `ACE_HELPFUL_STALE_DAYS`（既定 90 日）以上経過し安全除外（統合先・live 参照・未反映 `domain`）に当たらないものを別枠の休眠在庫候補とし、あわせて A〜D 卒業基準（上位原則＋推論で再導出可能になった細部 A・手続き D を `> Archived: YYYY-MM-DD (graduated: A/D — 根拠)` 付きで `playbook/archive/` へ verbatim 保全）を適用する（ff-dev-toolkit ADR-098）。**実施可能件数は `/ace-refine` 側で見る** — `ace-reuse-report` の候補数は `helpful === 0` で絞る前の母数 |
 | **アーカイブの扱い**               | 退避先の `playbook/archive/`（導入先が手で作った `_archive/` も同じ扱い）配下は `ace_entry_count`・カテゴリ件数ゲート・reuse 集計の対象外。参照リンクが切れていたら archive を ID で grep して探す |
 | **Frontmatter更新**                | エントリ追加時に `version`, `updated`, `changeImpact`（minor 上げ = `medium`）, `ace_entry_count` を更新（`ace_entry_count` は live エントリ数 = archive を数えない） |
 | **コミット規則**                   | 件名 `knowledge: ACE-XXX <要約>`、カテゴリは commit body の `Categories:` 行に記録                                             |
@@ -200,7 +200,8 @@ ACE エントリ ID は **PRスコープ式** を採用する（このセクシ�
 | `Helpful >= 5`                           | 高品質エントリ。[PATTERNS.md](../03-implementation/PATTERNS.md) の「実証済みパターン（ACE 昇格）」節への蒸留昇格を検討（`/ace-refine` が実施。元エントリは active のまま残す） |
 | `Helpful >= 3, Harmful == 0`             | 良質なエントリ                             |
 | `Harmful >= 3, Helpful < Harmful`        | deprecated 候補                            |
-| `Helpful == 0, Harmful == 0`（閾値日数以上・参照が無いか最終参照が閾値以上前） | `/ace-refine` の archive 候補。archive は削除ではなく `playbook/archive/` への verbatim 保全。適用は dry-run → ユーザー承認を経る |
+| `Helpful == 0, Harmful == 0`（閾値日数以上・参照が無いか最終参照が閾値以上前） | `/ace-refine` の stale archive 候補（ff-dev-toolkit ADR-033）。archive は削除ではなく `playbook/archive/` への verbatim 保全。dry-run 審査で A〜D 卒業基準も併せて確認し、ユーザー承認を経て適用する |
+| `1 <= Helpful < 昇格閾値（既定 5）`（`Status: active`・最終活動日から 90 日以上無活動） | `/ace-refine` の休眠在庫 archive 候補（ff-dev-toolkit ADR-098）。最終活動日は `Date`・非キュレーション git 参照・Changelog `Helpful +1` の最新（`ACE_HELPFUL_STALE_DAYS`、既定 90 日）。統合先・live 文書参照・未反映 `domain` は除外し、dry-run 審査で A〜D 卒業基準（区分 A/D は `> Archived: YYYY-MM-DD (graduated: A/D — 根拠)`）を適用したうえでユーザー承認を経て `playbook/archive/` へ verbatim 保全する |
 
 ---
 
@@ -253,7 +254,7 @@ ACE エントリ ID は **PRスコープ式** を採用する（このセクシ�
 
 `check-category-size` がカテゴリ件数で止めた（または refine 目安の警告を出した）ときの手順:
 
-1. `/ace-refine` の stale アーカイブ・近似重複統合を先に尽くす
+1. `/ace-refine` の `Helpful === 0` stale アーカイブ・`Helpful >= 1` 休眠在庫 / A〜D 卒業アーカイブ（ff-dev-toolkit ADR-098）・近似重複統合を先に尽くす
 2. 残件を候補軸で分類し、**読者の次アクションが軸ごとに分かれるか**を見る
 3. 分かれる → Category 値ごとサブカテゴリ分割する（ファイルだけ分けてもゲートは合算する）
 4. 分かれない → 分割せず、ブロック上限までの余裕を使う。安易なカテゴリ再配分はしない

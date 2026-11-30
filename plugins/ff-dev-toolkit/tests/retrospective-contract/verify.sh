@@ -4,6 +4,7 @@
 # 空振り検出: 外部公開の正本不在・空・見出し変更と、metadata失敗/host-private条件/コメント等全書込み/完成本文/既承認/包括指示/env境界の各欠落は全10変異がrc=1（2026-10-29 macOS実測）。正常対照は240件pass。
 # 空振り検出: 新チェーン表記の旧表記復元（SKILL/workflow-principles/README）と規則追加時の消す規則/強制仕組み義務の削除（promotion/filing/SKILL）の全6変異を mutation-harness.sh で実測し全件 detected（rc=1）、無変異対照は286件pass（2026-11-23 macOS実測）。
 # 空振り検出: 振り返り起票 AC 境界（writing.md の行削除・post-merge 拒否削除・完了照合担当変更・仕組み変更例外削除・/retrospective ブロック改名・経路ごとの適用見出し改名・* 箇条書き配下への移動・/retrospective ブロック重複・コードフェンス包囲、filing.md の writing 参照削除・台帳書き戻し除外句削除、promotion.md の対策所在併記行削除）の赤12変異を mutation-harness.sh で実測し全件 detected（rc=1）、無害改変1変異は green-ok（rc=0）、無変異対照は295件pass（2026-11-26 macOS実測）。
+# 空振り検出: ハーネス・スリム化方針/許容範囲見送り/Keep 卒業提案（workflow-principles の 3 領域絞り・段階的削減削除、promotion.md の入口判定・Keep 卒業提案・許容範囲 mitigated 削除、SKILL.md の許容範囲 mitigated・Keep 卒業提案削除、filing.md の入口接続削除、ledger.md の Keep 卒業提案削除・旧 Keep 規定復元）の赤 10 変異を mutation-harness.sh で実測し全件 detected（rc=1）、無害コメント追記 1 変異は green-ok（rc=0）、無変異対照は 306 件 pass（2026-11-29 macOS 実測）。
 #
 # /retrospective の規定と、ワークフローチェーン記載の相互整合を静的検査する（Issue #540）。
 #
@@ -981,6 +982,38 @@ contains "$SKILL" "本スキルで扱わず、\`/ace-curate\`（または ACE Pl
 # 正規化される（較正母集団を捨てない）ことも同じ行で固定する。
 contains "$REF_EFFORT" '| `excluded_unit_mismatch` が 1 以上 |' "effort.md: 単位の食い違い（excluded_unit_mismatch）の読み方と行動がある"
 contains "$REF_EFFORT" '1d = 8h で人時へ正規化して母集団に入れている' "effort.md: 旧 d ブロックは除外でなく正規化される旨"
+
+# ── F. ハーネス・スリム化方針 / 許容範囲見送り / Keep 卒業提案 ────────────────
+section_contains "$WORKFLOW_PRINCIPLES" '### 原則4: 定型判断の即決と熟慮の起動条件' \
+  '不可逆な安全境界（C）・外部環境の非自明な罠（B）・決定論的ヘルパ' \
+  "スリム化方針: 原則 4 がハーネスの責務を 3 領域へ絞る"
+section_contains "$WORKFLOW_PRINCIPLES" '### 原則4: 定型判断の即決と熟慮の起動条件' \
+  '推論の進化に合わせて既存のものも段階的に削る' \
+  "スリム化方針: 原則 4 が既存細部対策の段階的削減を明記"
+section_contains "$REF_PROMOTION" "$PROMO_ORDER_HEADING" \
+  '推論委譲・許容範囲の入口判定' \
+  "スリム化方針: promotion.md の提案検討順が推論委譲・許容範囲の入口判定を通す"
+section_contains "$REF_PROMOTION" "$PROMO_ORDER_HEADING" \
+  '「既存の細部指示・過剰チェック・契約針を削る（卒業させる）Issue 提案」' \
+  "Keep 卒業回路: promotion.md が細部指示・過剰チェック・契約針を削る Issue 提案を明記"
+section_contains "$REF_PROMOTION" '## `mitigated`（対策済みを状態として書き戻す）' \
+  '**許容範囲（上位原則・推論委譲）による昇格見送り**:' \
+  "許容範囲見送り: promotion.md が許容範囲による昇格見送りを定義"
+section_contains "$REF_PROMOTION" '## `mitigated`（対策済みを状態として書き戻す）' \
+  '許容範囲（上位原則・推論委譲）として昇格を見送り、`Status: mitigated` へ書き戻して再提案を抑止する' \
+  "許容範囲見送り: promotion.md が mitigated 書き戻しによる再提案抑止を明記"
+section_contains "$SKILL" '### 昇格閾値と特急レーン' \
+  '許容範囲（上位原則・推論委譲）として `mitigated` へ見送り書き戻す' \
+  "許容範囲見送り: SKILL.md が許容範囲の mitigated 見送りを明記"
+section_contains "$SKILL" '### 昇格閾値と特急レーン' \
+  '不要になった細部指示・過剰チェック・契約針を削る卒業 Issue 提案' \
+  "Keep 卒業回路: SKILL.md が Keep からの卒業 Issue 提案を明記"
+preflight_contains '推論委譲・許容範囲に該当するか' \
+  "スリム化方針: filing.md の起票前確認が推論委譲・許容範囲判定へ接続"
+contains "$REF_LEDGER" '既存の細部指示・過剰チェック・契約針を削る（卒業させる）Issue 提案' \
+  "Keep 卒業回路: ledger.md が Keep の卒業 Issue 提案を明記"
+not_contains "$REF_LEDGER" '`Kind: keep` の閾値到達は Issue ではなく**定着提案**' \
+  "Keep 卒業回路: ledger.md に Issue 化を禁じる旧 Keep 規定が復元されていない"
 
 echo
 if [[ "$FAIL" -gt 0 ]]; then

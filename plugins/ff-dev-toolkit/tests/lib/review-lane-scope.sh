@@ -150,7 +150,7 @@ EOF
 #     stdout: 1 行 1 本「<perspectives>\t<経過秒>\t<置き場の worktree>」
 #     rc: 0 = 判定した（0 本を含む）/ 1 = worktree 一覧を読めない
 ff_lane_foreign_live() { # <ROOT> <ROOT_PHYS> <max_age> <pending_age>
-  local root="$1" me="$2" max="$3" pend="$4" wl line w d now claims_safe w_phys
+  local root="$1" me="$2" max="$3" pend="$4" wl line w d now claims_safe w_phys od
   now="$(date -u +%s 2>/dev/null)"
   case "$now" in '' | *[!0-9]*) return 1 ;; esac
   wl="$(git -C "$root" worktree list --porcelain 2>/dev/null)" || return 1
@@ -158,18 +158,20 @@ ff_lane_foreign_live() { # <ROOT> <ROOT_PHYS> <max_age> <pending_age>
     case "$line" in 'worktree '*) : ;; *) continue ;; esac
     w="${line#worktree }"
     [ "$(cd "$w" 2>/dev/null && pwd -P 2>/dev/null)" != "$me" ] || continue
-    d="${w}/.review-results/.review-in-flight.d"
-    [ -d "$d" ] || continue
-    [ -L "${w}/.review-results" ] && continue
-    [ -L "$d" ] && continue
-    claims_safe=0
     w_phys="$(cd "$w" 2>/dev/null && pwd -P 2>/dev/null)"
-    if ff_review_output_private "${w}/.review-results" true >/dev/null 2>&1 \
-      && ff_review_output_private "$d" >/dev/null 2>&1 \
-      && ff_review_output_marker_matches "${w}/.review-results/.multi-agent-output-owner" "$w_phys" "${w_phys}/.review-results" >/dev/null 2>&1; then
-      claims_safe=1
-    fi
-    ff_lane_visit_records "$d" ff_lane_foreign_record "$claims_safe" || return 1
+    for od in .review-results .review-results-precheck; do
+      d="${w}/${od}/.review-in-flight.d"
+      [ -d "$d" ] || continue
+      [ -L "${w}/${od}" ] && continue
+      [ -L "$d" ] && continue
+      claims_safe=0
+      if ff_review_output_private "${w}/${od}" true >/dev/null 2>&1 \
+        && ff_review_output_private "$d" >/dev/null 2>&1 \
+        && ff_review_output_marker_matches "${w}/${od}/.multi-agent-output-owner" "$w_phys" "${w_phys}/${od}" >/dev/null 2>&1; then
+        claims_safe=1
+      fi
+      ff_lane_visit_records "$d" ff_lane_foreign_record "$claims_safe" || return 1
+    done
   done <<EOF
 $wl
 EOF

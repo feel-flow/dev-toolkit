@@ -170,7 +170,7 @@ _ff_finish_security_record_cases() {
   local keep_head="$HEAD_OID"
   PR_FILES_JSON="$(jq -cn '[range(0;100) | {path: "decoy/\(.).txt"}]')"
   HEAD_OID="$(printf '%040d' 7)"
-  write_pr_json "Closes #${PRN}" '[]'
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
   HEAD_OID="$keep_head"
   run_finish "$WORK" precheck 7
   if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=missing" \
@@ -180,7 +180,7 @@ _ff_finish_security_record_cases() {
     bad "R6b: 読めない変更ファイルを該当なしへ倒している（rc=${RC}）: ${OUT} / ${ERR}"
   fi
   HEAD_OID="$(printf '%040d' 7)"
-  write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: 未確認（変更ファイルを読めない）')" '[]'
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' '- 専用セキュリティゲート: 未確認（変更ファイルを読めない）')" '[]'
   HEAD_OID="$keep_head"
   run_finish "$WORK" precheck 7
   if has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=recorded" && ! has_line "$OUT" "PRECHECK=blocked"; then
@@ -189,7 +189,7 @@ _ff_finish_security_record_cases() {
     bad "R6c: unknown の回に記録の逃げ道が無い（rc=${RC}）: ${OUT} / ${ERR}"
   fi
   HEAD_OID="$(printf '%040d' 7)"
-  write_pr_json "Closes #${PRN}" '[]'
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
   HEAD_OID="$keep_head"
   MULTI_AGENT_SECURITY_REVIEW=off run_finish "$WORK" precheck 7
   if has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_RECORD_GATE=off" && ! has_line "$OUT" "PRECHECK=blocked" \
@@ -202,7 +202,7 @@ _ff_finish_security_record_cases() {
   # 変更 0 件（API の一覧が空で、git の差分も空）は該当なしへ倒さない
   HEAD_OID="$BASE_OID"
   PR_FILES_JSON='[]'
-  write_pr_json "Closes #${PRN}" '[]'
+  PR_HEAD_REF="develop" write_pr_json "Closes #${PRN}" '[]'
   HEAD_OID="$keep_head"
   run_finish "$WORK" precheck 7
   if [ "$RC" -eq 1 ] && has_line "$OUT" "SECURITY_SENSITIVE=unknown" && has_line "$OUT" "SECURITY_UNKNOWN_REASON=PR の変更ファイルが 0 件です" \

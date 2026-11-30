@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: case 55 の待機回復検査と case 47-P の読み込み行だけを落とした隔離コピーで、両ファイルを未実行として名指す構成検査が赤になり rc=1（2026-11-29 macOS）。
 # 空振り検出: cases の読み込み（tests/lib/suite-cases.sh。Issue `#2696`）は、一覧の source 行を消す・最終行を切る・ファイルを消す・完了印だけの空ファイルにする・入れ子の読み込み行だけを消す・入れ子を空にする各変異が、隔離コピーで rc=1 と狙いの診断になる（2026-11-08 macOS / Bash 3.2 実測）。
 # 空振り検出: review-evidenceの合成共有TMPDIRで全15fixture代入の私有root境界と旧名sentinel不変を照合する。旧予測可能名への変異・入力空は赤、代入不在/0件も赤（2026-10-29 macOS実測）。
 # 空振り検出: bash-hook-batchの実登録12本は通常rc0。新guard登録だけの削除と子の引数集合0件は、いずれも登録集合assertでrc1になる（2026-10-22 macOS実測、構文rc0。期待リストの厳密一致は維持）。
@@ -14,6 +15,7 @@
 # 空振り検出: case 56（Issue `#2981` / `#2983` / `#2996`）は、一過性 EINTR の再試行（56-A / 56-A3）と恒久失敗時の警告 1 回を検査する。読み取り専用の stdout（`1</dev/null`）で逐次・並列完走と `gate-record` 書込みを確認し、警告が無ければ赤にする（56-B）。失敗 suite / 不在 suite の fail-closed 維持（56-C1 / 56-C2）と、素の `printf` に戻した場合の途中終了も検査する（56-D）。
 # 空振り検出: case 39-E〜39-I・55-L2〜55-L3（Issue `#3034`）は、未追跡計画書 `.claude/plans/*.md` のみ（日本語・空白入り名、`core.quotePath=true`、`status.showUntrackedFiles=no`、待機明け再評価含む）・外ファイル混在・非 .md / サブディレクトリ / `.md` 単体 / staged の各境界を固定し、`ff_collect_untracked_plans_only` を常時偽にする変異写し（39-I）で 2 択が消えることを本 suite 内で常時実測する（2026-11-27 macOS 実測、全 1255 件 pass）。
 # 空振り検出: case 58（Issue `#3070`、cases/tmpdir-root-guard.sh）は、一時領域配下の既定一覧・FF_RUN_ALL_CHANGED・FF_RUN_ALL_FULL の rc=3 即停止と配置/モード/変更ベース反映案内（58-A / 58-B / 58-B2）・明示引数と検査専用/試算モード（FF_RUN_ALL_SELECT_ONLY=1）の除外とオプトアウト隔離（58-G1〜G6 / 58-H2）・dirty より先の停止順（58-H1 / 58-H1b）・TMPDIR 差し替え時の /tmp 固定リスト検出（58-C2）・一時領域外の負の対照と GIT_DIR 偽装耐性（58-F1〜F3）・symlink 物理パス解決（58-C1）・末尾 / と兄弟接頭辞と大文字小文字同一性（58-E1〜E3）を固定し、ガード無効化（58-I1）・物理パス解決と -ef 照合の除去（58-I2）・ff_suite_env_isolate の unset 除去（58-I3）の 3 変異がいずれも素通り・漏れとして検出されることを本 suite 内で常時実測する（2026-11-28 macOS / Bash 3.2.57 実測）。
+# 空振り検出: case 59（Issue `#3041`、cases/wait-base-freshness.sh）は、FRESHNESS_SUITES と stale-base.sh 参照 suite 実体・SCRIPTS 登録の照合（59-0）、FF_RUN_ALL_CHANGED=1・鮮度 suite を含む既定一覧・明示鮮度 suite・非既定 base ref の待機明け（GATE_DID_WAIT=1）base 先行停止（rc=1・0 suite 実行・gate-record 不変・FETCH_HEAD 不変・git merge/rebase とモード維持再実行コマンド案内・マーカー掃除。59-A / 59-B / 59-B2 / 59-G4）、非先行通過（59-C / 59-C2）、GATE_DID_WAIT=0 の無通信・既存経路維持（59-D1 / 59-D2）、CI（GITHUB_ACTIONS=true）の非 fetch 照合（59-E1 / 59-E2）、オフライン fetch 失敗の userinfo 秘匿警告と既存ローカル参照フォールバック（59-F1 / 59-F2）、非鮮度明示引数 / FF_RELEASE_GATE_HEAD 対象外と祖先 base 前進再評価（59-G1〜G3）、同名別パス非誤判定・ローカル同名ブランチと別名 ref の解決後重複排除と完全修飾案内・カスタム refspec 逆引き・シェルメタ文字クォートと revspec 非 fetch・複数 base 同時先行とオプトアウト引継ぎ・固定 SHA 非停止保持・祖先 base 前進時の再選択後鮮度判定（59-H1〜H7）を固定し、鮮度停止無効化（59-M1）・fetch 除去（59-M2）・鮮度 suite 判定無効化（59-M3）の 3 変異がいずれも素通りとして検出されることを本 suite 内で常時実測する（2026-11-29 macOS / Bash 3.2.57 実測）。
 #
 # verify.sh — テストランナー run-all.sh 自身の回帰検証（Issue #146 / 縮小: Issue #1022）
 #
@@ -142,10 +144,12 @@
 # 使い方: bash plugins/ff-dev-toolkit/tests/run-all/verify.sh
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: /**.sh /**.bash /**SKILL.md docs-template/**.md
-# run-all-depends: tests/ hooks/ scripts/lib/
-# run-all-depends: /plugins/*/.claude-plugin/plugin.json /oss/ff-dev-toolkit/
-# run-all-depends: /scripts/* /plugins/*/scripts/* /.claude/hooks/*
+# run-all-depends: tests/ hooks/asdd-hook-gate.sh scripts/lib/ scripts/record-gate-head.sh scripts/check-merge-freshness.sh
+# run-all-not-depends: scripts/effort-report.sh 自己検証の記録を分離する理由を説明するコメント
+# run-all-not-depends: /scripts/release-dev-toolkit.sh 公開同期が渡す環境変数の背景を説明するコメント
+# run-all-not-depends: scripts/finish.sh worktree 起動・復旧案内の出力に現れるだけ
+# run-all-not-depends: scripts/multi-agent.sh 部分ゲートへの入力として複製木で合成するパス
+# run-all-not-depends: hooks/hooks.json 部分ゲートへの入力として複製木で合成するパス
 # run-all-not-depends: /README.md suite 自身の README（tests/run-all/README.md）を指すコメント
 # run-all-not-depends: /docs/04-quality/TESTING.md ランナーの案内文に出るパスの文字列を照合するだけで文書は読まない
 # run-all-not-depends: /AGENTS.md 一時リポジトリに書く probe と名簿の文字列比較だけで実物は読まない
@@ -672,22 +676,18 @@ FULL_NOTICE_HEAD='ℹ️  FF_RUN_ALL_FULL=1 の全件実行はリリース・公
 . "$TESTS_DIR/lib/suite-cases.sh"
 suite_cases_source "$SCRIPT_DIR/cases" accounting.sh
 suite_cases_source "$SCRIPT_DIR/cases" registration.sh
-suite_cases_source "$SCRIPT_DIR/cases" reintroduction-guards.sh
 suite_cases_source "$SCRIPT_DIR/cases" fast-mode.sh
 suite_cases_source "$SCRIPT_DIR/cases" parallel.sh
 suite_cases_source "$SCRIPT_DIR/cases" startup-guards.sh
+suite_cases_source "$SCRIPT_DIR/cases" startup-staleness-and-concurrency.sh
+suite_cases_source "$SCRIPT_DIR/cases" startup-wait.sh
+suite_cases_source "$SCRIPT_DIR/cases" wait-base-freshness.sh
+suite_cases_source "$SCRIPT_DIR/cases" startup-output-and-root.sh
 suite_cases_source "$SCRIPT_DIR/cases" unit-isolation.sh
-suite_cases_source "$SCRIPT_DIR/cases" cross-repo-scans.sh
+suite_cases_source "$SCRIPT_DIR/cases" elapsed-and-selection.sh
 suite_cases_source "$SCRIPT_DIR/cases" execution-contracts.sh
-# 残りの 6 本は上の cases の中から同じ関数で読む（case 35・47・53・56・58）。
+# 残りの cases は上のファイルから同じ関数で読む（case 47・53・56・58）。
 suite_cases_assert_all_sourced "$SCRIPT_DIR/cases"
-
-# 集約入口の契約は既存の hook 登録検査と同じ suite で実測する。
-if bash "$SCRIPT_DIR/bash-hook-batch.sh"; then
-  ok "Bash 集約入口が登録・出力・大入力の契約を保つ"
-else
-  bad "Bash 集約入口の回帰検証が失敗"
-fi
 
 rm -f "$RUN_GATE_RECORD"
 

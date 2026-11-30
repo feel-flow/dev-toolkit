@@ -29,7 +29,8 @@
 #     「書き込み無し」の緑へ畳まない）
 #   - コメントと heredoc 本文はデータとして落とす。語分割は引用符を保ち、引用符の外のリダイレクト
 #     演算子だけを独立した語にする（tests/lib/review-shell-lex.sh。`'s/a b/c d/'` を割らない）。
-#     `[[ … ]]` / `(( … ))` の中の `>` は比較演算子
+#     `[[ … ]]` / `(( … ))` / `$(( … ))` の中の `>` は比較演算子（算術展開内の `$(…)` やバッククォートは
+#     引き続き走査し、`$( (cmd) > f )` や `$((cmd) > f)` のコマンド置換は従来どおり走査する）
 #   - 実行形式（Mach-O / ELF）の直接実行は本文を読まない（PATH から引いた同名コマンドと同じ扱い）。
 #     `bash -n`（構文検査）は実行しないので本文を読まない
 #   - 区間先頭の `FF_REVIEW_LOCK_ACK=1` は、その区間の入れ子の走査（本文の区間）で消えない
@@ -104,6 +105,8 @@ WS_ROOT_PHYS=""
 WS_OUTPUT_DIR=".review-results"
 WS_ACK_VAR="FF_REVIEW_LOCK_ACK"
 WS_TOOLKIT_MULTI_AGENT="${BASH_SOURCE[0]%/*}/../../scripts/multi-agent.sh"
+WS_TOOLKIT_MULTI_REVIEW="${BASH_SOURCE[0]%/*}/../../scripts/multi-review.sh"
+WS_TOOLKIT_SAFE_SEGMENT=0
 RESOLVED=""
 RESOLVE_WHY=""
 VAR_TABLE=""
@@ -162,6 +165,7 @@ EOF
   WRITE_OVERRIDE=0
   VAR_TABLE=""
   WS_SUB_DEPTH=0
+  WS_IGNORE_CACHE=""
 }
 
 ws_phys_dir() { # <dir> → 物理パス（失敗は空）
@@ -675,16 +679,51 @@ resolve_target() { # <path token> → RESOLVED（物理パス）。判定不能�
 # 誤って名指しする** deny になり、利用者が ignored 免除の壊れた理由へ辿り着けない。
 WS_IGNORE_UNKNOWN=0
 WS_IGNORE_RC=""
+WS_IGNORE_CACHE=""
 ws_target_ignored() { # <phys> <そのツリーの物理パス> → 0 = ignored
-  local rc tree="${2:-$WS_ROOT_PHYS}"
+  local rc tree="${2:-$WS_ROOT_PHYS}" git_bin="${FF_WRITE_SCAN_GIT:-git}" key="" rest="" line="" cacheable=1
   WS_IGNORE_UNKNOWN=0
   WS_IGNORE_RC=""
   [ -n "$tree" ] || return 1
-  "${FF_WRITE_SCAN_GIT:-git}" -C "$tree" check-ignore -q -- "$1" >/dev/null 2>&1
+  case "${git_bin}${tree}${1}" in
+    *$'\n'* | *"$WS_RS"*) cacheable=0 ;;
+  esac
+  if [ "$cacheable" -eq 1 ]; then
+    key="${git_bin}${WS_RS}${tree}${WS_RS}${1}${WS_RS}"
+    case "$WS_IGNORE_CACHE" in
+      *"${key}"*)
+        rest="$WS_IGNORE_CACHE"
+        while [ -n "$rest" ]; do
+          case "$rest" in
+            *$'\n'*) line="${rest%%$'\n'*}"; rest="${rest#*$'\n'}" ;;
+            *) line="$rest"; rest="" ;;
+          esac
+          if [ "$line" = "${key}0" ]; then
+            return 0
+          elif [ "$line" = "${key}1" ]; then
+            return 1
+          fi
+        done
+        ;;
+    esac
+  fi
+  "$git_bin" -C "$tree" check-ignore -q -- "$1" >/dev/null 2>&1
   rc=$?
   case "$rc" in
-    0) return 0 ;;
-    1) return 1 ;;
+    0)
+      if [ "$cacheable" -eq 1 ]; then
+        WS_IGNORE_CACHE="${WS_IGNORE_CACHE:+${WS_IGNORE_CACHE}
+}${key}0"
+      fi
+      return 0
+      ;;
+    1)
+      if [ "$cacheable" -eq 1 ]; then
+        WS_IGNORE_CACHE="${WS_IGNORE_CACHE:+${WS_IGNORE_CACHE}
+}${key}1"
+      fi
+      return 1
+      ;;
     *)
       WS_IGNORE_UNKNOWN=1
       WS_IGNORE_RC="$rc"
@@ -698,7 +737,7 @@ ws_target_ignored() { # <phys> <そのツリーの物理パス> → 0 = ignored
 # worktree）は**最も深い**包含ツリーで判定する（外側のツリーから見ると入れ子は未追跡に見えるため）。
 WS_HIT_TREE=""
 ws_target_exempt() { # <phys>
-  local t best=""
+  local t best="" _od
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     ws_path_within "$1" "$t" || continue
@@ -708,7 +747,9 @@ ${WS_TREES:-$WS_ROOT_PHYS}
 EOF
   WS_HIT_TREE="$best"
   [ -n "$best" ] || return 0
-  ws_path_within "$1" "${best}/${WS_OUTPUT_DIR}" && return 0
+  for _od in ${WS_OUTPUT_DIR:-.review-results}; do
+    [ -n "$_od" ] && ws_path_within "$1" "${best}/${_od}" && return 0
+  done
   ws_target_ignored "$1" "$best" && return 0
   return 1
 }
@@ -853,36 +894,111 @@ is_interp_head() { # <basename>
 # `2>&1` `>&2` `&>` は除く）/ 改行。引用符の内側と `$(…)` / バッククォートの内側では割らない。
 ws_split_segments() { ff_lex_segments "$@"; }
 
-# `$(…)` とバッククォートの本文を 1 行 1 件で取り出す（入れ子は外側だけ）
+# `$(…)` とバッククォートの本文を 1 行 1 件で取り出す（入れ子は外側だけ）。
+# 算術展開 `$(( … ))`（閉じ `))` まで括弧深さが 2 以上を保つ形）はコマンド置換として出さず、
+# 内側に入れ子になった `$(…)` / バッククォートだけを再帰的に取り出す。
+# `$( (cmd) > f )` や `$((cmd) > f)`（途中で深さが 1 へ落ちる形）はコマンド置換として取り出す。
 ws_extract_substs() { # <区間>
   printf '%s\n' "$1" | LC_ALL=C "${FF_LEX_AWK:-awk}" '
-    {
-      s = $0; n = length(s); depth = 0; body = ""; q = ""; iq = ""
+    function arith_end(str, start,   j, len, ad, ch, nxt, qq, qsp, qat) {
+      len = length(str); ad = 2; qq = ""; qsp = 0
+      for (j = start; j <= len; j++) {
+        ch = substr(str, j, 1); nxt = substr(str, j + 1, 1)
+        if (qq != "") {
+          if (qq == "\047") {
+            if (ch == "\047") qq = ""
+            continue
+          }
+          if (ch == "\\") { j++; continue }
+          # 二重引用符の中の $(...) はコードへ戻す（ff_lex_tokens と同じスタック規則）。
+          # 戻さないと "$(echo "))" ; cmd)" の内側引用符が外側の " を閉じて早期終端する。
+          if (qq == "\"" && ch == "$" && nxt == "(") {
+            qsp++; qat[qsp] = ad; qq = ""; ad++; j++; continue
+          }
+          if (ch == qq) qq = ""
+          continue
+        }
+        if (ch == "\\") { j++; continue }
+        if (ch == "\047" || ch == "\"" || ch == "`") { qq = ch; continue }
+        if (ch == "(") ad++
+        else if (ch == ")") {
+          ad--
+          if (qsp > 0 && ad == qat[qsp]) { qq = "\""; qsp--; continue }
+          if (ad == 1) {
+            if (qsp == 0 && nxt == ")") return j + 1
+            return 0
+          }
+          if (ad <= 0) return 0
+        }
+      }
+      return 0
+    }
+    function scan_str(str, strict,   i, n, c, nx, depth, body, q, iq, iqsp, iqat, ae) {
+      n = length(str); depth = 0; body = ""; q = ""; iq = ""; iqsp = 0
       for (i = 1; i <= n; i++) {
-        c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+        c = substr(str, i, 1); nx = substr(str, i + 1, 1)
         # 本文の中の引用符で囲まれた括弧は数えない（awk / sed のプログラムを引数に取る置換）
         if (depth > 0 && iq != "") {
           body = body c
-          if (c == "\\" && iq == "\"") { body = body nx; i++ }
-          else if (c == iq) iq = ""
+          if (iq == "\047") {
+            if (c == "\047") iq = ""
+            continue
+          }
+          if (c == "\\") { body = body nx; i++; continue }
+          if (iq == "\"" && c == "$" && nx == "(") {
+            iqsp++; iqat[iqsp] = depth; iq = ""; depth++; body = body nx; i++; continue
+          }
+          if (c == iq) iq = ""
           continue
         }
         if (depth > 0 && (c == "\047" || c == "\"")) { iq = c; body = body c; continue }
         if (depth > 0 && c == "\\") { body = body c nx; i++; continue }
         if (depth == 0) {
+          if (q == "\047") {
+            if (c == "\047") q = ""
+            continue
+          }
           if (c == "\\") { i++; continue }
-          if (c == "\047" && q == "") { q = c; continue }
-          if (c == "\047" && q == c) { q = ""; continue }
-          if (q != "") continue
-          if (c == "$" && nx == "(") { depth = 1; body = ""; i++; continue }
-          if (c == "`") { body = ""; i++; while (i <= n && substr(s, i, 1) != "`") { body = body substr(s, i, 1); i++ } print body; continue }
+          if (q == "\"") {
+            if (c == "\"") { q = ""; continue }
+          } else {
+            if (c == "\047" || c == "\"") { q = c; continue }
+          }
+          if (c == "$" && nx == "(") {
+            if (substr(str, i + 2, 1) == "(") {
+              ae = arith_end(str, i + 3)
+              if (ae > 0) {
+                scan_str(substr(str, i + 3, ae - i - 4), 1)
+                i = ae
+                continue
+              }
+            }
+            depth = 1; body = ""; iq = ""; iqsp = 0; i++; continue
+          }
+          if (c == "`") {
+            body = ""; i++
+            while (i <= n && substr(str, i, 1) != "`") {
+              if (substr(str, i, 1) == "\\" && i < n) { body = body substr(str, i, 2); i += 2; continue }
+              body = body substr(str, i, 1); i++
+            }
+            if (strict && i > n) { print "(" body } else { print body }
+            continue
+          }
           continue
         }
         if (c == "(") depth++
-        else if (c == ")") { depth--; if (depth == 0) { print body; continue } }
+        else if (c == ")") {
+          depth--
+          if (iqsp > 0 && depth == iqat[iqsp]) { iq = "\""; iqsp--; body = body c; continue }
+          if (depth == 0) { print body; continue }
+        }
         body = body c
       }
+      # 算術展開の内側など既に開閉が一致している断片で未閉が残った場合は、
+      # 黙って捨てず入れ子走査へ渡して fail-closed で止める
+      if (strict && depth > 0) { print "(" body }
     }
+    { scan_str($0, 0) }
   '
 }
 
@@ -1335,6 +1451,15 @@ ws_is_toolkit_multi_agent() { # <resolved_script_path>
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   [ "$1" -ef "$WS_TOOLKIT_MULTI_AGENT" ]
 }
+ws_is_toolkit_multi_review() { # <resolved_script_path>
+  [ -n "$1" ] || return 1
+  [ -f "$WS_TOOLKIT_MULTI_REVIEW" ] && [ ! -L "$WS_TOOLKIT_MULTI_REVIEW" ] || return 1
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  [ "$1" -ef "$WS_TOOLKIT_MULTI_REVIEW" ]
+}
+ws_is_toolkit_review_script() { # <resolved_script_path>
+  ws_is_toolkit_multi_agent "$1" || ws_is_toolkit_multi_review "$1"
+}
 ws_has_unquoted_word_split() { # <raw_token> → 0=引用符外に展開/語分割メタ文字あり, 1=なし
   local s="$1" i=0 len ch q="" esc=0
   len="${#s}"
@@ -1363,10 +1488,10 @@ ws_has_unquoted_word_split() { # <raw_token> → 0=引用符外に展開/語分�
   done
   return 1
 }
-ws_judge_toolkit_extract_output() { # <raw_out_arg> <no_tilde:0|1> → 0=hit(deny), 1=safe
-  local prev_nt="${WS_NO_TILDE:-0}" rc=0
+ws_judge_toolkit_extract_output() { # <raw_out_arg> <no_tilde:0|1> [label] → 0=hit(deny), 1=safe
+  local prev_nt="${WS_NO_TILDE:-0}" rc=0 label="${3:-multi-agent.sh --extract-subagent-response の --output-file}"
   WS_NO_TILDE="$2"
-  judge_target "$1" "multi-agent.sh --extract-subagent-response の --output-file"
+  judge_target "$1" "$label"
   rc=$?
   WS_NO_TILDE="$prev_nt"
   return "$rc"
@@ -1447,14 +1572,14 @@ ws_judge_toolkit_extract() { # <script_args...> → 0=hit(deny), 1=safe(allow), 
         ws_judge_toolkit_extract_output "$out_arg" 1 && return 0
         seen_out=$((seen_out + 1))
         ;;
-      --task | --wrapper-route | --invocation-display)
+      --task | --wrapper-route | --invocation-display | --route)
         if [ "$#" -lt 1 ]; then
           undeterminable "multi-agent.sh ${u} の引数が不足している"
           return $?
         fi
         shift
         ;;
-      --task=* | --wrapper-route=* | --invocation-display=*)
+      --task=* | --wrapper-route=* | --invocation-display=* | --route=*)
         :
         ;;
       *)
@@ -1467,6 +1592,144 @@ ws_judge_toolkit_extract() { # <script_args...> → 0=hit(deny), 1=safe(allow), 
     undeterminable "multi-agent.sh --extract-subagent-response の必須引数が不足または重複している（src=${seen_src}, out=${seen_out}）"
     return $?
   fi
+  [ "${WS_ALLOW_TKSAFE:-0}" -eq 1 ] && WS_TOOLKIT_SAFE_SEGMENT=1
+  return 1
+}
+
+# ツールキット自身の multi-agent.sh（review タスク）/ multi-review.sh の起動・--resume 再実行を
+# 本文全文の字句解析へ落とさずに高速・厳格判定する（抽出と再実行の複合呼び出しの timeout / deny 回帰防止）。
+# --output-dir と --config / MULTI_AGENT_CONFIG は早期 return 2 より前に全引数で必ず検査する。
+ws_judge_toolkit_review_rerun() { # <script_args...> → 0=hit(deny), 1=safe(allow), 2=not-handled
+  local tok u next_val out_arg no_tilde=0 pos_count=0 seen_output_dir=0 seen_config=0
+  local _ws_pre_expect=""
+  for tok in "$@"; do
+    u="$(unquote1 "$tok")"
+    case "$u" in
+      --extract-subagent-response | --extract-subagent-response=*) return 2 ;;
+    esac
+  done
+  for tok in "$@"; do
+    if ws_has_unquoted_word_split "$tok"; then
+      undeterminable "multi-agent.sh / multi-review.sh の引数に非クォートの展開があり出力先を判定できない（${tok}）"
+      return $?
+    fi
+  done
+  # 未知フラグ・他タスクで return 2 へ抜ける前に、全引数の --output-dir と --config を必ず検査する。
+  # （先に抜けると ws_judge_file_program の WS_IN_FILE=1 側へ落ち、作業ツリー内 --output-dir を逃す）
+  for tok in "$@"; do
+    u="$(ws_expand_shell_word "$tok" 1 0 2>/dev/null)" || u="$(unquote1 "$tok")"
+    if [ "$_ws_pre_expect" = "output-dir" ]; then
+      _ws_pre_expect=""
+      case "$u" in '' | -*)
+        undeterminable "multi-agent.sh --output-dir の値が不正（${tok}）"
+        return $? ;;
+      esac
+      out_arg="$tok"
+      no_tilde=0
+      case "$out_arg" in
+        \"* | \'* | \\*) no_tilde=1 ;;
+      esac
+      ws_judge_toolkit_extract_output "$out_arg" "$no_tilde" "multi-agent.sh / multi-review.sh の --output-dir" && return 0
+      seen_output_dir=$((seen_output_dir + 1))
+      continue
+    elif [ "$_ws_pre_expect" = "skip" ]; then
+      _ws_pre_expect=""
+      continue
+    fi
+    case "$u" in
+      --output-dir)
+        _ws_pre_expect="output-dir"
+        ;;
+      --output-dir=?*)
+        case "$tok" in
+          \"--output-dir=*\") out_arg="\"${tok#\"--output-dir=}" ;;
+          \'--output-dir=*\') out_arg="'${tok#\'--output-dir=}" ;;
+          --output-dir=*) out_arg="${tok#--output-dir=}" ;;
+          *) out_arg="${u#--output-dir=}" ;;
+        esac
+        ws_judge_toolkit_extract_output "$out_arg" 1 "multi-agent.sh / multi-review.sh の --output-dir" && return 0
+        seen_output_dir=$((seen_output_dir + 1))
+        ;;
+      --config)
+        seen_config=1
+        _ws_pre_expect="skip"
+        ;;
+      --config=*)
+        seen_config=1
+        ;;
+      --task | --mode | --strategy | --cli | --exclude-cli | --perspective | --exclude-perspective | \
+      --require-prior-review | --continue-review | --base | --timeout | --github-input | \
+      --wrapper-route | --invocation-display | --route | --description | --review-ac-issue | --review-ac-repo)
+        _ws_pre_expect="skip"
+        ;;
+    esac
+  done
+  if [ "$_ws_pre_expect" = "output-dir" ]; then
+    undeterminable "multi-agent.sh --output-dir の引数が不足している"
+    return $?
+  fi
+  if [ "$seen_output_dir" -eq 0 ]; then
+    if [ "$seen_config" -eq 1 ] || [ "${WS_SEG_HAS_MA_CONFIG:-0}" -eq 1 ] || [ -n "${MULTI_AGENT_CONFIG:-}" ]; then
+      undeterminable "multi-agent.sh / multi-review.sh に --config または MULTI_AGENT_CONFIG が指定され --output-dir が明示されていないため出力先を判定できない"
+      return $?
+    fi
+    case "
+${VAR_TABLE:-}" in
+      *"
+MULTI_AGENT_CONFIG="*)
+        undeterminable "multi-agent.sh / multi-review.sh の前に MULTI_AGENT_CONFIG が代入され --output-dir が明示されていないため出力先を判定できない"
+        return $?
+        ;;
+    esac
+  fi
+  while [ "$#" -gt 0 ]; do
+    tok="$1"
+    shift
+    u="$(unquote1 "$tok")"
+    case "$u" in
+      --task)
+        [ "$#" -ge 1 ] || return 2
+        next_val="$(unquote1 "$1")"
+        [ "$next_val" = "review" ] || return 2
+        shift
+        ;;
+      --task=review) : ;;
+      --task=*) return 2 ;;
+      --output-dir)
+        [ "$#" -ge 1 ] || return 2
+        shift
+        ;;
+      --output-dir=?*) : ;;
+      --config | --mode | --strategy | --cli | --exclude-cli | --perspective | --exclude-perspective | \
+      --require-prior-review | --continue-review | --base | --timeout | --github-input | \
+      --wrapper-route | --invocation-display | --route | --description | --review-ac-issue | --review-ac-repo)
+        [ "$#" -ge 1 ] || return 2
+        shift
+        ;;
+      --config=* | --mode=* | --strategy=* | --cli=* | --exclude-cli=* | --perspective=* | --exclude-perspective=* | \
+      --require-prior-review=* | --continue-review=* | --base=* | --timeout=* | --github-input=* | \
+      --wrapper-route=* | --invocation-display=* | --route=* | --delegate-to-host=* | --archive-only=* | \
+      --description=* | --review-ac-issue=* | --review-ac-repo=*)
+        :
+        ;;
+      --parallel | --sequential | --evidence | --staged | --resume | --retry-exhausted | --fresh | \
+      --delegate-to-host | --allow-html-entities | --dry-run | --print-reviewers | --list-perspectives | \
+      --archive-only | --review-ac-auto | --review-ac-no-auto | --help | -h)
+        :
+        ;;
+      [1-9]*)
+        case "$u" in
+          *[!0-9]*) return 2 ;;
+        esac
+        pos_count=$((pos_count + 1))
+        [ "$pos_count" -le 1 ] || return 2
+        ;;
+      *)
+        return 2
+        ;;
+    esac
+  done
+  [ "${WS_ALLOW_TKSAFE:-0}" -eq 1 ] && WS_TOOLKIT_SAFE_SEGMENT=1
   return 1
 }
 
@@ -1585,7 +1848,7 @@ judge_interpreter() {
         return $?
       fi
       if [ -f "$RESOLVED" ] && [ -r "$RESOLVED" ]; then
-        if [ "$lang" = "sh" ] && [ "$hb" != "source" ] && [ "$hb" != "." ] && ws_is_toolkit_multi_agent "$RESOLVED"; then
+        if [ "$lang" = "sh" ] && [ "$hb" != "source" ] && [ "$hb" != "." ] && ws_is_toolkit_review_script "$RESOLVED"; then
           local _ws_sh_skip=0 _ws_sh_found=0 _ws_sh_a _ws_sh_args=() _ws_ext_rc
           for _ws_sh_a in "$@"; do
             if [ "$_ws_sh_found" -eq 1 ]; then
@@ -1604,11 +1867,26 @@ judge_interpreter() {
               *) _ws_sh_found=1 ;;
             esac
           done
-          if [ "$_ws_sh_found" -eq 1 ] && [ "${#_ws_sh_args[@]}" -gt 0 ]; then
-            ws_judge_toolkit_extract "${_ws_sh_args[@]}"
-            _ws_ext_rc=$?
-            [ "$_ws_ext_rc" -ne 2 ] && return "$_ws_ext_rc"
+          if [ "$_ws_sh_found" -eq 1 ]; then
+            if [ "${#_ws_sh_args[@]}" -gt 0 ]; then
+              ws_judge_toolkit_extract "${_ws_sh_args[@]}"
+              _ws_ext_rc=$?
+              [ "$_ws_ext_rc" -ne 2 ] && return "$_ws_ext_rc"
+              ws_judge_toolkit_review_rerun "${_ws_sh_args[@]}"
+              _ws_ext_rc=$?
+              [ "$_ws_ext_rc" -ne 2 ] && return "$_ws_ext_rc"
+            else
+              ws_judge_toolkit_review_rerun
+              _ws_ext_rc=$?
+              [ "$_ws_ext_rc" -ne 2 ] && return "$_ws_ext_rc"
+            fi
           fi
+        fi
+        # 最上位区間の先頭に ACK（FF_GATE_IN_FLIGHT_ACK=1 / FF_REVIEW_LOCK_ACK=1）が付いたスクリプト起動は
+        # ツールキット安全判定を通した後で 256 KiB の本文走査を省略する（source / . は基準ディレクトリ変更の
+        # 可能性があるため除外。後続区間の未 ACK 書き込みは ws_scan_code が引き続き検査する）。
+        if [ "${WS_SEG_OVR:-0}" -eq 1 ] && [ "$depth" -eq 0 ] && [ "$hb" != "source" ] && [ "$hb" != "." ]; then
+          return 0
         fi
         prog="$(LC_ALL=C head -c 262144 "$RESOLVED" 2>/dev/null)"
         src="file"
@@ -1702,7 +1980,7 @@ ws_dynamic_segment_is_safe() { # <字句解析済みの語...>
 
 ws_scan_segment_body() {
   local seg="$1" depth="$2" toks n i tok t target inq hb head seg_override=0 a body lexed wrap="" lrc ws_hcount ws_ht ws_hi ws_producer="" ws_ops=0 ws_j=0 ws_heredoc_at=-1 ws_stdin_after=0 ws_k=0
-  local WS_DYNAMIC_CONTEXT="${WS_DYNAMIC_CONTEXT:-unknown}"
+  local WS_DYNAMIC_CONTEXT="${WS_DYNAMIC_CONTEXT:-unknown}" seg_dyn_safe=1 seg_has_subst=0 WS_ALLOW_TKSAFE=0 WS_SEG_HAS_MA_CONFIG=0
   # 語分割は引用符を保つ（`'s/a b/c d/'` を 1 語のまま扱う。Issue `#1868`）。引用符の外の
   # リダイレクト演算子は独立した語として切り出されるので、`hi>f` / `2>/dev/null` も同じ形で読める。
   # 字句解析に失敗した区間（引用符が閉じない）は断片を書き込み先として名指ししないよう、
@@ -1734,17 +2012,26 @@ EOF
   [ "$n" -gt 0 ] || { ws_fail "字句解析器が語を返さない"; return 0; }
   # 同じ区間の引数評価が変数を変えうる。書き込み先の判定より先に語の構文を照合し、
   # 解決を許すのは、値を読み取るだけの形に限る。
-  if [ "$WS_DYNAMIC_CONTEXT" != unknown ] && ! ws_dynamic_segment_is_safe "${toks[@]}"; then
+  if ! ws_dynamic_segment_is_safe "${toks[@]}"; then
+    seg_dyn_safe=0
     WS_DYNAMIC_CONTEXT=unknown
   fi
-  # a) `$(…)` / バッククォートの本文はサブシェルとして先に走査する
-  body="$(ws_extract_substs "$seg")" || { ws_fail "置換の本文の切り出し（awk）が失敗"; return 0; }
-  while IFS= read -r a; do
-    [ -n "$a" ] || continue
-    if ws_scan_nested "$a" $((depth + 1)); then return 0; fi
-  done <<EOF
+  # a) `$(…)` / バッククォートの本文はサブシェルとして先に走査する（含まない区間は awk 起動を省く）
+  case "$seg" in
+    *'$('* | *'`'*)
+      body="$(ws_extract_substs "$seg")" || { ws_fail "置換の本文の切り出し（awk）が失敗"; return 0; }
+      while IFS= read -r a; do
+        [ -n "$a" ] || continue
+        seg_has_subst=1
+        if ws_scan_nested "$a" $((depth + 1)); then return 0; fi
+      done <<EOF
 $body
 EOF
+      ;;
+  esac
+  # 最上位・副作用なし・置換なしの区間だけが、ツールキット高速免除の通過後に
+  # 動的変数コンテキストの維持（WS_TOOLKIT_SAFE_SEGMENT=1）を親へ返せる。
+  [ "$depth" -eq 0 ] && [ "$seg_dyn_safe" -eq 1 ] && [ "$seg_has_subst" -eq 0 ] && WS_ALLOW_TKSAFE=1
   # b) 前置き（グループ括弧・制御語・環境代入・ラッパ）を剥がし、区間先頭の override を確定する
   while [ "$n" -gt 0 ]; do
     case "${toks[$((n - 1))]}" in
@@ -1779,6 +2066,9 @@ EOF
         if [ "${toks[$i]}" = "${WS_ACK_VAR:-FF_REVIEW_LOCK_ACK}=1" ]; then
           seg_override=1
         fi
+        case "${toks[$i]}" in
+          MULTI_AGENT_CONFIG=?*) WS_SEG_HAS_MA_CONFIG=1 ;;
+        esac
         i=$((i + 1))
         ;;
       -*)
@@ -2293,11 +2583,17 @@ EOF
             esac
             ;;
         esac
-        if ws_is_toolkit_multi_agent "$RESOLVED"; then
+        if ws_is_toolkit_review_script "$RESOLVED"; then
           local _ws_ext_rc2
           ws_judge_toolkit_extract "$@"
           _ws_ext_rc2=$?
           [ "$_ws_ext_rc2" -ne 2 ] && return "$_ws_ext_rc2"
+          ws_judge_toolkit_review_rerun "$@"
+          _ws_ext_rc2=$?
+          [ "$_ws_ext_rc2" -ne 2 ] && return "$_ws_ext_rc2"
+        fi
+        if [ "${WS_SEG_OVR:-0}" -eq 1 ] && [ "$depth" -eq 0 ]; then
+          return 0
         fi
         ws_judge_file_program "$hb" "$lang2" "$(LC_ALL=C head -c 262144 "$RESOLVED" 2>/dev/null)" "$RESOLVED" "$depth"
         return $?
@@ -2314,9 +2610,10 @@ EOF
 # 入れ子（`bash -c '…'` / sh の heredoc 本文 / `$(…)`）は自分で heredoc を落とし、cd と変数の
 # 状態を親へ漏らさない。<生の本文> <深さ> → 0 = hit
 ws_scan_nested() {
-  local raw="$1" depth="$2" code rc base_saved vars_saved state_saved bodies_saved sub_saved lrc
-  base_saved="$WRITE_BASE"; vars_saved="$VAR_TABLE"; sub_saved="$WS_SUB_DEPTH"
+  local raw="$1" depth="$2" code rc base_saved vars_saved state_saved bodies_saved sub_saved tksafe_saved lrc
+  base_saved="$WRITE_BASE"; vars_saved="$VAR_TABLE"; sub_saved="$WS_SUB_DEPTH"; tksafe_saved="${WS_TOOLKIT_SAFE_SEGMENT:-0}"
   state_saved="$HEREDOC_STATE"; bodies_saved="$HEREDOC_BODIES"
+  WS_TOOLKIT_SAFE_SEGMENT=0
   # コメントと heredoc 本文は実行されないデータ（Issue `#1760`）。引用符・算術式を認識する字句解析
   # （tests/lib/review-shell-lex.sh）で落とす: `echo "# x" > f` / `${x#foo} > f` の書き込みは残り、
   # 引用符の中の `<<` を opener と誤認しない。字句解析が使えない・失敗した回は、断片を判定に
@@ -2329,13 +2626,22 @@ ws_scan_nested() {
     lrc=$?
     case "$lrc" in
       0)
-        # 本文の取り出しの失敗を「本文が空」へ畳まない（heredoc のプログラムが空として通る）
-        if ! HEREDOC_BODIES="$(ff_lex_bodies "$raw")"; then
-          HEREDOC_BODIES=""
-          HEREDOC_STATE=unavailable
-        else
-          HEREDOC_STATE=ok
-        fi
+        # 本文の取り出しの失敗を「本文が空」へ畳まない（heredoc のプログラムが空として通る）。
+        # `<<` を含まない本文では heredoc が存在しないため ff_lex_bodies の awk 起動を省略する。
+        case "$raw" in
+          *'<<'*)
+            if ! HEREDOC_BODIES="$(ff_lex_bodies "$raw")"; then
+              HEREDOC_BODIES=""
+              HEREDOC_STATE=unavailable
+            else
+              HEREDOC_STATE=ok
+            fi
+            ;;
+          *)
+            HEREDOC_BODIES=""
+            HEREDOC_STATE=ok
+            ;;
+        esac
         ;;
       13) HEREDOC_STATE=unterminated; code="$raw" ;;
       12)
@@ -2350,7 +2656,7 @@ ws_scan_nested() {
           undeterminable "字句解析に失敗（入れ子の本文の引用符・コマンド置換が閉じていない）"
           lrc=$?
         fi
-        WRITE_BASE="$base_saved"; VAR_TABLE="$vars_saved"; WS_SUB_DEPTH="$sub_saved"
+        WRITE_BASE="$base_saved"; VAR_TABLE="$vars_saved"; WS_SUB_DEPTH="$sub_saved"; WS_TOOLKIT_SAFE_SEGMENT="$tksafe_saved"
         HEREDOC_STATE="$state_saved"; HEREDOC_BODIES="$bodies_saved"
         return $lrc
         ;;
@@ -2360,7 +2666,7 @@ ws_scan_nested() {
   WS_SUB_DEPTH=0
   ws_scan_code "$code" "$depth"
   rc=$?
-  WRITE_BASE="$base_saved"; VAR_TABLE="$vars_saved"; WS_SUB_DEPTH="$sub_saved"
+  WRITE_BASE="$base_saved"; VAR_TABLE="$vars_saved"; WS_SUB_DEPTH="$sub_saved"; WS_TOOLKIT_SAFE_SEGMENT="$tksafe_saved"
   HEREDOC_STATE="$state_saved"; HEREDOC_BODIES="$bodies_saved"
   return $rc
 }
@@ -2426,6 +2732,7 @@ ws_scan_code() { # <heredoc 除去後の本文> <深さ> → 0 = hit
         ;;
     esac
     if ! record_assignment "$trimmed"; then
+      WS_TOOLKIT_SAFE_SEGMENT=0
       if scan_segment "$trimmed" "$depth"; then
         # 区間先頭の override が付いた書き込みは通す（その区間だけ）。走査は続け、
         # override の無い書き込みが後ろにあれば止める
@@ -2439,7 +2746,7 @@ ws_scan_code() { # <heredoc 除去後の本文> <深さ> → 0 = hit
         fi
       fi
       if [ "$WS_DYNAMIC_CONTEXT" != unknown ]; then
-        if ws_keeps_dynamic_context "$trimmed"; then WS_DYNAMIC_CONTEXT=known; else WS_DYNAMIC_CONTEXT=unknown; fi
+        if [ "${WS_TOOLKIT_SAFE_SEGMENT:-0}" -eq 1 ] || ws_keeps_dynamic_context "$trimmed"; then WS_DYNAMIC_CONTEXT=known; else WS_DYNAMIC_CONTEXT=unknown; fi
       fi
     fi
     # パイプ（`x | cd d`）・background（`cd d &`）の区間はサブシェルで走るので cd と代入は親へ
@@ -2483,6 +2790,7 @@ ff_write_scan() { # <生コマンド> <HEREDOC_STATE> <HEREDOC_CODE> <HEREDOC_BO
   WS_IN_FILE=0
   WS_HEREDOC_N=0
   WS_HEREDOC_TARGET=""
+  WS_IGNORE_CACHE=""
   # heredoc ヘルパを読めなかった回（hook 側の判定が unavailable）は従来どおり判定不能へ倒す。
   # それ以外は生コマンドからコメントを落としてから heredoc を解き直す（コメント中の `<<` を
   # opener と誤認して「未終端」へ倒さない）。

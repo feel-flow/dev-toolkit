@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出: Refs 継続報告・push 直後の head 待機・checks 無し鮮度赤案内（refs-effort-head-sync-cases.sh の RE1〜RE8 / HS1〜HS6 / SF1〜SF2 計 23 件、レビュー反映後対照 636/0。初回対照 627/0 にて単独変異 4 種［drop-refs-report 617/10、drop-refs-closed 626/1、drop-head-sync 625/2、drop-fresh-checks 626/1、現在は refs/head 関数を finish-precheck-refs-and-head.sh へ分離］は全件赤、SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
+# 空振り検出: 同じ Issue を参照する別の open PR の一覧出力（other-open-prs-cases.sh の OP0〜OP9 計 13 件、対照 612/0）。finish-precheck-other-open-prs.sh の単独変異 4 種（fail-as-none / drop-self-exclude / drop-fence-skip / drop-trunc-unverified）は全件赤（SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 別 worktree 保持時の MERGE_COMMAND 1 コマンド化と /merge-cleanup 案内（Issue `#3025`、U6b/E1/E1a/E2/E4/E4c/E4d/M10/P1/P2/P3）。初回対照 583/0 での構文妥当な単独変異 6 種（keep-delete-branch-when-held 541/4、embed-bash-c-tail 539/6、drop-merge-cleanup-note 541/4、emit-note-on-protected 580/3、empty-e4-matrix 561/1 の red 5 件全 detected + benign-comment-control 583/0 の green-ok 1 件）に加え、レビュー反映後の対照 597/0 で追加 3 種（drop-skip-hooks-validation 596/1、drop-cleanup-lease-flag 594/3、drop-direct-lease-flag 596/1）も全 detected（計 9 種: detected 8 / green-ok 1 / SURVIVED 0 / FALSE-POSITIVE 0 / NOT-APPLIED 0、2026-11-26 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: PR 作成前の専用セキュリティゲート記録確認（Issue `#2875`、security-record-cases.sh の R9〜R14 20 件）とクロスモデル未実施時の再プローブ記録検査（Issue `#2893`、cross-model-reprobe-cases.sh の CM 43 件）を足した対照は 588/0。単独変異 7 種は、security-record の missing を rc 0 へ倒す 579/9（R9/R10×5/R11/R12a/R12c）、usage から security-record を消す 587/1（R14）、再プローブ鮮度比較を -ge へ緩める 586/2（CM4 の UTC/JST 同一秒）、複数再プローブ行で最大時刻でなく先頭行のみを採る 587/1（CM6a）、head 時刻不明を fresh で通す 587/1（CM7a）、REVIEW_INFRA_FAILURE の識別子境界を外す 587/1（CM1）、先着停止理由を上書きする 587/1（CM8）で全件赤（SURVIVED 0、2026-11-22 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 未チェックと未記入の同時案内（Issue `#2874`）。対照は 511/0。同時案内の分岐を `if false` にすると 508/3、`EFFORT_ACTUAL_MISSING_COUNT` の出力行を消すと 503/8、close-issue の「未チェックなら precheck は 1 回で止まる」を別の文へ変えると 510/1（2026-11-21 Linux 実測、Bash 5.2.37、gawk 5.3.2。変異表は mutation-harness、対照の bash 構文は通り、3 件とも赤）。
@@ -79,7 +81,7 @@
 # run-all-depends: scripts/knowledge-commit.sh scripts/merge-cleanup.sh scripts/review-route.sh scripts/update-version-claim.sh scripts/check-version-claims.sh scripts/check-shebang-cr.sh
 # run-all-depends: scripts/lib/ scripts/decision-tree/route.sh scripts/decision-tree/tree.tsv .claude-plugin/plugin.json
 # run-all-depends: skills/**/SKILL.md skills/close-issue/references/merge-gate.md
-# run-all-depends: hooks/guard-exit-code.sh hooks/asdd-hook-gate.sh tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh
+# run-all-depends: hooks/guard-exit-code.sh hooks/guard-effort-actual.sh hooks/asdd-hook-gate.sh tests/lib/git-fixture.sh tests/lib/adapter-env-isolation.sh
 # run-all-not-depends: tests/run-all.sh record-gate-head.sh へ渡す gate 名（fixture の中の名前）
 # run-all-not-depends: hooks/hooks.json 変更分類へ渡すパスの文字列（読まない）
 # run-all-not-depends: /docs/08-knowledge/OBSERVATIONS.md fixture リポジトリの中のパス
@@ -99,6 +101,8 @@ unset FF_MERGE_CLEANUP_PROTECT_BRANCHES FF_MERGE_CLEANUP_IGNORE_PATHS FF_MERGE_C
   FF_MERGE_CLEANUP_TRANSCRIPTS FF_MERGE_CLEANUP_PROJECTS_DIR FF_MERGE_CLEANUP_TRANSCRIPT_ARCHIVE_DIR CLAUDE_CONFIG_DIR
 # 専用セキュリティゲートの記録（Issue `#2684` / `#2875`）も同じく導入先の設定で動く。分類・base 解決の設定を隔離する
 unset MULTI_AGENT_SECURITY_GLOB MULTI_AGENT_SECURITY_GLOB_EXTRA MULTI_AGENT_SECURITY_REVIEW MULTI_AGENT_CONFIG WORKFLOW_TIER_BASE
+# push 直後の head 待機設定も開発者環境から隔離する
+unset FF_PRECHECK_HEAD_WAIT_ATTEMPTS FF_PRECHECK_HEAD_WAIT_INTERVAL
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
@@ -552,6 +556,23 @@ case "$1 $2" in
       cat "$STUB_MERGEABLE_SEQ_DIR/${seq_n}.json"
       exit 0
     fi
+    if [ -n "${STUB_PR_SEQ_DIR:-}" ] && [ "${5:-}" != "statusCheckRollup" ] && [ "${5:-}" != "mergeable,mergeStateStatus" ]; then
+      seq_n=0
+      [ -f "$STUB_PR_SEQ_DIR/count" ] && seq_n="$(cat "$STUB_PR_SEQ_DIR/count")"
+      seq_n=$((seq_n + 1))
+      printf '%s\n' "$seq_n" >"$STUB_PR_SEQ_DIR/count"
+      if [ -f "$STUB_PR_SEQ_DIR/${seq_n}.fail" ]; then
+        cat "$STUB_PR_SEQ_DIR/${seq_n}.fail" >&2
+        exit 1
+      fi
+      if [ -f "$STUB_PR_SEQ_DIR/${seq_n}.hook" ]; then
+        bash "$STUB_PR_SEQ_DIR/${seq_n}.hook" >/dev/null 2>&1 || true
+      fi
+      if [ -f "$STUB_PR_SEQ_DIR/${seq_n}.json" ]; then
+        cat "$STUB_PR_SEQ_DIR/${seq_n}.json"
+        exit 0
+      fi
+    fi
     jq_expr=""
     while [ $# -gt 0 ]; do
       case "$1" in --jq) jq_expr="$2"; shift 2 ;; *) shift ;; esac
@@ -566,7 +587,13 @@ case "$1 $2" in
           exit 1
         fi
         if [ "${STUB_ISSUE_COMMENTS_MISSING:-0}" = "1" ]; then echo "stub: comments unavailable" >&2; exit 1; fi
-        if [ -n "${STUB_ISSUE_COMMENTS_FILE:-}" ]; then cat "$STUB_ISSUE_COMMENTS_FILE"; else echo '{"comments":[]}'; fi
+        if [ -n "${STUB_ISSUE_COMMENTS_DIR:-}" ] && [ -f "${STUB_ISSUE_COMMENTS_DIR}/${3##*/}.json" ]; then
+          cat "${STUB_ISSUE_COMMENTS_DIR}/${3##*/}.json"
+        elif [ -n "${STUB_ISSUE_COMMENTS_FILE:-}" ]; then
+          cat "$STUB_ISSUE_COMMENTS_FILE"
+        else
+          echo '{"comments":[]}'
+        fi
         exit 0 ;;
     esac
     if [ "${STUB_ISSUE_GRAPHQL_403:-0}" = "1" ]; then
@@ -577,12 +604,16 @@ case "$1 $2" in
       echo "Could not resolve to an issue" >&2
       exit 1
     fi
+    stub_issue_state="${STUB_ISSUE_STATE:-OPEN}"
+    if [ -n "${STUB_ISSUE_STATE_DIR:-}" ] && [ -f "${STUB_ISSUE_STATE_DIR}/${3##*/}.state" ]; then
+      stub_issue_state="$(cat "${STUB_ISSUE_STATE_DIR}/${3##*/}.state" | tr -d '\r\n')"
+    fi
     if [ -n "${STUB_ISSUE_BODY_DIR:-}" ] && [ -f "${STUB_ISSUE_BODY_DIR}/${3##*/}.md" ]; then
-      jq -n --rawfile body "${STUB_ISSUE_BODY_DIR}/${3##*/}.md" '{body:$body}'
+      jq -n --rawfile body "${STUB_ISSUE_BODY_DIR}/${3##*/}.md" --arg state "$stub_issue_state" '{body:$body, state:$state}'
     elif [ -n "${STUB_ISSUE_BODY_FILE:-}" ]; then
-      jq -n --rawfile body "$STUB_ISSUE_BODY_FILE" '{body:$body}'
+      jq -n --rawfile body "$STUB_ISSUE_BODY_FILE" --arg state "$stub_issue_state" '{body:$body, state:$state}'
     else
-      jq -n --arg body "${STUB_ISSUE_BODY-}" '{body:$body}'
+      jq -n --arg body "${STUB_ISSUE_BODY-}" --arg state "$stub_issue_state" '{body:$body, state:$state}'
     fi
     ;;
   "repo view")
@@ -601,6 +632,17 @@ case "$1 $2" in
     if [ "${STUB_CHECKS_TIMEOUT:-0}" = "1" ]; then echo 'Post "https://api.github.com/graphql": operation timed out' >&2; exit 1; fi
     if [ "${STUB_CHECKS_FAIL:-0}" = "1" ]; then echo "X  lint  fail  1m" >&2; exit 1; fi
     echo "✓  lint  pass  1m"
+    ;;
+  "pr list")
+    if [ "${STUB_OPEN_PRS_GRAPHQL_403:-0}" = "1" ]; then
+      echo "HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...)" >&2
+      exit 1
+    fi
+    if [ "${STUB_OPEN_PRS_FAIL:-0}" = "1" ]; then
+      echo "stub: open PR list unavailable" >&2
+      exit 1
+    fi
+    if [ -n "${STUB_OPEN_PRS_JSON:-}" ]; then cat "$STUB_OPEN_PRS_JSON"; else echo '[]'; fi
     ;;
   "pr create")
     case "${STUB_PR_CREATE_FAIL:-0}" in
@@ -625,6 +667,10 @@ case "$1 $2" in
         if [ "${STUB_CLASSIC:-404}" = "200" ]; then echo '{}'; exit 0; fi
         echo "gh: HTTP 404: not found" >&2; exit 1 ;;
       */rules/branches/*) echo "${STUB_RULESETS:-false}" ;;
+      repos/*/pulls\?state=open*)
+        if [ "${STUB_REST_FAIL:-0}" = "1" ]; then echo "gh: HTTP 500: rest unavailable" >&2; exit 1; fi
+        if [ -n "${STUB_REST_OPEN_PRS_JSON:-}" ]; then cat "$STUB_REST_OPEN_PRS_JSON"; exit 0; fi
+        echo '[]'; exit 0 ;;
       repos/*/pulls/[0-9]*)
         if [ "${STUB_REST_FAIL:-0}" = "1" ]; then echo "gh: HTTP 500: rest unavailable" >&2; exit 1; fi
         if [ -n "${STUB_REST_PR_JSON:-}" ]; then cat "$STUB_REST_PR_JSON"; exit 0; fi
@@ -716,6 +762,10 @@ run_finish() { # <cwd> <args...>
 . "$SCRIPT_DIR/cross-model-reprobe-cases.sh"
 # shellcheck source=mergeable-cases.sh
 . "$SCRIPT_DIR/mergeable-cases.sh"
+# shellcheck source=other-open-prs-cases.sh
+. "$SCRIPT_DIR/other-open-prs-cases.sh"
+# shellcheck source=refs-effort-head-sync-cases.sh
+. "$SCRIPT_DIR/refs-effort-head-sync-cases.sh"
 _ff_finish_precheck_guards
 _ff_finish_repository_url_guards
 
@@ -1126,10 +1176,12 @@ printf '%s\n' '- [ ] should-not-fetch' >"$TMP/u2-body.md"
 write_pr_json "Refs #${REFN}" '[]'
 : >"$STUB_LOG"
 STUB_ISSUE_BODY_FILE="$TMP/u2-body.md" run_finish "$WORK" precheck 7
-if ! awk 'index($0, "issue view") { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
-  ok "U2: Refs だけの PR は Issue 本文を取りに行かない"
+if ! has_line "$OUT" "AC_UNCHECKED" && ! has_line "$OUT" "AC_UNCHECKED_COUNT=" \
+  && has_line "$OUT" "EFFORT_REPORT_MISSING_COUNT=0" \
+  && ! awk 'index($0, "--json comments") { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "U2: Refs だけの PR は AC 未チェック検査を行わず、ff-effort 不在ならコメントも取得しない"
 else
-  bad "U2: Refs だけで issue view を呼んでいる: $(cat "$STUB_LOG")"
+  bad "U2: Refs だけの PR で未チェック検査または不要なコメント取得が走っている: ${OUT} / $(cat "$STUB_LOG")"
 fi
 write_pr_json "Closes #${PRN}" '[]'
 STUB_ISSUE_BODY_FILE="$TMP/u1-body.md" run_finish "$WORK" precheck 7 --ack-unchecked 'owner/repo#7'
@@ -2165,7 +2217,7 @@ else
   bad "F2820-2: prose Closes の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
 
-# 3) Refs + コード span 内 Closes 引用: Closes 運用へ誤分類せず issue view なしで通す
+# 3) Refs + コード span 内 Closes 引用: Closes 運用へ誤分類せず AC 照合なしで通す
 : >"$STUB_LOG"
 PR_CLOSING_REFS_JSON='[]' \
   write_pr_json "$(printf 'Refs #%s（open 維持）\n\n経緯: `Closes #%s` を `Refs #%s` へ変更。' "$REFN" "$REFN" "$REFN")" '[]'
@@ -2174,13 +2226,14 @@ if [ "$RC" -eq 0 ] && has_line "$OUT" "REFS=owner/repo#${REFN}" \
   && ! has_line "$OUT" "CLOSES=owner/repo#${REFN}" \
   && has_line "$OUT" "CLOSES_TEXT_ONLY=owner/repo#${REFN}" \
   && has_line "$OUT" "CLOSES_TEXT_ONLY_KIND=quoted" \
-  && ! awk 'index($0, "issue view") { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
-  ok "F2820-3: Refs PR のコード span 引用 Closes は Closes 運用に倒さず issue view なしで通す"
+  && ! has_line "$OUT" "AC_UNCHECKED_COUNT=" \
+  && has_line "$OUT" "EFFORT_REPORT_MISSING_COUNT=0"; then
+  ok "F2820-3: Refs PR のコード span 引用 Closes は Closes 運用に倒さず AC 照合なしで通す"
 else
   bad "F2820-3: Refs + quoted Closes の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
 
-# 4) Refs + 散文内 closing keyword: Closes へ混ぜず issue view なしで PRECHECK=blocked(rc 1) で止める
+# 4) Refs + 散文内 closing keyword: Closes へ混ぜず OTHERN の issue view なしで PRECHECK=blocked(rc 1) で止める
 : >"$STUB_LOG"
 PR_CLOSING_REFS_JSON='[]' \
   write_pr_json "$(printf 'Refs #%s（open 維持）\n\n経緯: Closes #%s は別件。' "$REFN" "$OTHERN")" '[]'
@@ -2190,8 +2243,9 @@ if [ "$RC" -eq 1 ] && has_line "$OUT" "PRECHECK=blocked" \
   && ! has_line "$OUT" "CLOSES=owner/repo#${OTHERN}" \
   && has_line "$OUT" "CLOSES_TEXT_ONLY=owner/repo#${OTHERN}" \
   && has_line "$OUT" "CLOSES_TEXT_ONLY_KIND=prose" \
-  && ! awk 'index($0, "issue view") { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
-  ok "F2820-4: Refs + 散文 Closes は CLOSES に混ぜず issue view なしで PRECHECK=blocked で止める"
+  && ! has_line "$OUT" "AC_UNCHECKED_COUNT=" \
+  && ! awk -v n="issue view ${OTHERN} " 'index($0, n) { f = 1 } END { exit f ? 0 : 1 }' "$STUB_LOG"; then
+  ok "F2820-4: Refs + 散文 Closes は CLOSES に混ぜず散文側 Issue の issue view なしで PRECHECK=blocked で止める"
 else
   bad "F2820-4: Refs + prose Closes の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
@@ -3151,6 +3205,28 @@ if [ "$_mg_count" -ge 10 ]; then
   ok "MG0: mergeable ケース群を実行した（${_mg_count} 件）"
 else
   bad "MG0: mergeable ケース群が空または不足（${_mg_count} 件）"
+fi
+
+# ── OP. 同じ Issue を参照する別の open PR の一覧出力 ───────────────────────────
+echo
+echo "== OP. 同じ Issue を参照する別の open PR の一覧出力 =="
+_op_before=$((PASS + FAIL))
+_ff_finish_other_open_prs_cases
+_op_count=$((PASS + FAIL - _op_before))
+if [ "$_op_count" -ge 10 ]; then
+  ok "OP0: 別 open PR ケース群を実行した（${_op_count} 件）"
+else
+  bad "OP0: 別 open PR ケース群が空または不足（${_op_count} 件）"
+fi
+
+# ── RE/HS/SF. Refs 継続報告・push 直後の head 待機・鮮度赤の checks 分岐 ─────────
+_re_before=$((PASS + FAIL))
+_ff_finish_refs_effort_head_sync_cases
+_re_count=$((PASS + FAIL - _re_before))
+if [ "$_re_count" -ge 18 ]; then
+  ok "RE0: Refs 継続報告・head 待機・鮮度赤分岐ケース群を実行した（${_re_count} 件）"
+else
+  bad "RE0: Refs 継続報告・head 待機・鮮度赤分岐ケース群が空または不足（${_re_count} 件）"
 fi
 
 # ── GR. GraphQL 403 時の REST API フォールバックと --github-input 案内 ──────────

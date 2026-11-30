@@ -154,19 +154,28 @@ EOF
     printf 'precommit-suite: %s %s/%s/verify.sh' "$1" "$rel" "$2"
   }
 
-  # ---- PS1（AC1）: hooks/*.sh と既存 tests/<名>/verify.sh → B と C の 4 suite を含める ----
+  # ---- PS1（AC1）: hooks/*.sh と既存 tests/<名>/verify.sh → B と C の 5 suite を含める ----
   ps_reset
   r="$(ps_new ac1)"
   printf '#!/usr/bin/env bash\necho hook\n' >"$r/plugins/ff-dev-toolkit/hooks/new.sh"
   printf 'echo changed\n' >>"$r/$rel/alpha/verify.sh"
   git -C "$r" add -A
   ps_run "$r"
-  ps_check '1. hooks/*.sh と tests/<名>/verify.sh → B・C の 4 suite を一覧に含める' eval \
-    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && has_line "$OUT" "$(ps_suite_line B skill-count-consistency)" && has_line "$OUT" "$(ps_suite_line C run-all)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
+  ps_check '1. hooks/*.sh と tests/<名>/verify.sh → B・C の 5 suite を一覧に含める' eval \
+    '[ "$RC" -eq 0 ] && has_line "$OUT" "$(ps_suite_line B sync-forbidden-patterns)" && has_line "$OUT" "$(ps_suite_line B skill-count-consistency)" && has_line "$OUT" "$(ps_suite_line C run-all)" && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "$(ps_suite_line C shellcheck)"'
   ps_check '1b. 既存 suite の修正（M）だけでは G を足さない' eval '! has_text "$OUT" "precommit-suite: G "'
   ps_check '1c. 公開除外名簿に無い suite のコメント以外の変更は I（public-layout）を足し suite 名を渡す' eval \
     'has_line "$OUT" "$(ps_suite_line I public-layout)" && has_text "$OUT" "public-layout suites: alpha（"'
-  ps_check '1d. 一覧は回した数ではなく当たった suite 数を出す（run 5）' has_line "$OUT" 'precommit-suites: run 5'
+  ps_check '1d. 一覧は回した数ではなく当たった suite 数を出す（run 6）' has_line "$OUT" 'precommit-suites: run 6'
+
+  ps_reset
+  r="$(ps_new shell-outside-plugin)"
+  printf '#!/usr/bin/env bash\necho outside\n' >"$r/outside.sh"
+  git -C "$r" add outside.sh
+  echo fail >"$ctl/suite-repository-test-contracts"
+  ps_run "$r" --run
+  ps_check '1e. プラグイン外の shell だけでも横断検査が回り、赤を名指す' eval \
+    '[ "$RC" -eq 1 ] && has_line "$OUT" "$(ps_suite_line C repository-test-contracts)" && has_line "$OUT" "precommit-suite result: FAIL rc=1 $rel/repository-test-contracts/verify.sh"'
 
   # ---- PS2（AC2）: staged が空 → 対象なし、削除だけの回に回す判定器は評価する ----
   ps_reset
@@ -214,14 +223,14 @@ EOF
   ps_run "$r" --run
   ps_check '3. --run で 1 本が非 0 なら rc=1 でその suite を名指す' eval \
     '[ "$RC" -eq 1 ] && has_line "$OUT" "precommit-suite result: FAIL rc=1 $rel/shellcheck/verify.sh" && has_text "$OUT" "ng stub shellcheck violation at x.sh:1" && has_line "$OUT" "precommit-suite result: PASS $rel/run-all/verify.sh"'
-  ps_check '3b. 赤があっても残りの suite も回す（4 本すべて実行）' eval '[ "$(wc -l <"$ctl/ran" | tr -d " ")" = 4 ]'
+  ps_check '3b. 赤があっても残りの suite も回す（5 本すべて実行）' eval '[ "$(wc -l <"$ctl/ran" | tr -d " ")" = 5 ]'
   ps_reset; echo skip >"$ctl/suite-run-all"
   ps_run "$r" --run
   ps_check '3c. suite 全体の skip（行頭の ○ skip）は rc=2 で「実行できなかった」として名指す' eval \
     '[ "$RC" -eq 2 ] && has_line "$OUT" "precommit-suite result: NOT-RUN suite 全体の skip $rel/run-all/verify.sh" && has_text "$OUT" "precommit-suites: failed 0 not-run 1"'
   ps_reset; echo partial >"$ctl/suite-run-all"
   ps_run "$r" --run
-  ps_check '3d. 字下げした部分 skip は終了コードで判定する（PASS）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 4"'
+  ps_check '3d. 字下げした部分 skip は終了コードで判定する（PASS）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 5"'
   ps_reset; echo partial >"$ctl/suite-run-all"
   OSTYPE=msys ps_run "$r" --run
   ps_check '3d2. MSYS（Git Bash）では字下げした部分 skip も「実行できなかった」（rc=2）' eval \
@@ -239,11 +248,11 @@ EOF
     '[ "$RC" -eq 1 ] && has_text "$OUT" "FAIL rc=1 $rel/shellcheck/verify.sh" && has_text "$OUT" "NOT-RUN suite 全体の skip $rel/run-all/verify.sh"'
   ps_reset
   ps_run "$r" --run
-  ps_check '3h. 全件 PASS なら rc=0（ok N）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 4"'
+  ps_check '3h. 全件 PASS なら rc=0（ok N）' eval '[ "$RC" -eq 0 ] && has_line "$OUT" "precommit-suites: ok 5"'
   ps_reset; echo stage >"$ctl/suite-shellcheck"
   ps_run "$r" --run
   ps_check '3j. 実行中に index が変わったら全件 PASS でも rc=2（未検査）' eval \
-    '[ "$RC" -eq 2 ] && has_text "$ERR" "実行中に index が変わった" && ! has_line "$OUT" "precommit-suites: ok 4"'
+    '[ "$RC" -eq 2 ] && has_text "$ERR" "実行中に index が変わった" && ! has_line "$OUT" "precommit-suites: ok 5"'
   git -C "$r" rm -q --cached stage-probe.txt; rm -f "$r/stage-probe.txt"
   ps_reset; echo stage >"$ctl/judge-F"
   ps_run "$r" --run

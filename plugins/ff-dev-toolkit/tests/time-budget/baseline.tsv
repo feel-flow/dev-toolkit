@@ -80,7 +80,7 @@ guard-issue-labels	20
 guard-literal-write	27
 guard-long-gate-background	12
 guard-pr-followup	10
-guard-review-in-flight	699
+guard-review-in-flight	575
 guard-shell-save	59
 guard-sub-issue-id	10
 guard-wsl-shell	14
@@ -112,7 +112,7 @@ mcp-vitest	27
 merge-cleanup	212
 merge-freshness	25
 multi-agent-critical-marker	609
-multi-agent-host-delegation	1212
+multi-agent-host-delegation	1140
 multi-agent-ignore-paths	73
 multi-agent-lane-precheck	326
 multi-agent-load-gate	98
@@ -157,7 +157,7 @@ reviewer-pair	190
 roadmap-release-facts	10
 roadmap-release-facts-selftest	10
 root-instructions-parity	10
-run-all	463
+run-all	350
 run-all-startup-load	10
 scripts-node-tests	108
 section-ref-existence	26

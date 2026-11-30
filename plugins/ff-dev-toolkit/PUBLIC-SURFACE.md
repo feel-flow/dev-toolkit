@@ -202,7 +202,7 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_DEFAULT_BRANCH_COMMIT_ACK`（`hooks/guard-default-branch-commit.sh` で、既定ブランチ上の git commit の 1 回だけを通す区間先頭の環境代入。プロセス環境の値は通さない）
 - `FF_GATE_IN_FLIGHT_ACK`（`hooks/guard-gate-in-flight.sh` で、全件ゲート走行中ガードの deny の 1 回だけを通す。Bash では書き込みを含む区間の先頭の環境代入、Bash 以外のツールでは hook のプロセス環境で渡す）
 - `FF_ISSUE_ASSIGN_ACK`（`hooks/guard-issue-assign.sh` で、未アサインの open Issue に対するブランチ作成の 1 回だけを通す区間先頭の環境代入。プロセス環境の値は通さない）
-- `FF_ISSUE_COLLISION_ACK`（`hooks/guard-issue-collision.sh` で、同じ Issue のブランチ作成または PR 作成の 1 回だけを通す区間先頭の環境代入。プロセス環境の値は通さない）
+- `FF_ISSUE_COLLISION_ACK`（`hooks/guard-issue-collision.sh` で、同じ Issue のブランチ作成・PR 作成の停止、または `gh pr reopen` 前の通知の 1 回だけを通す区間先頭の環境代入。プロセス環境の値は通さない）
 - `FF_ISSUE_LABEL_ACK`（`hooks/guard-issue-labels.sh` で、ラベルの欠けた `gh issue create` の 1 回だけを通すコマンド先頭の環境代入。セッションの間ずっと止めるときは鍵 `issue-label`）
 - `FF_LITERAL_WRITE_ACK`
 - `FF_LONG_GATE_BACKGROUND_ACK`
@@ -359,6 +359,8 @@ GitHub取得のraw file受渡しは明示argv `--github-input` で選び、新�
 - `FF_PLUGIN_DESC_NON_ENUM`
 - `FF_PLUGIN_DESC_ROOT`
 - `FF_POLL_INTERVAL`
+- `FF_PRECHECK_HEAD_WAIT_ATTEMPTS`（`finish.sh precheck` が push 直後の PR `headRefOid` と `origin` の食い違いを再読込して待つ上限回数。既定 `5`、上限 `30`）
+- `FF_PRECHECK_HEAD_WAIT_INTERVAL`（`finish.sh precheck` の PR `headRefOid` 再読込の間隔秒数。既定 `2`、上限 `30`）
 - `FF_PROBE_LOCALE_CMD`
 - `FF_KNOWLEDGE_LOOKUP_PRIVACY_ONLY`（knowledge-lookup suite の独立した変異試験専用。run-all 内では拒否）
 - `FF_READ_KEY`（私有snapshot cacheの内部照合と元入力の表示label）

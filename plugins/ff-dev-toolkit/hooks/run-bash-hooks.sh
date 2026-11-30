@@ -3,7 +3,7 @@
 # argv は hooks.json が列挙するスクリプト。入力中のコマンドを評価しない。
 input=""
 IFS= read -r -d '' input || true
-# 明示的な無効化だけをここで短絡する。設定の判定不能は各ガードへ渡し、
+# 明示的な無効化ではローカル専用の子を外す。設定の判定不能は各ガードへ渡し、
 # exit-code guard の候補限定 fail-closed を全コマンドの拒否へ拡大しない。
 # ただし書き換えの再検査では、検査できなかった場合も親へ失敗を返す。
 incomplete_status=0
@@ -13,7 +13,18 @@ if source "${BASH_SOURCE[0]%/*}/asdd-hook-gate.sh"; then
   asdd_hook_enabled hooks || asdd_rc=$?
   case "$asdd_rc" in
     0) ;;
-    3) exit "$incomplete_status" ;;
+    3)
+      [ "$incomplete_status" -eq 0 ] || exit "$incomplete_status"
+      # マージガードは対象リポジトリを解決してから呼び出し元の無効化を適用する。
+      cross_repo_hooks=()
+      for hook in "$@"; do
+        case "${hook##*/}" in
+          guard-merge-wrapper.sh) cross_repo_hooks+=("$hook") ;;
+        esac
+      done
+      [ "${#cross_repo_hooks[@]}" -gt 0 ] || exit 0
+      set -- "${cross_repo_hooks[@]}"
+      ;;
     *) [ "$incomplete_status" -eq 0 ] || exit "$incomplete_status" ;;
   esac
 elif [ "$incomplete_status" -ne 0 ]; then

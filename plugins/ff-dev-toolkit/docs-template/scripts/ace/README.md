@@ -15,8 +15,9 @@ Issue [#367](https://github.com/feel-flow/ai-spec-driven-development/issues/367)
 | `ace-domain.ts` | domainの根拠・確認状態・反映先・4メタ行を検証し5状態へ分類 |
 | `check-domain-distillation.ts` | 設計書PRのマージ・検証と本文/実在するACE出典を照合する読み取り専用チェッカー |
 | `check-category-size.ts`                      | Playbook の Category 件数（refine 目安超過は警告 / ブロック上限超過で非ゼロ終了）と総行数（超過は警告のみ）をチェック。集計の前提が崩れる形（Category 行が 1 ブロックに 2 本以上・閉じていないコードフェンス・Category 行が無い / 値が空）は usage error で停止 |
-| `ace-reuse-report.ts`                         | ACE 知見の再利用計測レポート（git 参照・相互参照・Archive 候補。読み取り専用）            |
-| `ace-refine-report.ts`                        | `/ace-refine` 用の候補算出レポート（Archive 候補・行数バジェット超過・PATTERNS 昇格候補。読み取り専用の dry-run） |
+| `ace-reuse-report.ts`                         | ACE 知見の再利用計測レポート（git 参照・相互参照・Changelog `Helpful +1` 最終活動日ヘルパ・Archive 候補。読み取り専用） |
+| `ace-refine-report.ts`                        | `/ace-refine` 用の候補算出レポート（Archive 候補・休眠在庫候補・行数バジェット超過・PATTERNS 昇格候補。読み取り専用の dry-run） |
+| `ace-dormant-stock.ts`                        | `ace-refine-report.ts` が使う長期無活動 `Helpful >= 1` 休眠在庫候補（ADR-098）の算出とセクション整形 |
 | `ace-live-references.ts`                      | `ace-refine-report.ts` が使う live 参照の走査（Archive 候補の ID を `git grep` で引き、参照に数えない言及を除いて参照元を返す） |
 | `ace-merge-pair.ts`                           | `ace-refine-report.ts --merge-pair` が使う統合の残す側判定（総参照数と優先規則、live 不在時の理由判定） |
 | `ace-abstraction-report.ts`                   | ACE エントリの抽象度レポート（固有名シグナルによる候補提示 + 統合候補の組。読み取り専用の dry-run。**終了コードは常に 0** でゲートではない。ADR-047） |
@@ -184,6 +185,7 @@ npx --yes tsx scripts/ace/ace-refine-report.ts docs/08-knowledge/PLAYBOOK.md
 | Archive 候補 | `helpful == 0` かつ stale（active・作成から一定日数・git 参照なし） | `ACE_REUSE_STALE_DAYS`（30） |
 | Archive 候補から除外（他エントリの統合先） | 上の条件を満たしても、archive の provenance（`> Merged into:`）が指す ID は候補本体から外し、統合元 ID 付きの別枠に理由表示する（0 件でも節を出す。live から外すと着地が切れ `check-refine-invariants` が拒否するため） | — |
 | Archive 候補から除外（live から参照あり） | 統合先を外した残りのうち、live の本文（リポジトリ直下の `docs/`・`plugins/`・`scripts/` と live の PLAYBOOK ファイル群の追跡ファイル。`playbook/archive/` と `playbook/_archive/` は除く）で、エントリ自身のブロック以外から ID かアンカー（`#ace-…`）で言及されている候補を、参照元の `パス:行` 付きの別枠へ回す（0 件でも節を出す）。PLAYBOOK.md の索引行・`## Changelog`（`## 変更履歴`）節・`CHANGELOG.md`・`legacy-format-allowlist.txt` の記載は数えない | — |
+| 休眠在庫アーカイブ候補 | `Status: active`・`1 <= Helpful < ACE_PROMOTE_HELPFUL_MIN`（既定 1〜4）・有効な `Date` を持ち、最終活動日（`Date`・非キュレーション git 参照・Changelog `Helpful +1` の最新）から閾値日数以上無活動のエントリを既存 `helpful == 0` 枠と別枠で列挙する（ADR-098）。安全除外（統合先・live 参照あり・未反映 `domain`）は `helpful == 0` 枠と同一規則を適用し、統合先・live 参照ありは別枠で理由表示する。dry-run 審査で A〜D 卒業基準（上位原則＋推論で再導出可能な細部 A・手続き D は `> Archived: YYYY-MM-DD (graduated: A/D — 根拠)` で `playbook/archive/` へ verbatim 保全）と併せて確認する | `ACE_HELPFUL_STALE_DAYS`（90） |
 | 行数バジェット超過 | エントリブロック（anchor 行〜終端 `---`。`---` 欠落時は原文の最後の非空行まで）の行数が上限超過。`ace-line-budget-exception` コメント付きは上限 2 倍で判定。行数降順で列挙 | `ACE_MAX_ENTRY_LINES`（15） |
 | PATTERNS 昇格候補 | `Helpful >= 閾値` かつ昇格先未収載 | `ACE_PROMOTE_HELPFUL_MIN`（5）、昇格先は `ACE_PATTERNS_PATH`（`docs/03-implementation/PATTERNS.md`） |
 

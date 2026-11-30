@@ -40,3 +40,13 @@ fire-review6-time-group-pipe.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-
 fire-review6-coproc.txt	gate-exit-swallowed	zero	coproc bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh || exit 1
 fire-review6-bang.txt	gate-exit-swallowed	zero	! git checkout -- .claude/launch.json || exit 1
 fire-review7-exit-trap.txt	gate-exit-swallowed	zero	git checkout -- .claude/launch.json || exit 1
+fire-failfast-brace-exit0.txt	gate-exit-swallowed	zero	git checkout -- .claude/launch.json || { echo "restore failed"; exit 0; }
+fire-failfast-brace-wrapper-exit.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1 || { echo "failed"; env exit 1; }
+fire-failfast-subshell-group.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1 || ( echo "failed"; exit 1 )
+fire-failfast-brace-other-cmd.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1 || { echo "failed"; touch /tmp/x; exit 1; }
+fire-failfast-brace-or-sep.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1 || { echo "failed" || exit 1; }
+fire-failfast-brace-bg.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh > /tmp/run-all.log 2>&1 || { echo "failed"; exit 1; } &
+fire-failfast-if-body-pipe.txt	gate-exit-swallowed	same	bash /repo/plugins/ff-dev-toolkit/tests/run-all.sh || exit 1
+fire-post-rc-second-gate.txt	gate-exit-dropped	zero	pnpm build > /tmp/build.log 2>&1
+fire-heredoc-check-no-redir.txt	gate-exit-dropped	zero	bash -s <<'EOF'
+fire-post-rc-echo-cond-gate.txt	gate-exit-swallowed	zero	echo "EXIT=$rc"; [ "$rc" -eq 0 ] && npm run e2e > /tmp/e2e.log 2>&1; echo "done"

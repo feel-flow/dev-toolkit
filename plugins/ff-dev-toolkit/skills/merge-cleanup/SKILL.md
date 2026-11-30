@@ -54,10 +54,10 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 
 - **前提**: 認証済み `gh` と `jq`（PR 不在・gh 不通は委譲前に rc 1）。
 - **`--dry-run`**: 削除せず対象候補を一覧表示（判定は通常と同一）。**`--verbose`**: 委譲先の全文ログを出力（通常は `## マージ後 Cleanup 結果` 以降と `CLEANUP_LOG` / `CLEANUP_RC` のみ。ログはツリー外の `FF_DEV_TOOLKIT_STATE_DIR` 配下へ保存）。
-- **cwd / worktree**: 対象 PR の head を保持する linked worktree では破壊処理前に中断するため、[worktree 手順](references/worktree-session.md)から switch なし掃除へ進む（他 checkout は変更しない）。detached HEAD の linked worktree は switch なし掃除、main worktree の detached HEAD は通常モードで base へ戻る。
+- **cwd / worktree**: 対象 PR（MERGED）の head を保持する clean な linked worktree では、スクリプトが自動で `origin/<base>` の detached HEAD へ切り替えて switch なし掃除へ進む（他 checkout は変更しない。詳細は [worktree 手順](references/worktree-session.md)）。未コミット変更や `git fetch` 失敗時は破壊処理前に中断し、この worktree での detach・再実行コマンドを案内する。detached HEAD の linked worktree は switch なし掃除、main worktree の detached HEAD は通常モードで base へ戻る。
 - `disable-model-invocation` は付けない（フルオートチェーンが本スキルを呼ぶため）。マージ前の base 追随は [Git Workflow](../../docs-template/05-operations/deployment/git-workflow.md#base-の取り込みとリベース後の送信)。
 
-<!--a3ce56b66d76ac98-->
+<!--8dd3ca94e4a6255f-->
 MCP: 取得値: MCP で同じ PR の state / head / base / fork / OID と merged/open 一覧を取得。形式: cleanup-state / cleanup-pr / cleanup-guards の raw JSON を同じ index に保存。渡し先: finish.sh cleanup <PR> --github-input /absolute/index.json へ渡す（jq と Git は必要）。不足時: 必須不足は rc2 で停止、削除 guard の任意不足は SKIP / PARTIAL で保全。gh 専用前提は file 経路には課さない。
 
 ## 処理とモード（switch なし掃除・worktree 保持時）

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 固定表の種別 C から repository-test-contracts を外す変異で、プラグイン外の shell のみを stage した PS 1e を含む 6 件が赤（無変異 235 件 pass、2026-11-29 macOS）。
 #
 # /pre-commit-check 手順 8 の lib 由来の先行検査を隔離 git fixture で直接叩く。
 #   - 実行ビット検査（tests/lib/exec-bit-guard.sh の exec_bit_scan。Issue `#1741` / bundle `#1758` / OBS-206）
@@ -131,6 +132,7 @@
 # run-all-not-depends: tests/public-layout/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: tests/lib/precommit-git-fixture.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: tests/shellcheck/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
+# run-all-not-depends: tests/repository-test-contracts/verify.sh 一括判定の fixture に書く同名の stub（実物は読まない）
 # run-all-not-depends: mcp/package.json 一括判定の fixture のリポジトリに作るファイルの名前
 # run-all-not-depends: mcp/.gitignore 一括判定の fixture のリポジトリに作るファイルの名前
 

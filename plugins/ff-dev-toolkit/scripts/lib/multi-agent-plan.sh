@@ -805,7 +805,13 @@ probe_cli_sandbox() { # <cli>
   adapter="$(get_cli_adapter "$cli")"
   [[ -n "$adapter" && -f "$adapter" ]] || return 2
   probe_rc=0
-  probe_out="$(bash "$adapter" --probe-sandbox "$TASK_TYPE" 2>/dev/null)" || probe_rc=$?
+  # 本実行（multi-agent-prepare.sh）と同じ REPO_ROOT で起動する。サブディレクトリから
+  # 呼ばれたまま CWD で測ると、checkout 内の兄弟パスにある GROK_HOME 等との重複を見逃す。
+  if [[ -n "${REPO_ROOT:-}" && -d "$REPO_ROOT" ]]; then
+    probe_out="$(CDPATH='' cd -- "$REPO_ROOT" && bash "$adapter" --probe-sandbox "$TASK_TYPE" 2>/dev/null)" || probe_rc=$?
+  else
+    probe_out="$(bash "$adapter" --probe-sandbox "$TASK_TYPE" 2>/dev/null)" || probe_rc=$?
+  fi
   [[ "$probe_rc" -eq "$SANDBOX_PROBE_REFUSED_STATUS" ]] || return 1
   printf '%s\n' "$probe_out"
 }
@@ -842,8 +848,12 @@ warn_unappliable_sandbox() {
     echo "         実行時のゲートは適用の記録が無い結果を採用しないので、プランに載っていても" >&2
     echo "         成果は得られず、毎回 INCOMPLETE として報告されます。" >&2
   elif [[ "$kind" == "undetermined" ]]; then
-    echo "         判定に使う sandbox のイベントログを数えられませんでした（上の理由）。実行時のゲートも" >&2
-    echo "         同じログで適用を確認するため、そのままでは結果が INCOMPLETE になる可能性があります。" >&2
+    echo "         判定に使う sandbox のイベントログや書き込み許可範囲を確認できませんでした（上の理由）。実行時のガードも" >&2
+    echo "         同じ根拠で適用を確認するため、そのままでは結果が INCOMPLETE になる可能性があります。" >&2
+  elif [[ "$kind" == "write-granted" ]]; then
+    echo "         作業ツリーが GROK_HOME・一時ディレクトリまたは read_write_paths の書き込み許可領域と重なるため、" >&2
+    echo "         read-only 境界を保証できません。実行時のガードが起動前に拒否するため未実行になり、" >&2
+    echo "         結果は INCOMPLETE として報告されます。" >&2
   elif [[ "$kind" == "unsandboxed-start" ]]; then
     echo "         CLI は sandbox 無しで起動するため、このアダプタが要求した保護が" >&2
     echo "         効かないまま走ります。実行時のゲートがその結果を採用しないので、" >&2

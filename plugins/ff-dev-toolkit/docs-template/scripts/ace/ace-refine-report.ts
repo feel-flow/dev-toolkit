@@ -42,7 +42,9 @@ import {
   splitEntrySegments,
 } from "./check-category-size";
 import {
+  collectChangelogHelpfulDates,
   computeReuseStats,
+  DEFAULT_HELPFUL_STALE_DAYS,
   DEFAULT_STALE_DAYS,
   findArchiveCandidates,
   parsePlaybookEntries,
@@ -76,16 +78,20 @@ import {
   type MergeKeepDecision,
   type MergeSideCounts,
 } from "./ace-merge-pair";
+import {
+  findDormantStockCandidates,
+  formatDormantStockSection,
+  type DormantLiveExclusion,
+  type DormantMergeExclusion,
+  type DormantStockCandidate,
+} from "./ace-dormant-stock";
 
 export {
-  buildMergePairReport,
-  collectArchiveHeadingIds,
-  compareAceIdAge,
-  decideMergeKeepSide,
-  explainMergePairNotLive,
-  formatMergePairReport,
-  type MergeKeepDecision,
-  type MergeSideCounts,
+  buildMergePairReport, collectArchiveHeadingIds, compareAceIdAge, decideMergeKeepSide,
+  discoverAllArchiveFiles, explainMergePairNotLive, formatMergePairReport,
+  findDormantStockCandidates, formatDormantStockSection,
+  type MergeKeepDecision, type MergeSideCounts,
+  type DormantLiveExclusion, type DormantMergeExclusion, type DormantStockCandidate,
 };
 
 const EXIT_OK = 0;
@@ -711,6 +717,11 @@ export type RefineReportInput = Readonly<{
   readonly mergeTargetExclusions: readonly MergeTargetExclusion[];
   /** live から参照ありで Archive 候補から外したエントリ（Issue `#2708`。0 件でも節ごと出す） */
   readonly liveReferenceExclusions: readonly LiveReferenceExclusion[];
+  /** 休眠在庫候補（1 <= Helpful < promoteMin かつ長期無活動。ADR-098） */
+  readonly dormantStockCandidates?: readonly DormantStockCandidate[];
+  readonly dormantMergeTargetExclusions?: readonly DormantMergeExclusion[];
+  readonly dormantLiveReferenceExclusions?: readonly DormantLiveExclusion[];
+  readonly helpfulStaleDays?: number;
   readonly overBudget: readonly OverBudgetEntry[];
   readonly promotionCandidates: readonly PlaybookEntry[];
   readonly patternsPath: string;
@@ -726,12 +737,12 @@ export type RefineReportInput = Readonly<{
 export function formatRefineReport(input: RefineReportInput): string {
   const lines: string[] = [];
   const exceptionLimit = input.maxEntryLines * EXCEPTION_BUDGET_MULTIPLIER;
-  lines.push("# ACE refine 候補レポート（dry-run）");
-  lines.push("");
+  const helpfulStaleDays = input.helpfulStaleDays ?? DEFAULT_HELPFUL_STALE_DAYS;
+  lines.push("# ACE refine 候補レポート（dry-run）", "");
   lines.push(`- 実行日: ${input.now.toISOString().slice(0, 10)}`);
   lines.push(`- エントリ数: ${input.totalEntries}`);
   lines.push(
-    `- 閾値: stale=${input.staleDays} 日（ACE_REUSE_STALE_DAYS）/ エントリ行数=${input.maxEntryLines}・例外 ${exceptionLimit}（ACE_MAX_ENTRY_LINES）/ 昇格 Helpful>=${input.promoteMin}（ACE_PROMOTE_HELPFUL_MIN）`,
+    `- 閾値: stale=${input.staleDays} 日（ACE_REUSE_STALE_DAYS）/ 休眠在庫=${helpfulStaleDays} 日（ACE_HELPFUL_STALE_DAYS）/ エントリ行数=${input.maxEntryLines}・例外 ${exceptionLimit}（ACE_MAX_ENTRY_LINES）/ 昇格 Helpful>=${input.promoteMin}（ACE_PROMOTE_HELPFUL_MIN）`,
   );
   lines.push("");
 
@@ -790,8 +801,18 @@ export function formatRefineReport(input: RefineReportInput): string {
   }
   lines.push("");
 
-  lines.push(`## 行数バジェット超過（${input.overBudget.length} 件）`);
-  lines.push("");
+  lines.push(
+    ...formatDormantStockSection({
+      candidates: input.dormantStockCandidates ?? [],
+      mergeTargetExclusions: input.dormantMergeTargetExclusions ?? [],
+      liveReferenceExclusions: input.dormantLiveReferenceExclusions ?? [],
+      helpfulStaleDays,
+      promoteMin: input.promoteMin,
+      formatLiveSources: formatLiveReferenceSources,
+    }),
+  );
+
+  lines.push(`## 行数バジェット超過（${input.overBudget.length} 件）`, "");
   if (input.overBudget.length === 0) {
     lines.push("なし");
   } else {
@@ -940,24 +961,10 @@ export function main(argv: readonly string[] = process.argv.slice(2), deps: Main
     return EXIT_USAGE_ERROR;
   }
 
-  const staleDays = parsePositiveIntEnv(
-    process.env.ACE_REUSE_STALE_DAYS,
-    DEFAULT_STALE_DAYS,
-    "ACE_REUSE_STALE_DAYS",
-    WARN_PREFIX,
-  );
-  const maxEntryLines = parsePositiveIntEnv(
-    process.env.ACE_MAX_ENTRY_LINES,
-    DEFAULT_MAX_ENTRY_LINES,
-    "ACE_MAX_ENTRY_LINES",
-    WARN_PREFIX,
-  );
-  const promoteMin = parsePositiveIntEnv(
-    process.env.ACE_PROMOTE_HELPFUL_MIN,
-    DEFAULT_PROMOTE_HELPFUL_MIN,
-    "ACE_PROMOTE_HELPFUL_MIN",
-    WARN_PREFIX,
-  );
+  const staleDays = parsePositiveIntEnv(process.env.ACE_REUSE_STALE_DAYS, DEFAULT_STALE_DAYS, "ACE_REUSE_STALE_DAYS", WARN_PREFIX);
+  const helpfulStaleDays = parsePositiveIntEnv(process.env.ACE_HELPFUL_STALE_DAYS, DEFAULT_HELPFUL_STALE_DAYS, "ACE_HELPFUL_STALE_DAYS", WARN_PREFIX);
+  const maxEntryLines = parsePositiveIntEnv(process.env.ACE_MAX_ENTRY_LINES, DEFAULT_MAX_ENTRY_LINES, "ACE_MAX_ENTRY_LINES", WARN_PREFIX);
+  const promoteMin = parsePositiveIntEnv(process.env.ACE_PROMOTE_HELPFUL_MIN, DEFAULT_PROMOTE_HELPFUL_MIN, "ACE_PROMOTE_HELPFUL_MIN", WARN_PREFIX);
 
   try {
     const patternsPath = resolvePatternsPath(playbookPath, process.env.ACE_PATTERNS_PATH);
@@ -1107,8 +1114,6 @@ export function main(argv: readonly string[] = process.argv.slice(2), deps: Main
       return report.code;
     }
 
-    // 統合先の除外。archive が無いプロジェクトでは discoverArchiveFiles が
-    // 空配列を返すので、除外 0 件で従来どおりの候補一覧になる。
     const mergeTargets = collectMergeTargets(
       discoverArchiveFiles(playbookPath, reader).map((file) => readFileOrThrow(file, reader)),
     );
@@ -1117,42 +1122,50 @@ export function main(argv: readonly string[] = process.argv.slice(2), deps: Main
         findRefineArchiveCandidates(entries, stats, now, staleDays, rawEntries),
         mergeTargets,
       );
+    const knownIds = new Set(entries.map((entry) => entry.id));
+    const changelogHelpfulDates = collectChangelogHelpfulDates(playbookPath, reader, knownIds);
+    const dormantRaw = findDormantStockCandidates(
+      entries, stats, changelogHelpfulDates, now, helpfulStaleDays, promoteMin, rawEntries,
+    );
+    const dormantLastActivity = new Map(dormantRaw.map((d) => [d.entry.id, d.lastActivityDate]));
+    const { kept: dormantNotMergeTargets, excluded: dormantMergeRaw } =
+      partitionArchiveCandidates(dormantRaw.map((d) => d.entry), mergeTargets);
+    const dormantMergeTargetExclusions: DormantMergeExclusion[] = dormantMergeRaw.map((item) => ({
+      ...item, lastActivityDate: dormantLastActivity.get(item.entry.id)!,
+    }));
 
     const overBudget = findOverBudgetEntries(measurementsByFile, maxEntryLines);
-
     const patternsExists = knowledgeInputExists(patternsPath);
     const patternsContent = patternsExists ? readFileOrThrow(patternsPath, reader) : null;
     const promotionCandidates = findPromotionCandidates(entries, patternsContent, promoteMin, rawEntries);
 
-    // live 参照の除外（Issue `#2708`）。入力の検査（フェンス・0 件・unmeasured）をすべて通った後に
-    // git を呼ぶ。走査が読めない・候補自身の見出しを拾えないときは throw し、候補一覧を出さない。
     const liveReferences = scanLiveReferences({
       playbookPath,
       playbookContents: contentsByFile,
-      candidates: notMergeTargets.map((entry) => entry.id),
+      candidates: [...new Set([
+        ...notMergeTargets.map((entry) => entry.id),
+        ...dormantNotMergeTargets.map((entry) => entry.id),
+      ])],
       runGit: deps.runGit ?? runGit,
       readText: (file) => readFileOrThrow(file, reader),
     });
     const { kept: archiveCandidates, excluded: liveReferenceExclusions } =
       partitionLiveReferenced(notMergeTargets, liveReferences);
+    const { kept: dormantKeptEntries, excluded: dormantLiveRaw } =
+      partitionLiveReferenced(dormantNotMergeTargets, liveReferences);
+    const dormantStockCandidates: DormantStockCandidate[] = dormantKeptEntries.map((entry) => ({
+      entry, lastActivityDate: dormantLastActivity.get(entry.id)!,
+    }));
+    const dormantLiveReferenceExclusions: DormantLiveExclusion[] = dormantLiveRaw.map((item) => ({
+      ...item, lastActivityDate: dormantLastActivity.get(item.entry.id)!,
+    }));
 
-    console.log(
-      formatRefineReport({
-        domainEntries,
-        archiveCandidates,
-        mergeTargetExclusions,
-        liveReferenceExclusions,
-        overBudget,
-        promotionCandidates,
-        patternsPath,
-        patternsExists,
-        totalEntries: entries.length,
-        now,
-        staleDays,
-        maxEntryLines,
-        promoteMin,
-      }),
-    );
+    console.log(formatRefineReport({
+      domainEntries, archiveCandidates, mergeTargetExclusions, liveReferenceExclusions,
+      dormantStockCandidates, dormantMergeTargetExclusions, dormantLiveReferenceExclusions,
+      helpfulStaleDays, overBudget, promotionCandidates, patternsPath, patternsExists,
+      totalEntries: entries.length, now, staleDays, maxEntryLines, promoteMin,
+    }));
     return EXIT_OK;
   } catch (error) {
     const err = error as { code?: string; message?: string };

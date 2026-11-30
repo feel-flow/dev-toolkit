@@ -14,6 +14,7 @@ import unittest
 # The sibling import below would otherwise leave __pycache__ in the suite directory.
 sys.dont_write_bytecode = True
 from cases_host_delegation import HostDelegationCases  # noqa: E402
+from cases_continue_round import ContinueRoundCases  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/review-evidence.py'
 REPORT = '# Multi-CLI Review — Integrated Report\n\nvalid report\n'
@@ -28,7 +29,7 @@ CLOCK_AT = ('import runpy, sys, time\n'
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
-class Evidence(HostDelegationCases, unittest.TestCase):
+class Evidence(HostDelegationCases, ContinueRoundCases, unittest.TestCase):
     def setUp(self):
         for name in list(os.environ):
             if name.startswith('GIT_'):
@@ -146,31 +147,36 @@ class Evidence(HostDelegationCases, unittest.TestCase):
 
     def test_shell_fixtures_ignore_precreated_shared_paths(self):
         sources = SCRIPT.parents[1] / 'tests'
-        fields = {
+        runner_fields = {
             'RUN_GATE_RECORD': 'ff-run-all-gate-record',
             '_reg_fx': 'ff-registration-probe',
             '_pred_fx': 'ff-skip-predicate-probe',
             '_probe_fx': 'ff-miss-probe-registration',
             '_fast_fx': 'ff-fast-integration',
             '_selfmut_fx': 'ff-run-all-selfmut',
-            '_mkchk_lx': 'ff-mkchk-layout',
-            '_mkchk_fx': 'ff-mktemp-template-check',
             '_ff_missing_nm': 'ff-run-all-verify-missing-node_modules',
             '_ff_ready_mcp': 'ff-run-all-verify-ready-mcp',
             '_ff_partial_mcp': 'ff-run-all-verify-partial-mcp',
             '_fu_fx': 'ff-followup-unlisted-probe',
             '_dg_fx': 'ff-run-all-dirty-guard',
             '_mg_fx': 'ff-run-all-mcp-deps-guard',
+        }
+        repository_fields = {
+            '_mkchk_lx': 'ff-mkchk-layout',
+            '_mkchk_fx': 'ff-mktemp-template-check',
             '_nt_fx': 'ff-node-test-guard',
         }
-        self.assertEqual(len(fields), 15, 'fixture path collection is empty/incomplete')
+        self.assertEqual(len(runner_fields) + len(repository_fields), 15,
+                         'fixture path collection is empty/incomplete')
         for suite, start, root_var, variables, names in (
-                ('run-all', 'if _ff_tmp_probe=', 'RUN_WORK', list(fields), list(fields.values())),
+                ('run-all', 'if _ff_tmp_probe=', 'RUN_WORK', list(runner_fields), list(runner_fields.values())),
+                ('repository-test-contracts', 'RUN_WORK=', 'RUN_WORK',
+                 list(repository_fields), list(repository_fields.values())),
                 ('review-wrapper-shim', '_ff_mktemp_out=', 'WORK', [],
                  ['ff-review-wrapper-shim-no-grok'])):
             with self.subTest(suite=suite), tempfile.TemporaryDirectory(prefix='fixture-shared-') as shared:
                 self.assertGreater(len(names), 0, 'precreated path collection is empty')
-                # The suite body lives in verify.sh and the cases it sources (run-all, Issue `#2696`).
+                # Read each suite's fixture setup together with its sourced cases.
                 source_files = [sources / suite / 'verify.sh', *sorted((sources / suite / 'cases').glob('*.sh'))]
                 source = chr(10).join(path.read_text(encoding='utf-8') for path in source_files)
                 begin = source.index(start)

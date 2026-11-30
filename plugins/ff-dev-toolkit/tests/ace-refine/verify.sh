@@ -652,6 +652,24 @@ contains "$REFINE_REPORT_SCRIPT" \
 contains "$REFINE_FILE" \
   "「live から参照あり」の除外枠も既定では R3-a の対象にしない" \
   "SKILL.md R1: live 参照の除外枠を既定で R3-a の対象にしない案内"
+contains "$REFINE_REPORT_SCRIPT" \
+  "ACE_HELPFUL_STALE_DAYS" \
+  "ace-refine-report の休眠在庫閾値環境変数"
+contains "$PLUGIN_ROOT/docs-template/scripts/ace/ace-dormant-stock.ts" \
+  "## 休眠在庫アーカイブ候補（" \
+  "ace-dormant-stock が休眠在庫を別枠セクションで出力する"
+contains "$REFINE_FILE" \
+  "ACE_HELPFUL_STALE_DAYS" \
+  "SKILL.md: 休眠在庫閾値（ACE_HELPFUL_STALE_DAYS）を案内している"
+contains "$REFINE_OPERATIONS_FILE" \
+  "> Archived: YYYY-MM-DD (graduated: A/D — 根拠)" \
+  "operations.md R3-a: A/D 卒業アーカイブの provenance 書式がある"
+contains "$PLAYBOOK_TEMPLATE" \
+  "ACE_HELPFUL_STALE_DAYS" \
+  "PLAYBOOK テンプレ: 休眠在庫閾値と A〜D 卒業基準がある"
+contains "$PLUGIN_ROOT/docs-template/scripts/ace/README.md" \
+  "ACE_HELPFUL_STALE_DAYS" \
+  "docs-template scripts/ace/README.md: 休眠在庫閾値（ACE_HELPFUL_STALE_DAYS）の表行がある"
 
 echo
 echo "== エントリ形式ゲート（Issue #286） =="

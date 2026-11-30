@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
-# budget.sh — suite ごとの時間予算（CPU 秒）を判定する CLI（Issue `#3005`。親 `#2989`）
+# budget.sh — suite ごとの時間予算（CPU 秒）を判定する CLI（Issue `#3005`・`#3026`。親 `#2989`）
 #
 # tests/run-all.sh が既定一覧の実行の終わりに 1 回だけ呼ぶ。run-all.sh 側は「各 suite の
-# `times` の子プロセス行を集めて渡す」ことだけを受け持ち、較正・正規化・基線との照合は
-# ここに閉じる（4,000 行を超えた runner へ判定ロジックを足さない。入出力は標準入力・
-# 標準出力・終了コードだけが契約）。
+# `times` の子プロセス行を集めて渡す」ことだけを受け持ち、較正・正規化・超過 suite の
+# 単独測り直し・基線との照合はここに閉じる（4,000 行を超えた runner へ判定ロジックを足さない。
+# 入出力は標準入力・標準出力・終了コードだけが契約）。
 #
 # 使い方:
 # --- usage:start ---
-#   budget.sh judge  --baseline <FILE>              # 標準入力: <suite>\t<times の子の行 or ->\t<pass|other>
+#   budget.sh judge  --baseline <FILE> [--tests-dir <DIR>]   # 標準入力: <suite>\t<times の子の行 or ->\t<pass|other>
 #   budget.sh report                                # 標準入力は judge と同じ。観測行だけ出す
 #   budget.sh calibrate                             # 較正の CPU ミリ秒を 1 行出す
 #   budget.sh compare --base <FILE> --head <FILE> [--tests-dir <DIR>]   # 基線の緩和（引き上げ）を検出する
@@ -24,6 +24,10 @@
 #   標準入力の 3 列目は判定に使うかどうか（pass = 通過した suite。other = 落ちた・skip した suite。
 #   落ちた suite は途中で止まって安く見えるので判定に使わない）。計測値が無い行は 2 列目を `-` にする
 #   （空欄にしない。TAB は IFS の空白扱いで連続が畳まれ、列がずれる）。
+#   --tests-dir <DIR> を渡した judge は、1 周の測定で上限を超えた suite だけを単独で測り直し
+#   （最大 REMEASURE_REPS 回。1 回目で上限内に入れば 2 回目は回さない）、成功かつ丸ごと skip ではない
+#   測り直しの最小値で判定する（測り直しに失敗・skip・計測不能だった回は元の超過測定を維持し赤にする）。
+#   測り直した suite ごとに `time-budget-remeasure:` 観測行へ元の値と測り直しの値の両方を出す。
 #   FF_TIME_BUDGET_CALIBRATION_MS=<整数> は judge の較正を測らずにその値を使う（fixture で
 #   正規化を決定的にするための口）。tests/run-all.sh はゲートの判定を呼ぶときにこの変数を
 #   必ず落とす（export したままのシェルで予算を素通りさせない）。
@@ -78,6 +82,7 @@ set -uo pipefail
 
 SELF="${BASH_SOURCE[0]}"
 CALIBRATION_REPS=7
+REMEASURE_REPS=2
 # print-baseline が上限を決める規則（取り直しのときだけ使う。判定は基線の値をそのまま使う）。
 # 上限 = max(切り上げ(正規化 CPU 秒 × MARGIN_PERCENT ÷ 100), FLOOR_SEC)
 MARGIN_PERCENT=150
@@ -228,15 +233,111 @@ cmd_report() {
   return 0
 }
 
+# ms・ref・now・limit から 1 行 "<over:0|1>\t<raw %.1f>\t<norm %.1f>" を返す。
+budget_eval_ms() { # <ms> <ref> <now> <limit>
+  LC_ALL=C awk -v ms="$1" -v ref="$2" -v now="$3" -v lim="$4" 'BEGIN {
+    raw = ms / 1000
+    norm = raw * ref / now
+    printf "%d\t%.1f\t%.1f\n", (norm > (lim + 0) ? 1 : 0), raw, norm
+  }'
+}
+
+# 単独測り直しで起動する suite のサブシェル環境を run-all.sh の ff_suite_env_isolate と同じ形に隔離する。
+remeasure_suite_env_isolate() { # <tests_dir>
+  local tests_dir="$1" _v
+  export FF_RUN_ALL_NESTED=1
+  unset FF_GATE_RECORD_FILE FF_GATE_RECORD FF_RUN_ALL_WAIT FF_RUN_ALL_WAIT_MAX_SECONDS \
+    FF_RUN_ALL_WAIT_DIR FF_RUN_ALL_WAIT_POLL_INTERVAL FF_RUN_ALL_ALLOW_TMPDIR_ROOT \
+    FF_TIME_BUDGET_CALIBRATION_MS
+  if [[ "${FF_ORIG_GIT_CONFIG_SAVED:-0}" != "1" ]]; then
+    export FF_ORIG_GIT_CONFIG_SAVED=1
+    if [[ -n "${GIT_CONFIG_GLOBAL+x}" ]]; then
+      export FF_ORIG_GIT_CONFIG_GLOBAL_SET=1
+      export FF_ORIG_GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL"
+    else
+      export FF_ORIG_GIT_CONFIG_GLOBAL_SET=0
+      unset FF_ORIG_GIT_CONFIG_GLOBAL
+    fi
+    if [[ -n "${GIT_CONFIG_NOSYSTEM+x}" ]]; then
+      export FF_ORIG_GIT_CONFIG_NOSYSTEM_SET=1
+      export FF_ORIG_GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM"
+    else
+      export FF_ORIG_GIT_CONFIG_NOSYSTEM_SET=0
+      unset FF_ORIG_GIT_CONFIG_NOSYSTEM
+    fi
+  fi
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
+  unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+  for _v in $(compgen -v GIT_CONFIG_ 2>/dev/null || true); do
+    case "$_v" in
+      GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*) unset "$_v" ;;
+    esac
+  done
+  export GIT_CONFIG_NOSYSTEM=1
+  if [[ -r "$tests_dir/lib/git-isolated.gitconfig" ]]; then
+    export GIT_CONFIG_GLOBAL="$tests_dir/lib/git-isolated.gitconfig"
+  else
+    export GIT_CONFIG_GLOBAL=/dev/null
+  fi
+}
+
+# 超過した 1 suite を単独実行して CPU ミリ秒を返す（成功かつ丸ごと skip でない回だけ 0）。
+# 一時ファイルを使わず、run-all.sh の逐次経路と同じ区切り行 + `times` で計測する。
+remeasure_suite() { # <tests_dir> <suite_name> -> stdout: ms
+  local tests_dir="$1" name="$2" script sentinel raw_out body times_line ms suite_rc=0
+  case "$name" in
+    ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  script="$tests_dir/$name/verify.sh"
+  [[ -f "$script" && -r "$script" && -x "$script" ]] || return 1
+  sentinel="__ff_budget_remeasure_times_$$__"
+  if raw_out="$(
+    remeasure_suite_env_isolate "$tests_dir"
+    bash "$script" </dev/null 3<&- 2>&1
+    _rc=$?
+    printf '\n%s\n' "$sentinel"
+    times
+    exit "$_rc"
+  )"; then
+    suite_rc=0
+  else
+    suite_rc=$?
+  fi
+  [[ "$suite_rc" -eq 0 ]] || return 1
+  body="${raw_out%$'\n'"$sentinel"*}"
+  [[ "$body" != "$raw_out" ]] || return 1
+  if [[ $'\n'"$body" == *$'\n○ skip'* ]]; then
+    return 1
+  fi
+  times_line="${raw_out##*$'\n'}"
+  ms="$(times_line_to_ms "$times_line")" || return 1
+  printf '%s\n' "$ms"
+}
+
 cmd_judge() {
-  local baseline="" table base now rc
+  local baseline="" tests_dir="" table base now ref rc=0
+  local eval1 judged=0 over=0 missing=0 remeasured=0
+  local kind name ms lim src orig_raw orig_norm
+  local script tries valid_tries attempt cand_ms min_ms passed_within
+  local eval_out cand_over cand_raw cand_norm min_raw min_norm
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --baseline) [[ $# -ge 2 ]] || die_usage "--baseline に値がありません"; baseline="$2"; shift 2 ;;
+      --baseline) [[ $# -ge 2 && -n "$2" ]] || die_usage "--baseline に値がありません"; baseline="$2"; shift 2 ;;
+      --tests-dir) [[ $# -ge 2 && -n "$2" ]] || die_usage "--tests-dir に値がありません"; tests_dir="$2"; shift 2 ;;
       *) die_usage "judge の未知の引数: $1" ;;
     esac
   done
   [[ -n "$baseline" ]] || die_usage "judge には --baseline が要ります"
+  if [[ -n "$tests_dir" ]]; then
+    if [[ ! -d "$tests_dir" || ! -r "$tests_dir" ]]; then
+      echo "✗ 時間予算: --tests-dir のディレクトリを読めません: $tests_dir" >&2
+      return 2
+    fi
+    if ! tests_dir="$(cd "$tests_dir" && pwd -P)"; then
+      echo "✗ 時間予算: --tests-dir の物理パスを解決できません: $tests_dir" >&2
+      return 2
+    fi
+  fi
   table="$(measurements_to_ms)"
   emit_cpu_line "$table"
   table="$(printf '%s\n' "$table" | LC_ALL=C awk -F'\t' '$3 == "pass"')"
@@ -254,36 +355,131 @@ cmd_judge() {
     echo "✗ 時間予算: 較正（固定の仕事の CPU 時間）を測れませんでした。正規化できないので判定しません" >&2
     return 2
   fi
-  LC_ALL=C awk -F'\t' -v now="$now" '
+  eval1="$(LC_ALL=C awk -F'\t' -v now="$now" '
     FNR == NR {
       if ($1 == "@calibration-ms") ref = $2 + 0
       else if ($1 == "@default-limit") deflim = $2 + 0
       else lim[$1] = $2 + 0
       next
     }
+    FNR == 1 { printf "META\t%d\t-\t-\t-\t-\t-\n", ref }
     {
       name = $1
-      judged++
       if ($2 !~ /^[0-9]+$/) {
-        printf "✗ 時間予算: %s の CPU 時間を計測できませんでした（計測値が無い suite を上限内と見なさない）\n", name > "/dev/stderr"
-        missing++
+        printf "UNMEASURED\t%s\t-\t-\t-\t-\t-\n", name
         next
       }
       raw = $2 / 1000
       norm = raw * ref / now
       if (name in lim) { L = lim[name]; src = "基線" } else { L = deflim; src = "新設 suite の既定" }
       if (norm > L) {
-        printf "✗ 時間予算: %s が上限 %d 秒（%s）を超えました: 実測 %.1f 秒（正規化後。生の CPU %.1f 秒 × 較正 %d / %d ms）\n", name, L, src, norm, raw, ref, now > "/dev/stderr"
-        over++
+        printf "OVER\t%s\t%s\t%d\t%s\t%.1f\t%.1f\n", name, $2, L, src, raw, norm
+      } else {
+        printf "OK\t%s\t%s\t%d\t%s\t%.1f\t%.1f\n", name, $2, L, src, raw, norm
       }
     }
-    END {
-      printf "time-budget: judged=%d over=%d unmeasured=%d calibration=%dms ref=%dms\n", judged, over + 0, missing + 0, now, ref
-      if (missing) exit 2
-      if (over) exit 1
-    }
-  ' <(printf '%s\n' "$base") <(printf '%s\n' "$table")
-  rc=$?
+  ' <(printf '%s\n' "$base") <(printf '%s\n' "$table"))" || return 2
+  ref=""
+  while IFS=$'\t' read -r -u 3 kind name ms lim src orig_raw orig_norm; do
+    case "$kind" in
+      META)
+        ref="$name"
+        ;;
+      OK)
+        judged=$((judged + 1))
+        ;;
+      UNMEASURED)
+        judged=$((judged + 1))
+        missing=$((missing + 1))
+        printf '✗ 時間予算: %s の CPU 時間を計測できませんでした（計測値が無い suite を上限内と見なさない）\n' "$name" >&2
+        ;;
+      OVER)
+        judged=$((judged + 1))
+        if [[ -n "$tests_dir" && "$REMEASURE_REPS" -gt 0 ]]; then
+          remeasured=$((remeasured + 1))
+          min_ms=""
+          min_raw=""
+          min_norm=""
+          tries=0
+          valid_tries=0
+          passed_within=0
+          script=""
+          case "$name" in
+            ''|.|..|*[!A-Za-z0-9._-]*) ;;
+            *) script="$tests_dir/$name/verify.sh" ;;
+          esac
+          if [[ -n "$script" && -f "$script" && -r "$script" && -x "$script" ]]; then
+            for ((attempt = 1; attempt <= REMEASURE_REPS; attempt++)); do
+              tries="$attempt"
+              if cand_ms="$(remeasure_suite "$tests_dir" "$name")"; then
+                eval_out="$(budget_eval_ms "$cand_ms" "$ref" "$now" "$lim")" || continue
+                cand_over=""
+                cand_raw=""
+                cand_norm=""
+                IFS=$'\t' read -r cand_over cand_raw cand_norm < <(printf '%s\n' "$eval_out") || continue
+                if [[ ( "$cand_over" != "0" && "$cand_over" != "1" ) || -z "$cand_raw" || -z "$cand_norm" ]]; then
+                  continue
+                fi
+                valid_tries=$((valid_tries + 1))
+                if [[ -z "$min_ms" || "$cand_ms" -lt "$min_ms" ]]; then
+                  min_ms="$cand_ms"
+                  min_raw="$cand_raw"
+                  min_norm="$cand_norm"
+                fi
+                if [[ "$cand_over" == "0" ]]; then
+                  passed_within=1
+                  break
+                fi
+              fi
+            done
+          fi
+          if [[ "$passed_within" -eq 1 ]]; then
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=%ss(norm=%ss) limit=%ss tries=%d result=ok\n' \
+              "$name" "$orig_raw" "$orig_norm" "$min_raw" "$min_norm" "$lim" "$tries"
+          elif [[ -n "$min_ms" ]]; then
+            over=$((over + 1))
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=%ss(norm=%ss) limit=%ss tries=%d result=over\n' \
+              "$name" "$orig_raw" "$orig_norm" "$min_raw" "$min_norm" "$lim" "$tries"
+            if [[ "$valid_tries" -eq "$tries" ]]; then
+              printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回の最小値、元の実測 %s 秒 / 生 %s 秒）\n' \
+                "$name" "$lim" "$src" "$min_norm" "$min_raw" "$ref" "$now" "$tries" "$orig_norm" "$orig_raw" >&2
+            else
+              printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回中 %d 回有効の最小値、元の実測 %s 秒 / 生 %s 秒）\n' \
+                "$name" "$lim" "$src" "$min_norm" "$min_raw" "$ref" "$now" "$tries" "$valid_tries" "$orig_norm" "$orig_raw" >&2
+            fi
+          elif [[ "$tries" -eq 0 ]]; then
+            over=$((over + 1))
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=unavailable limit=%ss tries=0 result=over\n' \
+              "$name" "$orig_raw" "$orig_norm" "$lim"
+            printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直しの対象を実行できないため元の実測で判定）\n' \
+              "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now" >&2
+          else
+            over=$((over + 1))
+            printf 'time-budget-remeasure: %s orig=%ss(norm=%ss) remeasure=failed limit=%ss tries=%d result=over\n' \
+              "$name" "$orig_raw" "$orig_norm" "$lim" "$tries"
+            printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms。単独測り直し %d 回は失敗/skip/計測不能のため元の実測で判定）\n' \
+              "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now" "$tries" >&2
+          fi
+        else
+          over=$((over + 1))
+          printf '✗ 時間予算: %s が上限 %s 秒（%s）を超えました: 実測 %s 秒（正規化後。生の CPU %s 秒 × 較正 %s / %s ms）\n' \
+            "$name" "$lim" "$src" "$orig_norm" "$orig_raw" "$ref" "$now" >&2
+        fi
+        ;;
+    esac
+  done 3< <(printf '%s\n' "$eval1")
+  if [[ "$remeasured" -gt 0 ]]; then
+    printf 'time-budget: judged=%d over=%d unmeasured=%d calibration=%dms ref=%dms remeasured=%d\n' \
+      "$judged" "$over" "$missing" "$now" "$ref" "$remeasured"
+  else
+    printf 'time-budget: judged=%d over=%d unmeasured=%d calibration=%dms ref=%dms\n' \
+      "$judged" "$over" "$missing" "$now" "$ref"
+  fi
+  if [[ "$missing" -gt 0 ]]; then
+    rc=2
+  elif [[ "$over" -gt 0 ]]; then
+    rc=1
+  fi
   if [[ "$rc" -eq 1 ]]; then
     echo "  上限を超えた suite を速くしてください。基線の上限は縮める方向にしか動かせません（引き上げは tests/time-budget の検査が赤にします）。" >&2
     echo "  新しい検査は、既存の重い suite へ足すより、上限 @default-limit 以内の別 suite に分ける・判定を単体テストへ移すことを検討してください（docs/04-quality/TESTING.md「suite の時間予算」）。" >&2

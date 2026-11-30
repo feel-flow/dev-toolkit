@@ -14,19 +14,13 @@
 #   PQ. 準備の行を 2 つ並べて足しても変わらない（2 行目以降の準備の行の引き継ぎ）
 #   PD. 終了コードを変数へ受けた後に、表示だけの行（tail / wc / echo など）を足しても変わらない
 #   PS. 区切りを改行から `;` へ替えた 1 行の形でも、止める・止めないが変わらない（タグは dropped /
-#       swallowed で分かれるので比べない）。区切りを持つ本文 4 種だけが対象
+#       swallowed で分かれるので比べない）。区切りを持つ本文 4 種（quoted-exit を含む。Issue `#2837`）が対象
 #   PI. 各行を字下げしても変わらない
-#   PX. 現行の検出器で判定が変わる形の名簿（下の PINNED_*）は、変わる側として固定する。
+#   PX. 現行の検出器で判定が変わる形の名簿（下の PINNED_PREP）は、変わる側として固定する。
 #       コマンド置換の代入は、置換の中の起動を数えると検出器が定めている（is_gate_launch のコメント）。
-#       `:` / `source` / `.` / `grep` / `sed` / `ls` は、起動から外す語彙（cd・export・set などの組み込みと、
-#       is_fmt_word・`git status` の表示の語彙）に入っていないので既定で起動に数える。表示の語でも
-#       ファイルへ書く形（`tail … > <file>`）は表示にしない（is_display_only）。名簿の形を通す側へ
-#       変えたら、名簿と PREP / SHOW_LINES を同じ変更で動かす。名簿は 2026-11-17 の再現実験で残った形で、
-#       判定が変わる形の網羅ではない（たとえば `for … done` などブロックの印を持つ行を `|| exit N` の
-#       本文の前へ足すと、fail-fast の例外から外れて止まる）
-#   PK. 既知の食い違い: 1 行の `<ゲート>; rc=$?; exit "$rc"`（引用符付き）は、複数行なら止めないのに
-#       gate-exit-swallowed で止まる（Issue `#2837`）。直すまでは止まる側として固定し、直したら
-#       この固定を外して PS の対象へ戻す
+#       `:` / `source` / `.` は起動から外す語彙に入っていないので既定で起動に数える。
+#       なお、rc を変数へ捕獲した後（g_state == 2）の中間行は名簿外を起動に数えない規則（Issue `#2907` /
+#       `#2839`）により、grep / sed / ls / ファイル書き出し tail / 多段パイプ要約はいずれも SHOW_LINES 側へ移した。
 #   PM. 変異検出: 検出器の規則を 1 つ外したコピーで、判定が変わる行の集合を期待と照合する
 #
 # 空振り検出: 行の集合・本文の集合・検査した件数が下の下限を割る、検出器が無い・読めない、検出器が
@@ -132,10 +126,16 @@ PREP=(
   'test -d /tmp/sp || exit 2'
   '[ -d /tmp/sp ] || exit 2'
   'umask 022'
+  'python3 -c "import PIL" || exit 3'
+  '[ "$(git rev-parse --show-toplevel)" = "/path/to/repo" ] || exit 2'
+  'if [ -z "$ROOT" ]; then echo "missing" >&2; exit 2; fi'
+  '[ "$(git rev-parse --show-toplevel)" = "/path/to/repo" ] || { echo "root mismatch" >&2; exit 2; }'
   "cat > /tmp/sp/x.sh <<'EOF'${NL}echo hi${NL}EOF"
   "cat > /tmp/sp/x.sh <<'EOF'"
+  "python3 - <<'EOF' > /tmp/sp/prompt.txt${NL}print('hi')${NL}EOF"
+  "python3 - <<'EOF' > /tmp/sp/prompt.txt"
 )
-# 表示だけの行: rc を受けた後へ足しても判定が変わらない集合
+# 表示・ログ要約の行: rc を受けた後へ足しても判定が変わらない集合
 SHOW_LINES=(
   'tail -n 15 /tmp/sp/run.log'
   'echo "done at $(date)"'
@@ -144,6 +144,11 @@ SHOW_LINES=(
   ''
   "printf 'rc=%s\\n' \"\$rc\""
   'cat /tmp/sp/run.log | tail -3'
+  'grep -nE "FAIL|ERROR" /tmp/sp/run.log | grep -v "ignore" | tail -8'
+  'grep -c FAIL /tmp/sp/run.log'
+  "sed -n '1,5p' /tmp/sp/run.log"
+  'ls -la /tmp/sp'
+  'tail -n 15 /tmp/sp/run.log > /tmp/sp/tail.txt'
 )
 # 現行の検出器で判定が変わる形（PX）。足すと、伝播している本文でもその行を名指して止める
 PINNED_PREP=(
@@ -153,12 +158,6 @@ PINNED_PREP=(
   ': > /tmp/sp/run.log'
   '. ./env.sh'
   'source ./env.sh'
-)
-PINNED_SHOW=(
-  'grep -c FAIL /tmp/sp/run.log'
-  "sed -n '1,5p' /tmp/sp/run.log"
-  'ls -la /tmp/sp'
-  'tail -n 15 /tmp/sp/run.log > /tmp/sp/tail.txt'
 )
 # 準備の行を 2 つ並べるときの相手（PQ）
 CARRIERS=(
@@ -253,12 +252,12 @@ insert_after_rc() {
 }
 
 echo "prefix-invariance: 集合（空振り検出）"
-if [ "${#PREP[@]}" -ge 21 ]; then ok "準備の行が ${#PREP[@]} 形ある"; else bad "準備の行が少ない（${#PREP[@]} 形）"; fi
-if [ "${#SHOW_LINES[@]}" -ge 7 ]; then ok "表示だけの行が ${#SHOW_LINES[@]} 形ある"; else bad "表示だけの行が少ない（${#SHOW_LINES[@]} 形）"; fi
-if [ "${#PINNED_PREP[@]}" -eq 6 ] && [ "${#PINNED_SHOW[@]}" -eq 4 ]; then
-  ok "判定が変わる形の名簿が 10 形ある"
+if [ "${#PREP[@]}" -ge 27 ]; then ok "準備の行が ${#PREP[@]} 形ある"; else bad "準備の行が少ない（${#PREP[@]} 形）"; fi
+if [ "${#SHOW_LINES[@]}" -ge 12 ]; then ok "表示・ログ要約の行が ${#SHOW_LINES[@]} 形ある"; else bad "表示・ログ要約の行が少ない（${#SHOW_LINES[@]} 形）"; fi
+if [ "${#PINNED_PREP[@]}" -eq 6 ]; then
+  ok "判定が変わる形の名簿が 6 形ある"
 else
-  bad "判定が変わる形の名簿の件数が違う（準備 ${#PINNED_PREP[@]} / 表示 ${#PINNED_SHOW[@]}）"
+  bad "判定が変わる形の名簿の件数が違う（準備 ${#PINNED_PREP[@]}）"
 fi
 if [ "${#GATES[@]}" -eq 2 ] && [ "${#BODY_NAMES[@]}" -eq 8 ] && [ "${#BODY_EXPECT_NAMED[@]}" -eq 8 ] && [ "${#BODY_EXPECT_OTHER[@]}" -eq 8 ]; then
   ok "本文の集合が 16 形ある"
@@ -318,7 +317,7 @@ for g in "${GATES[@]}"; do
   done
   gi=$((gi + 1))
 done
-close_group "PP" 336
+close_group "PP" 432
 
 echo "prefix-invariance: PQ — 準備の行を 2 つ並べて足す"
 for pair_body in "1 propagate" "0 dropped-exit"; do
@@ -333,9 +332,9 @@ for pair_body in "1 propagate" "0 dropped-exit"; do
     done
   done
 done
-close_group "PQ" 336
+close_group "PQ" 432
 
-echo "prefix-invariance: PD — rc を受けた後に表示だけの行を足す"
+echo "prefix-invariance: PD — rc を受けた後に表示・ログ要約の行を足す"
 gi=0
 for g in "${GATES[@]}"; do
   for kind in "${BODY_NAMES[@]}"; do
@@ -349,7 +348,7 @@ for g in "${GATES[@]}"; do
   done
   gi=$((gi + 1))
 done
-close_group "PD" 42
+close_group "PD" 72
 
 echo "prefix-invariance: PS / PI — 区切りと字下げ"
 gi=0
@@ -357,15 +356,14 @@ for g in "${GATES[@]}"; do
   for kind in "${BODY_NAMES[@]}"; do
     base="$(body_text "$g" "$kind" nl)"
     set_base "$DETECTOR" "$base"
-    # quoted-exit の 1 行形は既知の食い違い（PK）なので、直るまで PS の対象から外す
-    if body_has_separator "$kind" && [ "$kind" != quoted-exit ]; then
+    if body_has_separator "$kind"; then
       check "$base" "$(body_text "$g" "$kind" semi)" dec "ゲート ${gi} の ${kind} の ; 区切りの 1 行形"
     fi
     check "$base" "$(indent_text "$base")" full "ゲート ${gi} の ${kind} の字下げ"
   done
   gi=$((gi + 1))
 done
-close_group "PS / PI" 22
+close_group "PS / PI" 24
 
 echo "prefix-invariance: PX — 現行の検出器で判定が変わる形"
 gi=0
@@ -379,26 +377,6 @@ for g in "${GATES[@]}"; do
       bad "ゲート ${gi}: 準備の位置の [${p}] の判定が名簿と違う: [${V_DEC}:${V_TAG}] 名指し=[${V_LINE}]（通す側へ変えたなら名簿から PREP へ移す）"
     fi
   done
-  for d in "${PINNED_SHOW[@]}"; do
-    verdict "$DETECTOR" "$(insert_after_rc "$base" "$d")"
-    if [ "$V_DEC" = deny ] && [ "$V_TAG" = gate-exit-dropped ] && [ "$V_LINE" = "$d" ]; then
-      ok "ゲート ${gi}: rc の後の [${d}] はその行を名指して止める"
-    else
-      bad "ゲート ${gi}: rc の後の [${d}] の判定が名簿と違う: [${V_DEC}:${V_TAG}] 名指し=[${V_LINE}]（通す側へ変えたなら名簿から SHOW_LINES へ移す）"
-    fi
-  done
-  gi=$((gi + 1))
-done
-
-echo "prefix-invariance: PK — 既知の食い違い"
-gi=0
-for g in "${GATES[@]}"; do
-  verdict "$DETECTOR" "$(body_text "$g" quoted-exit semi)"
-  if [ "$V_DEC" = deny ] && [ "$V_TAG" = gate-exit-swallowed ]; then
-    ok "ゲート ${gi}: 1 行の rc=\$?; exit \"\$rc\" は gate-exit-swallowed で止まる（既知の誤検知）"
-  else
-    bad "ゲート ${gi}: 1 行の rc=\$?; exit \"\$rc\" の判定が変わった: [${V_DEC}:${V_TAG}]（直したなら PK を外して PS の対象へ戻す）"
-  fi
   gi=$((gi + 1))
 done
 
@@ -441,21 +419,27 @@ pm_expect() { # <名前> <awk プログラム> <prep|show> <期待する集合> 
 pm_expect pm1 'index($0, "if (w ~ /^(set|shopt|unset|umask|trap)$/) return 0") { next } { print }' prep \
   '[set -u][umask 022]' \
   "set / umask を起動に数えると、その 2 形だけが判定を変える"
-# PM2: 表示だけの区間を起動に数える
-pm_expect pm2 'index($0, "if (is_display_only(s)) return 0") { next } { print }' show \
-  '[tail -n 15 /tmp/sp/run.log][wc -l /tmp/sp/run.log][cat /tmp/sp/run.log | tail -3]' \
-  "表示だけの区間を起動に数えると、tail / wc / cat の 3 形だけが判定を変える"
+# PM2: rc 保持中（g_state == 2）のログ要約スキップを外すと、ログ要約 5 形が判定を変える
+pm_expect pm2 'index($0, "if (skip_other_launch && is_log_summary_seg(s)) return is_named_gate(s)") { next } { print }' show \
+  '[grep -nE "FAIL|ERROR" /tmp/sp/run.log | grep -v "ignore" | tail -8][grep -c FAIL /tmp/sp/run.log][sed -n '\''1,5p'\'' /tmp/sp/run.log][ls -la /tmp/sp][tail -n 15 /tmp/sp/run.log > /tmp/sp/tail.txt]' \
+  "rc 保持中のログ要約スキップを外すと、grep / sed / ls / ファイル書き出し tail の 5 形が判定を変える"
 # PM3: cd / export を起動に数える
 pm_expect pm3 'index($0, "if (w ~ /^(cd|pushd|popd|export|exit|return)$/) return 0") { next } { print }' prep \
   '[cd /path/to/repo][export FOO=bar][export A=1 B=2]' \
   "cd / export を起動に数えると、その 3 形だけが判定を変える（cd … || exit 2 は fail-fast の形として通ったまま）"
-# PM4: 表示の語がファイルへ書く形を、表示のまま数える
+# PM4: 表示の語がファイルへ書く形を、表示のまま数える（g_state == 0 の単体ファイル書き込みで変異前後の反転を確認）
 if m4="$(mutant pm4 'index($0, "if (index(t, \">\") || index(t, \"<<\")) return 0") { next } { print }')" && [ -n "$m4" ]; then
-  verdict "$m4" "$(insert_after_rc "$(body_text "${GATES[1]}" propagate nl)" "${PINNED_SHOW[3]}")"
-  if [ "$V_DEC" = allow ]; then
-    ok "pm4: ファイルへ書く形の除外を外すと、名簿の [${PINNED_SHOW[3]}] が素通しになる"
+  pm4_input="tail -n 15 /tmp/sp/run.log > /tmp/sp/tail.txt${NL}echo \"EXIT=\$?\""
+  verdict "$DETECTOR" "$pm4_input"
+  if [ "$V_DEC" != deny ] || [ "$V_TAG" != gate-exit-dropped ]; then
+    bad "pm4: 変異前の検出器が単体のファイル書き出し tail を gate-exit-dropped で止めていない: [${V_DEC}:${V_TAG}]"
   else
-    bad "pm4: ファイルへ書く形の除外を外しても判定が変わらない: [${V_DEC}:${V_TAG}]"
+    verdict "$m4" "$pm4_input"
+    if [ "$V_DEC" = allow ]; then
+      ok "pm4: ファイルへ書く形の除外を外すと、単体のファイル書き出し tail + echo EXIT=\$? が gate-exit-dropped から素通しへ反転する"
+    else
+      bad "pm4: ファイルへ書く形の除外を外しても判定が変わらない: [${V_DEC}:${V_TAG}]"
+    fi
   fi
 else
   bad "pm4: 変異の置換が検出器に当たらない（検出器の該当行が変わった）"

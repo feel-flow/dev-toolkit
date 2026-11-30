@@ -861,8 +861,80 @@ closing_numbers="${closing_numbers//$'\r'/}"  # Windows の jq.exe は改行を 
 # 本文の 1 行を `C <番号>` / `R <番号>` に分ける。同じ番号が両方なら C。
 classify_issue_refs() {
   LC_ALL=C awk '
+  BEGIN {
+    in_fence = 0; fence_ch = ""; fence_len = 0; in_comment = 0
+  }
+  function find_code_span_end(str, start, run,   len, j, u) {
+    len = length(str)
+    j = start
+    while (j <= len) {
+      if (substr(str, j, 1) == "`") {
+        u = 0
+        while (j + u <= len && substr(str, j + u, 1) == "`") u++
+        if (u == run) return j + u
+        j += u
+        continue
+      }
+      j++
+    }
+    return 0
+  }
+  function strip_visible(raw,   i, len, out, c, bt, close_pos) {
+    out = ""
+    i = 1
+    len = length(raw)
+    while (i <= len) {
+      if (in_comment) {
+        if (substr(raw, i, 3) == "-->") { in_comment = 0; i += 3; out = out " "; continue }
+        i++
+        continue
+      }
+      c = substr(raw, i, 1)
+      if (c == "`") {
+        bt = 0
+        while (i + bt <= len && substr(raw, i + bt, 1) == "`") bt++
+        close_pos = find_code_span_end(raw, i + bt, bt)
+        if (close_pos > 0) {
+          out = out " "
+          i = close_pos
+          continue
+        }
+        out = out substr(raw, i, bt)
+        i += bt
+        continue
+      }
+      if (substr(raw, i, 4) == "<!--") { in_comment = 1; i += 4; continue }
+      out = out c
+      i++
+    }
+    return out
+  }
   {
-    line = " " tolower($0)
+    raw = $0
+    gsub(/\r/, "", raw)
+    if (in_fence) {
+      rest = raw
+      sub(/^[ \t]+/, "", rest)
+      fn = 0
+      while (fn < length(rest) && substr(rest, fn + 1, 1) == fence_ch) fn++
+      if (fn >= fence_len && substr(rest, fn + 1) ~ /^[ \t]*$/) in_fence = 0
+      next
+    }
+    if (!in_comment) {
+      rest = raw
+      sub(/^[ \t]+/, "", rest)
+      if (rest ~ /^(```+|~~~+)/) {
+        fch = substr(rest, 1, 1)
+        flen = 0
+        while (flen < length(rest) && substr(rest, flen + 1, 1) == fch) flen++
+        if (!(fch == "`" && index(substr(rest, flen + 1), "`") > 0)) {
+          in_fence = 1; fence_ch = fch; fence_len = flen
+          next
+        }
+      }
+    }
+    vis = strip_visible(raw)
+    line = " " tolower(vis)
     refpat = "[#]" "[0-9]+"
     while (match(line, "[^a-z0-9_](close[sd]?|fix(es|ed)?|resolve[sd]?|refs?)[ \t]*:?[ \t]*" refpat)) {
       raw = substr(line, RSTART, RLENGTH)
@@ -973,92 +1045,26 @@ case "$MAX_ISSUES" in
 esac
 [ "$MAX_ISSUES" -ge 1 ] 2>/dev/null || MAX_ISSUES=5
 
-# ブロックがあるのに未記入か（集計器の planned_only と同じ判定）。マーカーの一致条件・
-# キーの解析・`as_days()` の書式・malformed への振り分けは集計器の実装と同形にする。
-# scripts/lib/finish-precheck.sh の ff_precheck_effort_actual_missing と同じ判定（変えるときは両方同時に直す）。
-# 終了コード 0 = 未記入（= 集計器の planned_only）/ 1 = それ以外（ブロック不在・
-# 記入済み・書式不正）。
+# ブロックがあるのに未記入か（集計器の planned_only と同じ判定）および Refs 継続報告マーカー判定。
+# scripts/lib/effort-actual-check.sh を scripts/lib/finish-precheck.sh と共有し、
+# precheck とガードで判定が食い違わないようにする。読めない配置では fail-open（MCP は理由通知）。
+EFFORT_CHECK_LIB="${BASH_SOURCE[0]%/*}/../scripts/lib/effort-actual-check.sh"
+_ff_effort_actual_check_loaded=0
+# shellcheck source=../scripts/lib/effort-actual-check.sh
+if [ ! -f "$EFFORT_CHECK_LIB" ] || [ -L "$EFFORT_CHECK_LIB" ] || [ ! -r "$EFFORT_CHECK_LIB" ] \
+   || ! . "$EFFORT_CHECK_LIB" 2>/dev/null \
+   || [ "${_ff_effort_actual_check_loaded:-0}" != "1" ] \
+   || [ "$(type -t ff_effort_actual_is_unfilled)" != "function" ] \
+   || [ "$(type -t ff_effort_refs_report_state)" != "function" ]; then
+  mcp_skip "判定ヘルパ scripts/lib/effort-actual-check.sh を読めないため、閉じる Issue の工数実績を検査せずに通しました。"
+fi
+
 is_effort_unfilled() {
-  printf '%s\n' "$1" | LC_ALL=C awk '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    # 集計器 as_hours(): 未記入は -1、数値でない値・0 以下は -2（書式不正）、
-    # `effort_unit` の宣言と値の単位の食い違いは -3（unit_mismatch）
-    function as_hours(s, unit,   v) {
-      s = trim(s)
-      if (s == "" || s == "(未記入)") return -1
-      if (s ~ /^[0-9]+(\.[0-9]+)?h$/) {
-        if (unit != "h") return -3
-        sub(/h$/, "", s); v = s + 0
-        return (v <= 0) ? -2 : v
-      }
-      if (s ~ /^[0-9]+(\.[0-9]+)?d$/) {
-        if (unit == "h") return -3
-        sub(/d$/, "", s); v = s + 0
-        return (v <= 0) ? -2 : v * 8
-      }
-      return -2
-    }
-    {
-      line = $0
-      sub(/\r$/, "", line)   # CRLF 本文でも集計器と同じ行に見えるようにする
-      if (line == "<!-- ff-effort:begin -->") {
-        if (hasblock) broken = 1   # 2 組目
-        inblock = 1; hasblock = 1; next
-      }
-      if (line == "<!-- ff-effort:end -->") {
-        if (inblock != 1) broken = 1   # begin より前 / 2 組目
-        inblock = 0; closed = 1; next
-      }
-      if (inblock != 1) next
-      if (line !~ /^-[ ]*[a-z_]+[ ]*:/) next
-      colon = index(line, ":")
-      key = substr(line, 1, colon - 1)
-      val = substr(line, colon + 1)
-      sub(/^-[ ]*/, "", key); key = trim(key)
-      val = trim(val)
-      if (key == "effort_human_planned") { if (hp_seen) broken = 1; hp_seen = 1; hp_raw = val }
-      else if (key == "effort_ai_planned") { if (ap_seen) broken = 1; ap_seen = 1; ap_raw = val }
-      else if (key == "effort_ai_actual") { if (aa_seen) broken = 1; aa_seen = 1; aa_raw = val }
-      else if (key == "effort_unit") { if (un_seen) broken = 1; un_seen = 1; unit = val }
-    }
-    END {
-      # ブロック不在は close-issue 手順 5a の fail-open 契約どおり止めない
-      if (!hasblock) exit 1
-      if (!closed) broken = 1           # 未閉鎖ブロックは集計器でも malformed
-      if (broken) exit 1
-      # 未知の単位宣言は集計器では malformed
-      if (un_seen && unit != "h") exit 1
-      hp = hp_seen ? as_hours(hp_raw, unit) : -1
-      ap = ap_seen ? as_hours(ap_raw, unit) : -1
-      aa = aa_seen ? as_hours(aa_raw, unit) : -1
-      # 兄弟キーの書式不正・単位の食い違いは集計器では planned_only より先に
-      # malformed / unit_mismatch へ落ちる
-      if (hp == -2 || ap == -2 || aa == -2) exit 1
-      if (hp == -3 || ap == -3 || aa == -3) exit 1
-      if (aa < 0) exit 0                # planned_only（= 止める唯一の状態）
-      exit 1
-    }
-  ' 2>/dev/null
+  printf '%s\n' "$1" | ff_effort_actual_is_unfilled 2>/dev/null
 }
 
-# Refs だけの未記入 Issue について、この PR の完了報告がコメントにあるか。
-# hit = 印がある / miss = 読めたが印が無い / unread = comments を解釈できない。
-# 印は `<!-- close-issue-report:PR-<この PR 番号> -->` の完全な部分文字列
-# （末尾の空白と閉じまで含める。番号の前方一致で隣の PR を拾わない）。
 refs_report_state() {
-  local state
-  state="$(printf '%s' "$1" | jq -r --arg marker "$2" '
-    if (.comments | type) != "array" then "unread"
-    elif any(.comments[]; (type != "object") or ((.body != null) and ((.body | type) != "string"))) then "unread"
-    elif any(.comments[]; ((.body // "") | contains($marker))) then "hit"
-    else "miss"
-    end
-  ' 2>/dev/null)" || state="unread"
-  state="${state//$'\r'/}"
-  case "$state" in
-    hit | miss | unread) printf '%s\n' "$state" ;;
-    *) printf '%s\n' unread ;;
-  esac
+  ff_effort_refs_report_state "$1" "$2"
 }
 
 unfilled=""

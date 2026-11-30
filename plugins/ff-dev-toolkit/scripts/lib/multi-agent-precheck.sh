@@ -384,7 +384,7 @@ show_lane_precheck() { # <cli>
 #   lane_precheck.<cli>=skipped reason=delegated
 # verdict:
 #   unavailable … 起動前の確認で使えないと分かった。理由は usage=exhausted / unauthenticated、
-#                 sandbox=refused-to-start / unsandboxed-start / inert のどれか
+#                 sandbox=refused-to-start / unsandboxed-start / inert / write-granted のどれか
 #   available   … 利用枠を読めて残っており、sandbox の拒否も見つからない。実行時の失敗（モデル非対応など）が
 #                 無いことの保証ではない
 #   unknown     … 確かめられない。使えるとも使えないとも言わない
@@ -393,6 +393,7 @@ show_lane_precheck() { # <cli>
 # sandbox: not-probed（この CLI に起動前の sandbox 判定が無い、またはアダプタが見つからず判定を走らせていない）/
 #          no-refusal（拒否も不活性も見つからない。適用の記録が増えた回のほか、probe の timeout・sandbox と
 #          無関係な失敗も含むので、適用の断定ではない）/ refused-to-start / unsandboxed-start / inert /
+#          write-granted（作業ツリーが GROK_HOME・一時ディレクトリまたは read_write_paths と重なり起動前ガードが拒否する）/
 #          undetermined（測れなかった）
 # off: MULTI_AGENT_LANE_PRECHECK=off（と review 以外のタスク）では確かめず、CLI ごとの行は出さない。
 # 期限: CLI ごとに直列で、利用枠・認証の取得が MULTI_AGENT_LANE_PRECHECK_TIMEOUT 秒（既定 10）、grok の
@@ -461,7 +462,7 @@ lane_precheck_sandbox_of() { # <cli>
         reason="${reason%%$'\n'*}"
       fi
       case "$kind" in
-        refused-to-start|unsandboxed-start|inert|undetermined) ;;
+        refused-to-start|unsandboxed-start|inert|write-granted|undetermined) ;;
         # 契約外の種別は「測れなかった」と読む（使えないとも使えるとも断定しない）
         *) kind="undetermined" ;;
       esac
@@ -478,7 +479,7 @@ lane_precheck_verdict_of() { # <usage> <sandbox>
     exhausted|unauthenticated) printf 'unavailable\n'; return 0 ;;
   esac
   case "$2" in
-    refused-to-start|unsandboxed-start|inert) printf 'unavailable\n'; return 0 ;;
+    refused-to-start|unsandboxed-start|inert|write-granted) printf 'unavailable\n'; return 0 ;;
   esac
   if [[ "$1" == "available" ]]; then
     case "$2" in

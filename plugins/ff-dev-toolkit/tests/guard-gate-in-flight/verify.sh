@@ -5,6 +5,7 @@
 # 空振り検出: mutation-harness で 5 件すべて detected・SURVIVED 0・未変異対照 88 件 pass（edit-live-bypass=13 fail / bash-git-write-bypass=4 fail / dead-pid-no-reclaim=rc1 / symlink-deleted=2 fail / missing-lib-fail-open=1 fail）。
 # 空振り検出: G8（別 detach worktree での baseline 実行中は元ツリーを凍結しない）は mutation-harness で 2 変異すべて detected（g8-edit-common-dir-leak=17 fail / g8-bash-collapse-protect-trees=13 fail、SURVIVED 0、対照 98 件 pass、2026-11-21 実測）。
 # 空振り検出: G9（worktree 22 本環境での高速判定・プロセス抑止・symlink 非スキップ・サブディレクトリ symlink フォールバック、Issue `#2918` / `#2954`）は隔離コピーでの 3 変異すべて検出（g9-symlink-skip-leak=1 fail / g9-no-dotgit-cache=1 fail / g9-no-symlink-fallback=1 fail、対照 112 件 pass、2026-11-22 macOS 実測）。
+# 空振り検出: G10（別 worktree 稼働中の非交差早期通過・別 worktree 直接書込/ファイル symlink/スクリプト本文抑止・ACK 高速経路・git check-ignore キャッシュ、Issue `#3040`）は隔離コピーでの 6 変異すべて検出・SURVIVED 0（g10-no-early-exit=rc124 timeout + 2 fail / g10-direct-write-bypass=5 fail / g10-no-symlink-follow=4 fail / g10-no-script-body-check=1 fail / g10-no-ack-fastpath=1 fail / g10-no-check-ignore-cache=1 fail、対照 138 件 pass、2026-11-29 macOS / Bash 3.2 実測）。
 #
 # run-all-required: no — jq / git 不在での skip を許容する
 
@@ -708,6 +709,202 @@ WRAP
 else
   bad "G9: 22 本の worktree 作成に失敗"
 fi
+
+echo "== G10: 別 worktree 稼働中の非交差早期通過・symlink 脱出抑止・ACK/check-ignore 最適化（Issue \`#3040\`） =="
+G10_WT_A="$WORK/g10-wt-a"
+G10_WT_B="$WORK/g10-wt-b"
+G10_WT_PREF="$WORK/g10-wt-b-sibling"
+ff_git_fixture_init "$G10_WT_A" "gate-guard" "gate-guard@example.invalid"
+git -C "$G10_WT_A" symbolic-ref HEAD refs/heads/main
+printf 'echo g10\n' > "$G10_WT_A/tracked.sh"
+printf 'ignored.log\nignored_escape.log\n' > "$G10_WT_A/.gitignore"
+git -C "$G10_WT_A" add tracked.sh .gitignore
+git -C "$G10_WT_A" commit -q -m init
+git -C "$G10_WT_A" worktree add -q -b g10-b "$G10_WT_B"
+git -C "$G10_WT_A" worktree add -q -b g10-b-sib "$G10_WT_PREF"
+cp "$RUN_ALL" "$G10_WT_A/big.sh"
+printf '#!/usr/bin/env bash\necho cross > "%s/tracked.sh"\n' "$G10_WT_B" > "$G10_WT_A/helper_cross.sh"
+ln -s "$G10_WT_B/tracked.sh" "$G10_WT_A/escape_link"
+ln -s "$G10_WT_B/tracked.sh" "$G10_WT_B/ignored_escape.log"
+
+G10_WT_B_GD="$(git -C "$G10_WT_B" rev-parse --absolute-git-dir)"
+G10_WT_B_PHYS="$(cd "$G10_WT_B" && pwd -P)"
+G10_WT_B_MDIR="$(ff_gate_marker_dir "$G10_WT_B_GD")"
+mkdir -p "$G10_WT_B_MDIR"
+sleep 300 &
+G10_PID=$!
+SL_PIDS="$SL_PIDS $G10_PID"
+G10_START="$(ff_gate_ps_lstart "$G10_PID" || true)"
+[ -n "$G10_START" ] || { bad "G10: sleeper の lstart を取得できない"; exit 1; }
+G10_MARKER="$G10_WT_B_MDIR/$G10_PID"
+printf '%s\n' "$G10_START" > "$G10_MARKER"
+printf 'label=tests/run-all.sh\ntree=%s\n' "$G10_WT_B_PHYS" > "${G10_MARKER}.meta"
+
+G10_BIN="$WORK/g10-bin"
+G10_LOG="$WORK/g10-calls.log"
+mkdir -p "$G10_BIN"
+_g10_real_git="$(command -v git)"
+_g10_real_awk="$(command -v awk)"
+cat > "$G10_BIN/git" <<WRAP
+#!/bin/sh
+printf 'git %s\n' "\$*" >> "$G10_LOG"
+exec "$_g10_real_git" "\$@"
+WRAP
+cat > "$G10_BIN/awk" <<WRAP
+#!/bin/sh
+printf 'awk\n' >> "$G10_LOG"
+exec "$_g10_real_awk" "\$@"
+WRAP
+chmod +x "$G10_BIN/git" "$G10_BIN/awk"
+
+# AC1: 別 worktree（G10_WT_B）のみ稼働中、自 worktree（G10_WT_A）および接頭辞一致兄弟（G10_WT_PREF）の非交差コマンドは早期通過
+: > "$G10_LOG"
+G10_RC=0
+G10_OUT="$(printf '%s' "$(mk_bash_json "$G10_WT_A" "echo x > ignored.log 2>&1")" | PATH="$G10_BIN:$PATH" bash "$TARGET")" || G10_RC=$?
+_g10_awk_cnt="$(grep -c '^awk$' "$G10_LOG" 2>/dev/null || true)"
+_g10_ci_cnt="$(grep -c 'check-ignore' "$G10_LOG" 2>/dev/null || true)"
+_g10_awk_cnt="${_g10_awk_cnt:-0}"
+_g10_ci_cnt="${_g10_ci_cnt:-0}"
+if [ "$G10_RC" -eq 0 ] && [ -z "$G10_OUT" ] && [ "$_g10_awk_cnt" -le 2 ] && [ "$_g10_ci_cnt" -eq 0 ]; then
+  ok "G10: 別 worktree のみ稼働中、自 worktree のリダイレクト付きコマンドが書き込み走査へ入らず早期通過（awk=${_g10_awk_cnt} ci=${_g10_ci_cnt}）"
+else
+  bad "G10: 非交差リダイレクトが早期通過しない (rc=${G10_RC} awk=${_g10_awk_cnt} ci=${_g10_ci_cnt} out=${G10_OUT})"
+fi
+
+: > "$G10_LOG"
+G10_RC=0
+G10_OUT="$(printf '%s' "$(mk_bash_json "$G10_WT_PREF" "echo x > \"$G10_WT_PREF/ignored.log\" 2>&1")" | PATH="$G10_BIN:$PATH" bash "$TARGET")" || G10_RC=$?
+_g10_awk_cnt="$(grep -c '^awk$' "$G10_LOG" 2>/dev/null || true)"
+_g10_ci_cnt="$(grep -c 'check-ignore' "$G10_LOG" 2>/dev/null || true)"
+_g10_awk_cnt="${_g10_awk_cnt:-0}"
+_g10_ci_cnt="${_g10_ci_cnt:-0}"
+if [ "$G10_RC" -eq 0 ] && [ -z "$G10_OUT" ] && [ "$_g10_awk_cnt" -le 2 ] && [ "$_g10_ci_cnt" -eq 0 ]; then
+  ok "G10: 保護ツリー名と前方一致する兄弟ツリー（g10-wt-b-sibling）でも境界誤認せず早期通過（awk=${_g10_awk_cnt} ci=${_g10_ci_cnt}）"
+else
+  bad "G10: 前方一致兄弟ツリーで早期通過しない (rc=${G10_RC} awk=${_g10_awk_cnt} ci=${_g10_ci_cnt} out=${G10_OUT})"
+fi
+
+: > "$G10_LOG"
+_g10_t0="$(date +%s)"
+G10_RC=0
+G10_OUT="$(printf '%s' "$(mk_bash_json "$G10_WT_A" "bash \"$G10_WT_A/big.sh\" > \"$OUTSIDE/g10-big.log\" 2>&1")" | PATH="$G10_BIN:$PATH" bash "$TARGET")" || G10_RC=$?
+_g10_t1="$(date +%s)"
+_g10_elapsed=$((_g10_t1 - _g10_t0))
+_g10_awk_cnt="$(grep -c '^awk$' "$G10_LOG" 2>/dev/null || true)"
+_g10_awk_cnt="${_g10_awk_cnt:-0}"
+if [ "$G10_RC" -eq 0 ] && [ -z "$G10_OUT" ] && [ "$_g10_elapsed" -lt 5 ] && [ "$_g10_awk_cnt" -le 2 ]; then
+  ok "G10: 別 worktree のみ稼働中、自 worktree の巨大スクリプト実行が早期通過（${_g10_elapsed}s / awk=${_g10_awk_cnt}）"
+else
+  bad "G10: 非交差の巨大スクリプト実行が早期通過しない (rc=${G10_RC} elapsed=${_g10_elapsed}s awk=${_g10_awk_cnt} out=${G10_OUT})"
+fi
+
+# AC2: 別 worktree 配下への書き込み（絶対・相対・2 段階 cd・変数組立・クオート連結・symlink・スクリプト本文・特殊文字相対パス）は従来どおり deny
+expect_deny "G10: 自 worktree から稼働中別 worktree への絶対パスリダイレクトは deny" \
+  "$(mk_bash_json "$G10_WT_A" "echo x > \"$G10_WT_B/tracked.sh\"")" 1
+expect_deny "G10: 自 worktree から稼働中別 worktree への相対パス（..）リダイレクトは deny" \
+  "$(mk_bash_json "$G10_WT_A" "echo x > ../g10-wt-b/tracked.sh")" 1
+expect_deny "G10: 自 worktree から cd で稼働中別 worktree へ移動しての git commit は deny" \
+  "$(mk_bash_json "$G10_WT_A" "cd \"$G10_WT_B\" && git commit -m cross")" 1
+expect_deny "G10: 自 worktree から 2 段階相対 cd で稼働中別 worktree へ移動しての書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" "cd ..; cd g10-wt-b; echo x > tracked.sh")" 1
+expect_deny "G10: 自 worktree から変数組立パスでの稼働中別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" "P=\"$WORK\"; W=\"g10-wt-b\"; echo x > \"\$P/\$W/tracked.sh\"")" 1
+expect_deny "G10: 自 worktree から \$PWD 相対パスでの稼働中別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" 'echo x > "$PWD/../g10-wt-b/tracked.sh"')" 1
+expect_deny "G10: 自 worktree からクオート連結パスでの稼働中別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" "echo x > \"$WORK/g10-wt-\"\"b/tracked.sh\"")" 1
+expect_deny "G10: 自 worktree 内の空白なしリダイレクト（>escape_link）経由での別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" ">escape_link")" 1
+expect_deny "G10: 自 worktree 内のバックスラッシュ付き symlink（escape\\_link）経由での別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" 'echo x > escape\_link')" 1
+expect_deny "G10: 自 worktree 内の裸のファイル symlink 経由での稼働中別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" "echo x > escape_link")" 1
+expect_deny "G10: 自 worktree 内の絶対パスファイル symlink 経由での稼働中別 worktree 書込は deny" \
+  "$(mk_bash_json "$G10_WT_A" "echo x > \"$G10_WT_A/escape_link\"")" 1
+expect_deny "G10: 自 worktree 内スクリプト本文に別 worktree 書込がある bash 実行は deny" \
+  "$(mk_bash_json "$G10_WT_A" "bash \"$G10_WT_A/helper_cross.sh\"")" 1
+
+G10_SPEC_WT="$WORK/g10|space wt/wt"
+mkdir -p "$WORK/g10|space wt"
+if git -C "$G10_WT_A" worktree add -q --detach "$G10_SPEC_WT" HEAD >/dev/null 2>&1; then
+  G10_SPEC_GD="$(git -C "$G10_SPEC_WT" rev-parse --absolute-git-dir)"
+  G10_SPEC_PHYS="$(cd "$G10_SPEC_WT" && pwd -P)"
+  G10_SPEC_MDIR="$(ff_gate_marker_dir "$G10_SPEC_GD")"
+  mkdir -p "$G10_SPEC_MDIR"
+  printf '%s\n' "$G10_START" > "$G10_SPEC_MDIR/$G10_PID"
+  printf 'label=tests/run-all.sh\ntree=%s\n' "$G10_SPEC_PHYS" > "$G10_SPEC_MDIR/${G10_PID}.meta"
+  expect_deny "G10: 空白と | を含む別 worktree 稼働中、絶対パス直接書込も deny" \
+    "$(mk_bash_json "$G10_WT_A" "echo x > \"$G10_SPEC_WT/tracked.sh\"")" 1
+  expect_deny "G10: 空白と | を含む別 worktree 稼働中、引用相対パス直接書込も deny" \
+    "$(mk_bash_json "$G10_WT_A" 'echo x > "../g10|space wt/wt/tracked.sh"')" 1
+  ff_gate_marker_remove "$G10_SPEC_MDIR/$G10_PID"
+else
+  bad "G10: 特殊文字パス worktree の作成に失敗"
+fi
+
+# AC3 + 方針 2: 自 worktree 稼働中の deny / ACK / SKIP 契約、ACK 高速経路、非書き込み ACK 契約、git check-ignore キャッシュ
+expect_deny "G10: 自 worktree 稼働中の tracked 書込（Bash）は従来どおり deny" \
+  "$(mk_bash_json "$G10_WT_B" "echo x > tracked.sh")" 1
+expect_deny "G10: 自 worktree 稼働中の tracked 編集（Edit）は従来どおり deny" \
+  "$(mk_edit_json Edit "$G10_WT_B" "$G10_WT_B/tracked.sh")" 0
+G10_SKIP_RC=0
+G10_SKIP_OUT="$(FF_DEV_TOOLKIT_SKIP=gate-in-flight bash "$TARGET" < <(mk_bash_json "$G10_WT_B" "echo x > tracked.sh"))" || G10_SKIP_RC=$?
+if [ "$G10_SKIP_RC" -eq 0 ] && [ -z "$G10_SKIP_OUT" ]; then
+  ok "G10: 自 worktree 稼働中でも FF_DEV_TOOLKIT_SKIP=gate-in-flight は rc=0 無音で通過"
+else
+  bad "G10: FF_DEV_TOOLKIT_SKIP=gate-in-flight で正常通過しない (rc=${G10_SKIP_RC} out=${G10_SKIP_OUT})"
+fi
+
+: > "$G10_LOG"
+_g10_t0="$(date +%s)"
+G10_RC=0
+G10_OUT="$(printf '%s' "$(mk_bash_json "$G10_WT_B" "FF_GATE_IN_FLIGHT_ACK=1 bash \"$G10_WT_A/big.sh\"")" | PATH="$G10_BIN:$PATH" bash "$TARGET")" || G10_RC=$?
+_g10_t1="$(date +%s)"
+_g10_elapsed=$((_g10_t1 - _g10_t0))
+_g10_awk_cnt="$(grep -c '^awk$' "$G10_LOG" 2>/dev/null || true)"
+_g10_awk_cnt="${_g10_awk_cnt:-0}"
+if [ "$G10_RC" -eq 0 ] && [ -z "$G10_OUT" ] && [ "$_g10_elapsed" -lt 5 ] && [ "$_g10_awk_cnt" -le 8 ]; then
+  ok "G10: 自 worktree 稼働中でも区間先頭 FF_GATE_IN_FLIGHT_ACK=1 付き巨大スクリプトは短時間で通過（${_g10_elapsed}s / awk=${_g10_awk_cnt}）"
+else
+  bad "G10: ACK 付き巨大スクリプトが短時間で通過しない (rc=${G10_RC} elapsed=${_g10_elapsed}s awk=${_g10_awk_cnt} out=${G10_OUT})"
+fi
+
+expect_deny "G10: ACK 付き巨大スクリプト区間の後ろに未 ACK 書込があれば deny（ACK 漏れ無し）" \
+  "$(mk_bash_json "$G10_WT_B" "FF_GATE_IN_FLIGHT_ACK=1 bash \"$G10_WT_A/big.sh\"; echo x > tracked.sh")" 1
+expect_deny "G10: ACK 付き cd 区間の後ろに未 ACK 書込があれば deny" \
+  "$(mk_bash_json "$G10_WT_A" "FF_GATE_IN_FLIGHT_ACK=1 cd \"$G10_WT_B\"; echo x > tracked.sh")" 1
+
+# 非書き込みコマンドへの ACK 前置は ff_write_scan が rc=1（非検出）を維持する（stale ロック通知契約の保持）
+G10_NONWRITE_RC=0
+(
+  # shellcheck source=../lib/review-write-scan.sh
+  . "$ROOT/tests/lib/review-write-scan.sh"
+  ff_write_scan_init "$G10_WT_B_PHYS" "$G10_WT_B_PHYS" ".review-results" "$G10_WT_B_PHYS" FF_GATE_IN_FLIGHT_ACK
+  ff_write_scan 'FF_GATE_IN_FLIGHT_ACK=1 echo hello' ok 'FF_GATE_IN_FLIGHT_ACK=1 echo hello' ''
+) || G10_NONWRITE_RC=$?
+if [ "$G10_NONWRITE_RC" -eq 1 ]; then
+  ok "G10: 非書き込みコマンドへの ACK 前置は ff_write_scan の rc=1 契約を維持"
+else
+  bad "G10: 非書き込みコマンドへの ACK 前置が rc=1 を維持しない (rc=${G10_NONWRITE_RC})"
+fi
+
+: > "$G10_LOG"
+G10_MULTI_REDIR="echo 1 > ignored.log; echo 2 > ignored.log; echo 3 > ignored.log; echo 4 > ignored.log; echo 5 > ignored.log; echo 6 > ignored.log; echo 7 > ignored.log; echo 8 > ignored.log; echo 9 > ignored.log; echo 10 > ignored.log"
+G10_RC=0
+G10_OUT="$(printf '%s' "$(mk_bash_json "$G10_WT_B" "$G10_MULTI_REDIR")" | PATH="$G10_BIN:$PATH" bash "$TARGET")" || G10_RC=$?
+_g10_ci_cnt="$(grep -c 'check-ignore' "$G10_LOG" 2>/dev/null || true)"
+_g10_ci_cnt="${_g10_ci_cnt:-0}"
+if [ "$G10_RC" -eq 0 ] && [ -z "$G10_OUT" ] && [ "$_g10_ci_cnt" -eq 1 ]; then
+  ok "G10: 同一 ignored パスへの 10 連続リダイレクトで git check-ignore を 1 回に集約（実測 ${_g10_ci_cnt} 回）"
+else
+  bad "G10: git check-ignore キャッシュが効いていない (rc=${G10_RC} ci=${_g10_ci_cnt} out=${G10_OUT})"
+fi
+expect_deny "G10: ignored キャッシュ存在下でも ignored symlink → tracked 脱出は deny" \
+  "$(mk_bash_json "$G10_WT_B" "echo 1 > ignored.log; echo 2 > ignored_escape.log")" 1
+
+ff_gate_marker_remove "$G10_MARKER"
+kill "$G10_PID" 2>/dev/null || true
+wait "$G10_PID" 2>/dev/null || true
 
 echo
 if [ "$FAIL" -gt 0 ]; then

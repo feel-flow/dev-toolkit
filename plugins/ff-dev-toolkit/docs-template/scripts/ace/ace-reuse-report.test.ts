@@ -3,14 +3,19 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  collectChangelogHelpfulDates,
+  computeLastActivityDate,
   computeReuseStats,
+  extractChangelogHelpfulDates,
   findArchiveCandidates,
   formatReport,
   main,
   parseGitLog,
+  parseIsoDateUtc,
   parsePlaybookEntries,
   type ReuseStats,
 } from "./ace-reuse-report";
+import { scanChangelog } from "./changelog-layout";
 
 const RS = "\x1e";
 const FS = "\x1f";
@@ -626,5 +631,142 @@ describe("main（CLI エントリポイント）", () => {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
+  });
+});
+
+describe("Changelog Helpful +1 最終活動日ヘルパ（ADR-098）", () => {
+  it("parseIsoDateUtc は実在する暦日のみ受理し、2026-02-30 等の不正暦日を null にする", () => {
+    expect(parseIsoDateUtc("2026-02-28")).not.toBeNull();
+    expect(parseIsoDateUtc("2024-02-29")).not.toBeNull();
+    expect(parseIsoDateUtc("2026-02-29")).toBeNull();
+    expect(parseIsoDateUtc("2026-02-30")).toBeNull();
+    expect(parseIsoDateUtc(null)).toBeNull();
+  });
+
+  it("extractChangelogHelpfulDates は正準・旧形式・複数列挙・昇順並びから操作対象 ID だけを抽出し、理由文中の別 ID・追加節・後続 Unreleased・フェンス・コメント・非 Helpful 行を除外する", () => {
+    const raw = [
+      "# ACE Playbook",
+      "",
+      "## Changelog",
+      "",
+      "### [1.2.0] - 2026-01-05",
+      "",
+      "#### カウンター更新",
+      "",
+      "- ACE-10-1: Helpful +1（古い更新 — 後ろの新しい日付が勝つこと）",
+      "",
+      "### [1.3.0] - 2026-03-10",
+      "",
+      "#### 追加",
+      "",
+      "- ACE-10-10: 新規知見（本文説明に Helpful +1 を含むがカウンター更新ではない）",
+      "",
+      "#### カウンター更新",
+      "",
+      "- ACE-10-1: Helpful +1（関連知見 ACE-10-9 に言及しても ACE-10-9 は更新対象にしない）",
+      "- ACE-10-2 / ACE-10-3: Helpful +1（複数列挙）",
+      "- ACE-10-11: Harmful +1（Helpful 更新ではない）",
+      "```markdown",
+      "- ACE-10-4: Helpful +1（コードフェンス内の例示は無視）",
+      "```",
+      "<!-- - ACE-10-5: Helpful +1（HTML コメント内は無視） -->",
+      "",
+      "### [Unreleased]",
+      "",
+      "- ACE-10-8: Helpful +1（日付付き版の後ろの Unreleased は直前の日付を引き継がない）",
+      "",
+      "### [1.1.0] - 2026-02-30",
+      "",
+      "- ACE-10-6: Helpful +1（不正暦日配下は採用しない）",
+      "",
+    ].join("\n");
+    const dates = extractChangelogHelpfulDates(scanChangelog(raw));
+    expect(dates.get("ACE-10-1")).toBe("2026-03-10");
+    expect(dates.get("ACE-10-2")).toBe("2026-03-10");
+    expect(dates.get("ACE-10-3")).toBe("2026-03-10");
+    expect(dates.has("ACE-10-4")).toBe(false);
+    expect(dates.has("ACE-10-5")).toBe(false);
+    expect(dates.has("ACE-10-6")).toBe(false);
+    expect(dates.has("ACE-10-8")).toBe(false);
+    expect(dates.has("ACE-10-9")).toBe(false);
+    expect(dates.has("ACE-10-10")).toBe(false);
+    expect(dates.has("ACE-10-11")).toBe(false);
+
+    // knownIds フィルタで未知 ID を除外する
+    const filtered = extractChangelogHelpfulDates(scanChangelog(raw), new Set(["ACE-10-1"]));
+    expect([...filtered.keys()]).toEqual(["ACE-10-1"]);
+
+    // 旧形式（## vX.Y.Z (YYYY-MM-DD) と - 更新: ACE-... Helpful +1）
+    const legacyRaw = [
+      "# ACE Playbook",
+      "",
+      "## v1.0.0 (2026-01-10)",
+      "",
+      "- 更新: ACE-10-7 Helpful +1（関連 ACE-10-12 への言及は対象外）",
+      "",
+    ].join("\n");
+    const legacyDates = extractChangelogHelpfulDates(scanChangelog(legacyRaw));
+    expect(legacyDates.get("ACE-10-7")).toBe("2026-01-10");
+    expect(legacyDates.has("ACE-10-12")).toBe(false);
+  });
+
+  it("collectChangelogHelpfulDates は分割 CHANGELOG.md・Changelog 不在を扱い、壊れた見出し＋Helpful +1 行は fail-closed で例外にする", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ace-reuse-changelog-"));
+    try {
+      const pbNoLog = path.join(dir, "PLAYBOOK.md");
+      fs.writeFileSync(pbNoLog, "# ACE Playbook\n\n### ACE-1-1: test\n", "utf8");
+      expect(collectChangelogHelpfulDates(pbNoLog).size).toBe(0);
+
+      fs.writeFileSync(
+        path.join(dir, "CHANGELOG.md"),
+        "### [1.0.0] - 2026-03-20\n\n#### カウンター更新\n\n- ACE-1-1: Helpful +1（分割側）\n",
+        "utf8",
+      );
+      expect(collectChangelogHelpfulDates(pbNoLog).get("ACE-1-1")).toBe("2026-03-20");
+
+      // 本体 Changelog の版見出しが壊れていて Helpful +1 行がある場合は黙って空にせず fail-closed
+      const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), "ace-reuse-broken-"));
+      try {
+        const pbBroken = path.join(brokenDir, "PLAYBOOK.md");
+        fs.writeFileSync(
+          pbBroken,
+          "# ACE Playbook\n\n## Changelog\n\n### 1.1.0 - 2026-03-25\n\n- ACE-1-1: Helpful +1（括弧漏れ見出し）\n",
+          "utf8",
+        );
+        expect(() => collectChangelogHelpfulDates(pbBroken)).toThrow(/Changelog の版見出しを読めません/u);
+      } finally {
+        fs.rmSync(brokenDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("既存 Helpful === 0 の findArchiveCandidates は従来の Date パース挙動（2026-02-30 の繰り越し）を維持する", () => {
+    const entries = [
+      {
+        id: "ACE-99-1",
+        title: "従来挙動確認",
+        date: "2026-02-30",
+        helpful: 0,
+        helpfulParsed: true,
+        status: "active",
+        category: "testing",
+      },
+    ];
+    const stats = new Map<string, ReuseStats>([
+      ["ACE-99-1", { gitRefCount: 0, lastGitRefDate: null, crossRefCount: 0 }],
+    ]);
+    // 2026-02-30 → 2026-03-02 繰り越しで 2026-04-01 まで 30 日経過（従来挙動維持）
+    expect(findArchiveCandidates(entries, stats, new Date("2026-04-01T00:00:00Z"), 30).map((e) => e.id)).toEqual([
+      "ACE-99-1",
+    ]);
+  });
+
+  it("computeLastActivityDate は Date・git 参照日・Changelog Helpful +1 日のうち最新の有効日付を返す", () => {
+    expect(computeLastActivityDate("2025-10-01", "2025-12-15", "2026-02-01")).toBe("2026-02-01");
+    expect(computeLastActivityDate("2026-03-01", "2025-12-15", null)).toBe("2026-03-01");
+    expect(computeLastActivityDate("2025-10-01", "2026-02-30", "2025-11-01")).toBe("2025-11-01");
+    expect(computeLastActivityDate(null, null, null)).toBeNull();
   });
 });

@@ -80,6 +80,7 @@
 # 空振り検出: create-issue の本線 SKILL.md に `gh issue create` の起票フェンスを足すと 124 件中 1 件、references/estimation.md に引数付きの `gh label list` を足すと 124 件中 1 件、references/filing.md の fixture の行全体一致行（`#### priority の判定基準`）を書き換えると 124 件中 1 件、estimation.md を消して filing.md 以外の走査対象が本線だけへ縮むと 1 件が赤になる（2026-09-24 実測。起票コマンドが照合規則のファイルの外へ出る・複製された契約行が片側だけ変わる・走査対象が縮む変更を「契約あり」へ倒さない）。本線を 20,001 B へ膨らませると 131 件中 1 件、本線から「条件付きで読む references」節と filing.md / estimation.md へのリンクを消すと 1 件、references/sub/steps.md や references/.hidden.md に起票フェンスを置くと 131 件中 1 件が赤になる（2026-09-24 実測。本線が上限を超える・移設先へ導く経路が消える・glob の外へ置かれる変更を「契約あり」へ倒さない）。
 # 空振り検出: create-issue 手順 4 の `post-merge:` の印、refine-issue の同じ印、close-issue ac-judgement の「見立て」の行をそれぞれ消すと赤になる（基準 145 件緑。2026-11-07 macOS 実測。3 つの入口の 1 つだけが印を落とす変更を「契約あり」へ倒さない）。
 # 空振り検出: retrospective の起票コマンドを消すと件数不足、別の console フェンスに担当付き起票を足すと件数超過、Git Workflow の「着手時の自己アサイン」見出しを変えると節の欠落で赤になる。3 経路の起票コマンドへ `--assignee @me` を戻しても各経路で赤になる（基準 159 件緑、2026-11-20 macOS 実測）。
+# 空振り検出: 起票時の推論委譲・許容範囲ゲート（create-issue 手順 4 項目削除・転換句改変・14 件目追加による総数超過、out-of-scope-issue §1.2 の推論委譲句改変・引き算転換句改変）の赤 5 変異を mutation-harness.sh で実測し全件 detected（rc=1）、無害コメント追記 1 変異は green-ok（rc=0）、無変異対照は 164 件 pass（2026-11-29 macOS 実測）。
 
 set -euo pipefail
 
@@ -1161,6 +1162,18 @@ if [ -f "$CLOSE_AC_JUDGEMENT" ]; then
 else
   bad "close-issue ac-judgement: 検査対象が見つからない（${CLOSE_AC_JUDGEMENT}）"
 fi
+
+# ---- 12. 起票時の推論委譲・許容範囲ゲートと項目総数不増 ----------------------
+section_contains "$CREATE_ISSUE" "$CI_AC_HEADING" '**推論委譲・許容範囲を超えて必要か**' "create-issue 手順 4: 推論委譲・許容範囲ゲートがある"
+section_contains "$CREATE_ISSUE" "$CI_AC_HEADING" '起票を見送るか既存ガードの引き算へ転換する' "create-issue 手順 4: 見送りまたは既存ガードの引き算へ転換する"
+create_item_count="$(printf '%s\n' "$CREATE_TEXT" | extract_create_check_items | awk 'NF { c++ } END { print c + 0 }')"
+if [[ "$create_item_count" -ge 1 && "$create_item_count" -le 13 ]]; then
+  ok "create-issue 手順 4: チェック項目総数が 13 件以下（実測 ${create_item_count} 件）"
+else
+  bad "create-issue 手順 4: チェック項目総数が 13 件を超えた、または 0 件（実測 ${create_item_count} 件）"
+fi
+section_contains "$OUT_OF_SCOPE" '### 1.2 YAGNI 判定（必要性ゲート）' '上位原則＋推論で補える細部チェックに留まるか' "out-of-scope-issue §1.2: 推論委譲・許容範囲の判定がある"
+section_contains "$OUT_OF_SCOPE" '### 1.2 YAGNI 判定（必要性ゲート）' '既存ガードの引き算へ転換する' "out-of-scope-issue §1.2: 見送りまたは既存ガードの引き算へ転換する"
 
 echo ""
 if [ "$FAIL" -gt 0 ]; then

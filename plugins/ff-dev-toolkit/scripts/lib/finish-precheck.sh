@@ -124,64 +124,11 @@ ff_precheck_unchecked_lines() {
   ff_precheck_scan_lines unchecked
 }
 
-# hooks/guard-effort-actual.sh の is_effort_unfilled と同じ判定。変えるときは両方を同時に直す。
-# 終了 0 = 未記入（空・欠落・(未記入)）/ 1 = それ以外（ブロック不在・記入済み・書式不正）。
-# 未チェックが 0 件の回は、この結果だけでは precheck を止めない。
+# scripts/lib/effort-actual-check.sh（hooks/guard-effort-actual.sh と共有）を呼ぶ。
+# 終了 0 = 未記入（空・欠落・(未記入)）/ 1 = それ以外（ブロック不在・記入済み・書式不正）/ 2 以上 = 実行失敗。
+# Closes 群で未チェックが 0 件の回は、この結果だけでは precheck を止めない。
 ff_precheck_effort_actual_missing() {
-  LC_ALL=C awk '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    function as_hours(s, unit,   v) {
-      s = trim(s)
-      if (s == "" || s == "(未記入)") return -1
-      if (s ~ /^[0-9]+(\.[0-9]+)?h$/) {
-        if (unit != "h") return -3
-        sub(/h$/, "", s); v = s + 0
-        return (v <= 0) ? -2 : v
-      }
-      if (s ~ /^[0-9]+(\.[0-9]+)?d$/) {
-        if (unit == "h") return -3
-        sub(/d$/, "", s); v = s + 0
-        return (v <= 0) ? -2 : v * 8
-      }
-      return -2
-    }
-    {
-      line = $0
-      sub(/\r$/, "", line)
-      if (line == "<!-- ff-effort:begin -->") {
-        if (hasblock) broken = 1
-        inblock = 1; hasblock = 1; next
-      }
-      if (line == "<!-- ff-effort:end -->") {
-        if (inblock != 1) broken = 1
-        inblock = 0; closed = 1; next
-      }
-      if (inblock != 1) next
-      if (line !~ /^-[ ]*[a-z_]+[ ]*:/) next
-      colon = index(line, ":")
-      key = substr(line, 1, colon - 1)
-      val = substr(line, colon + 1)
-      sub(/^-[ ]*/, "", key); key = trim(key)
-      val = trim(val)
-      if (key == "effort_human_planned") { if (hp_seen) broken = 1; hp_seen = 1; hp_raw = val }
-      else if (key == "effort_ai_planned") { if (ap_seen) broken = 1; ap_seen = 1; ap_raw = val }
-      else if (key == "effort_ai_actual") { if (aa_seen) broken = 1; aa_seen = 1; aa_raw = val }
-      else if (key == "effort_unit") { if (un_seen) broken = 1; un_seen = 1; unit = val }
-    }
-    END {
-      if (!hasblock) exit 1
-      if (!closed) broken = 1
-      if (broken) exit 1
-      if (un_seen && unit != "h") exit 1
-      hp = hp_seen ? as_hours(hp_raw, unit) : -1
-      ap = ap_seen ? as_hours(ap_raw, unit) : -1
-      aa = aa_seen ? as_hours(aa_raw, unit) : -1
-      if (hp == -2 || ap == -2 || aa == -2) exit 1
-      if (hp == -3 || ap == -3 || aa == -3) exit 1
-      if (aa < 0) exit 0
-      exit 1
-    }
-  '
+  ff_effort_actual_is_unfilled
 }
 
 # ack の表記を CLOSES= と同じ小文字の owner/repo#N へ揃える。#N は TARGET_REPO で修飾する。
@@ -384,15 +331,9 @@ cmd_precheck() {
   local PR_JSON PR_FIELDS="number,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,title,body,closingIssuesReferences,commits,statusCheckRollup,additions,deletions,files,isCrossRepository,mergeable,mergeStateStatus"
   PR_JSON="$(gh_pr_view_or_die "$PR_NUMBER" "$PR_FIELDS" initial)" || exit $?
   local pr_state head_ref base_ref head_oid pr_title is_draft is_cross
-  pr_state="$(printf '%s' "$PR_JSON" | jq -r '.state // ""')"
-  is_draft="$(printf '%s' "$PR_JSON" | jq -r '.isDraft // false')"
-  head_ref="$(printf '%s' "$PR_JSON" | jq -r '.headRefName // ""')"
-  base_ref="$(printf '%s' "$PR_JSON" | jq -r '.baseRefName // ""')"
-  head_oid="$(printf '%s' "$PR_JSON" | jq -r '.headRefOid // ""')"
-  pr_title="$(printf '%s' "$PR_JSON" | jq -r '.title // ""')"
-  # `//` は false を欠損扱いにするので、null 判定で分ける（同一リポジトリの PR を unknown に落とさない）
-  is_cross="$(printf '%s' "$PR_JSON" | jq -r 'if .isCrossRepository == null then "unknown" else (.isCrossRepository | tostring) end')"
-  [[ -n "$head_ref" && -n "$base_ref" ]] || die_env "PR #${PR_NUMBER} の head / base ブランチ名を読めません" "gh pr view ${PR_NUMBER} --json headRefName,baseRefName の出力を確かめる"
+  ff_precheck_parse_pr_meta
+  ff_precheck_sync_pr_head
+
   printf 'PR_NUMBER=%s\nPR_STATE=%s\nPR_IS_DRAFT=%s\nPR_HEAD_REF=%s\nPR_HEAD_OID=%s\nPR_BASE_REF=%s\nPR_TITLE=%s\n' \
     "$PR_NUMBER" "$pr_state" "$is_draft" "$head_ref" "$head_oid" "$base_ref" "$pr_title"
   [[ "$pr_state" == "OPEN" ]] || echo "⚠️  PR #${PR_NUMBER} は OPEN ではありません（state=${pr_state}）。以降の判定は参考値" >&2
@@ -532,6 +473,9 @@ cmd_precheck() {
   fi
   echo "PR_COMMITS_SOURCE=${pr_commits_source}"
   while IFS= read -r c_line; do [[ -n "$c_line" ]] && printf 'PR_COMMITS=%s\n' "$c_line"; done <<<"$pr_commits_out"
+
+  # ── 1c. 同じ Issue を参照する別の open PR の一覧出力（マージ前の衝突・一本化確認用） ──
+  ff_precheck_other_open_prs "$PR_NUMBER" "$TARGET_REPO" "$CLOSES_UNION" "$REFS_ONLY" "$TARGET_REPO_URL"
 
   # ── 2. closing keyword 抵触検査（Refs 群があるときだけ） ──
   local GUARD="$plugin_root/scripts/check-closing-keywords.sh"
@@ -679,6 +623,7 @@ cmd_precheck() {
       fi
     fi
   fi
+  ff_precheck_refs_effort_report
   if [[ -n "$CLOSES_TEXT_ONLY_PROSE" ]]; then
     local prose_list prose_reason prose_next
     prose_list="$(printf '%s\n' "$CLOSES_TEXT_ONLY_PROSE" | awk 'NF{s=s (c++ ? ", " : "") $0} END{print s}')"
@@ -935,6 +880,7 @@ cmd_precheck() {
   if [[ -n "$base_oid" ]]; then
     fresh_record_args+=(--base "$base_oid")
   fi
+  fresh_record_args+=(--checks "$checks")
   assert_bundled_shebang_lf "${FRESHNESS}"
   FRESH_OUT="$(FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${FRESHNESS}" --remote-head "${REMOTE_HEAD}" --fetch ${fresh_record_args[@]+"${fresh_record_args[@]}"})"
   FRESH_STATUS=$?
@@ -1149,8 +1095,8 @@ cmd_precheck() {
 
   if [[ "$FRESH_STATUS" -eq 2 && "$rerun" != "no" ]]; then
     echo "PRECHECK=undetermined"
-    if [[ "$FRESH_REASON" == *"環境起因で未確認"* ]]; then
-      # 全件ゲートの再実行は案内しない。FRESH_ACTION（環境を直すか、PR 本文に記録して判断する）を出す。
+    if [[ "$FRESH_REASON" == *"環境起因で未確認"* || "$FRESH_REASON" == *"鮮度赤だけ"* ]]; then
+      # 環境起因および鮮度赤だけは全件モードへの一律案内を出さず、FRESH_ACTION をそのまま復帰手順として出す。
       {
         echo "✗ 判定不能: ゲート実測鮮度を確定できません — ${FRESH_REASON}"
         echo "  復帰: RERUN_FULL_GATE=${rerun}（${rerun_reason}）。${FRESH_ACTION}"

@@ -121,7 +121,7 @@ printenv RETROSPECTIVE_MODE
 1. 台帳を grep して同一主張を確認（`FF_JEV_MODE=on` は [triage](references/ledger.md#triage) を先行実行）
 2. 既存あり → `Count` +1・`Last` 更新・観測メモ 1 行追記（**1 行 = 1 回**・**同一セッション・同一エントリは 1 回**・**既存エントリは遡及しない**。`archived` 再発は `active` 復帰、`mitigated` は [references/promotion.md](references/promotion.md)）
 3. 既存なし → 冒頭定義の形式で末尾追記（script 追記は [Markdown 文字列パッチ規律](../../docs-template/05-operations/deployment/markdown-patch-discipline.md)）
-4. Keep は定着価値のある成功パターンのみ `Kind: keep`（アクションに繋がらない Keep は記録しない）、Problem は「X すると Y の手戻りが起きる → Z せよ」形式、機微情報は引用しない
+4. Keep は定着価値のある成功パターンまたは上位原則＋推論だけで完走でき既存の細部指示・チェックが不要だった観測（削除・卒業候補）のみ `Kind: keep`（アクションに繋がらない Keep は記録しない）、Problem は「X すると Y の手戻りが起きる → Z せよ」形式、機微情報は引用しない
 
 ### 書き込み（定型コミット）
 
@@ -135,7 +135,7 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 
 ### 昇格閾値と特急レーン
 
-**昇格閾値の判定対象は `Status` が `active` のエントリに限る**。`Count` が**累計 3 回**に到達し、対応 Issue が未リンク（`Issue | なし`）なら昇格提案（[references/filing.md](references/filing.md)、起票後 `promoted` 化、`Kind: keep` は定着提案）。昇格の判定と提案は、台帳を更新したリポジトリで同セッション内に行う。データ破壊・広範な作業停止・セキュリティは**特急レーン**で閾値待たずに提案可（見送りは `mitigated`）。
+**昇格閾値の判定対象は `Status` が `active` のエントリに限る**。`Count` が**累計 3 回**に到達し、対応 Issue が未リンク（`Issue | なし`）なら昇格提案（[references/filing.md](references/filing.md)、起票後 `promoted` 化。`Kind: keep` は定着提案または不要になった細部指示・過剰チェック・契約針を削る卒業 Issue 提案）。ただし不可逆な実害がなく軽微な遠回り（許容範囲）に留まるものは仕様・ルール追加へ昇格せず、許容範囲（上位原則・推論委譲）として `mitigated` へ見送り書き戻す（[references/promotion.md](references/promotion.md)）。昇格の判定と提案は、台帳を更新したリポジトリで同セッション内に行う。データ破壊・広範な作業停止・セキュリティは**特急レーン**で閾値待たずに提案可（見送りは `mitigated`）。
 
 ## 提案の閾値と出力形式
 

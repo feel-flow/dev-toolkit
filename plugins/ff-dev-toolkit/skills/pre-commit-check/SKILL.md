@@ -143,7 +143,7 @@ git diff --name-only -- <1) で得た staged パス>
 
 ### 8. staged ファイル種別ごとの静的 suite プリフライト
 
-手順 7 と同じ「commit 前に安く落とす」枠で、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 C の `run-all` と `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。それ以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
+手順 7 と同じ「commit 前に安く落とす」枠で、staged ファイルの**種別**から**固定表**で決まる静的 suite を単体で回す。固定表の suite の所要は種別で異なる。種別 C の `run-all` と `shellcheck` は単体でも数分かかる（実測の範囲: `run-all` は 364〜593 秒、`shellcheck` は 140〜216 秒）。同じ種別の `repository-test-contracts` は、macOS の単独実測で約 4 分かかった。種別 C 以外は多くの回で 1 分未満で、`plugin-root-contract` は 77 秒、`changelog-fragments` は 72 秒まで伸びた回がある。全件ゲート 1 周が赤になってから初めて違反に気付く手戻りを、この先行検査で先に潰す。
 
 **全件ゲートを置き換えない。** 全件ゲート（`plugins/ff-dev-toolkit/tests/run-all.sh`）は従来どおり全 suite を全件で回す。本手順はその**前に追加で**回す安い先行検査であり、全件ゲートで回す suite を絞り込む仕組みではない。プリフライトが緑でも全件ゲートは省略しない。
 
@@ -159,7 +159,7 @@ git diff --name-only -- <1) で得た staged パス>
 |---|---|---|
 | A. 配布 Markdown | `plugins/ff-dev-toolkit/docs-template/**/*.md` または `plugins/ff-dev-toolkit/skills/**/*.md` | `docs-gates` / `plugin-root-contract` / `skill-references-existence` |
 | B. 公開同期対象 | `plugins/ff-dev-toolkit/**`（種別 A も含む公開同期対象の全体）または `changelog.d/*.md` | `sync-forbidden-patterns` / `skill-count-consistency` |
-| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `run-all` / `shellcheck` |
+| C. shell | `*.sh`（リポジトリ内の位置は問わない） | `run-all` / `repository-test-contracts` / `shellcheck` |
 | D. docs 仕様文書 | リポジトリ直下の `docs/**/*.md`（`plugins/ff-dev-toolkit/docs-template/` は含まない）または `.version-claims/**`。staged（ACDMR）で判定し、削除だけの回も判定する | `docs-version-changelog` / `docs-frontmatter-repo` |
 | E. 断片内容（Bへの条件付き追加） | `changelog.d/*.md` が staged（ACMR）。README.md と下位ディレクトリは除く | `changelog-fragments` |
 | F. fixture consumer（判定器で決まる条件付き追加。削除だけの回も判定する） | staged（ACDMRT）の `*.sh` のうち、index か HEAD の内容が fixture lib（`tests/lib/git-fixture.sh`）の consumer であるもの、または判定器自身。判定は下の「fixture consumer の判定」 | `git-fixture-isolation` |
@@ -206,6 +206,7 @@ bash plugins/ff-dev-toolkit/tests/skill-references-existence/verify.sh
 bash plugins/ff-dev-toolkit/tests/sync-forbidden-patterns/verify.sh
 bash plugins/ff-dev-toolkit/tests/skill-count-consistency/verify.sh
 bash plugins/ff-dev-toolkit/tests/run-all/verify.sh
+bash plugins/ff-dev-toolkit/tests/repository-test-contracts/verify.sh
 bash plugins/ff-dev-toolkit/tests/shellcheck/verify.sh
 bash plugins/ff-dev-toolkit/tests/docs-version-changelog/verify.sh
 bash plugins/ff-dev-toolkit/tests/docs-frontmatter-repo/verify.sh
@@ -229,7 +230,7 @@ bash "<script>" > "<log>" 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc
 
 `<script>` と `<log>` は引用符で囲む。空白を含む絶対パスを素のまま置くと、ログの途中までが出力先になり、残りがスクリプトの引数になる。呼び出し側は、終了コードで緑赤を分ける前に `<log>` を読む。suite が名指しした違反箇所はログ側に残る。
 
-種別 C は他の suite と分けて回す（判定器の `--run` は種別 C も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all` と `shellcheck` は、それぞれ別のスクリプトにする。種別 C のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C を他の suite と同じスクリプトへ連結しない。
+種別 C は他の suite と分けて回す（判定器の `--run` は種別 C も同じ呼び出しで直列に回すが、suite ごとの終了コードを丸めずに `FAIL` / `NOT-RUN` へ分けて報告し、呼び出し全体を親が最初から background で起動するので、この規定と同じ目的を満たす）。`run-all`、`repository-test-contracts`、`shellcheck` は、それぞれ別のスクリプトにする。種別 C のスクリプトは、その suite の終了コードをそのまま `exit` する（実行できなかったときの 2 を 1 に丸めない）。種別 C 以外は 1 本のスクリプトにまとめてよい。まとめたスクリプトは各終了コードを残し、1 つでも非 0 なら非 0 で終わる。まとめた実測の合計が Bash ツールの既定 timeout（実測の環境では 120 秒）を超えうるときは、その 1 行に合計を超える timeout を明示するか、呼び出しを分ける。timeout を書かないと、完了前に自動で background へ移る。同じ検証回の `plugin-root-contract`（77 秒）と `changelog-fragments`（72 秒）を直列にすると 149 秒になる。種別 C を他の suite と同じスクリプトへ連結しない。
 
 `run-all` は負荷下で 593 秒まで伸びる。foreground の上限 600 秒を安全な上限にはできない。親が、手順 6 を実行した worktree で、最初から background で起動し、完了を待つ。明示 background を止める hook はサブエージェントの Bash が対象で、親の起動は対象外である。正本は `plugins/ff-dev-toolkit/docs-template/05-operations/deployment/multi-cli-agent-orchestration.md` の「委譲先に長時間コマンドを foreground で待たせる契約」節。`run-all` はサブエージェントへ委譲しない。
 

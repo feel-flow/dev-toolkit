@@ -160,7 +160,7 @@ if [ "$FIRE_N" -gt 0 ] && [ "$FIRE_N" = "$EXPECT_N" ]; then
 else
   bad "fire の fixture（${FIRE_N} 件）と expect.tsv の行（${EXPECT_N:-0} 件）が合わない"
 fi
-for want in pass-obs460- pass-obs468- pass-obs475- pass-obs484- pass-obs475-bare-cd.txt pass-obs475-ff-root-assign.txt pass-prep-or-exit-build-e2e.txt; do
+for want in pass-obs460- pass-obs468- pass-obs475- pass-obs484- pass-obs475-bare-cd.txt pass-obs475-ff-root-assign.txt pass-prep-or-exit-build-e2e.txt pass-failfast-brace-echo.txt pass-prep-if-then-or-exit.txt pass-prep-heredoc-python.txt pass-post-rc-grep-pipe.txt; do
   # bash 3.2 の set -u は空配列の展開を unbound として落とすので、空なら空文字列へ展開する
   case " ${PASS_FILES[*]+"${PASS_FILES[*]}"} " in
     *"/$want"*) ok "pass の集合に $want がある" ;;
@@ -259,8 +259,8 @@ BM_ALL_PASS="pass-obs460-assign-wsl-gate.txt pass-obs460-cd-exit-heredoc.txt pas
 # 代入の除外（ブロックの if 行）を if (0) にし、cd / exit 等の除外の行を消す
 EXCL_AWK='index($0, "if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {") { print "    if (0) {"; next } index($0, "if (w ~ /^(cd|pushd|popd|export|exit|return)$/) return 0") { next }'
 HANDOVER_AWK='index($0, "g_prep && gi > 0) {") { print "    } else if (0) {"; next }'
-# fail-fast の判定（`<ゲート> || exit N` を握り潰しと見ない。Issue `#2813`）の呼び出しを消す
-FAILFAST_AWK='index($0, "if (failfast_tail(segs, seps, gi, n)) return 0") { next }'
+# fail-fast の判定（`<ゲート> || exit N` / `<ゲート> || { echo/printf ...; exit N; }` を握り潰しと見ない。Issue `#2813` / `#2816`）の呼び出しを無効にする
+FAILFAST_AWK='index($0, "if (failfast_tail(segs, seps, gi, n, n0, blk_before, if_before)) {") { print "  if (0) {"; next }'
 
 # BM1: 背景実行の判定を修正前へ戻す（代入・cd・exit を起動から外す判定と、準備の行から後続の
 # 起動への引き継ぎと、fail-fast の判定を無効にする）。OBS の pass の本文がすべて deny へ倒れる
@@ -335,8 +335,8 @@ if make_mutant "$M" 'index($0, "if (index(raw, \"`\") || (line_subst") { print "
   if [ "$got" = " fire-review-subst-multi-assign-backtick.txt" ]; then ok "BM7: 素のバッククォートの判定を消すと、out=\`cmd\` rc=\$? の 1 形だけが素通しになる"
   else bad "BM7: 素のバッククォートの判定を消して反転したのは [${got# }]（期待は fire-review-subst-multi-assign-backtick.txt だけ）"; fi
 fi
-# BM8〜BM28（BM19 / BM24 / BM25 は欠番）が照合する Issue `#2813` の pass 7 形と fire 23 形（反転の集合はこの順の部分列で比べる）
-BM_2813_PASS="pass-prep-or-exit-build-e2e.txt pass-prep-test-or-exit.txt pass-prep-mkdir-cd-exit.txt pass-set-pipefail-preface.txt pass-prep-cp-status-gate.txt pass-prep-stderr-display.txt pass-prep-test-bang.txt"
+# BM8〜BM28（BM19 / BM24 / BM25 は欠番）が照合する Issue `#2813` の pass 8 形と fire 23 形（反転の集合はこの順の部分列で比べる）
+BM_2813_PASS="pass-prep-or-exit-build-e2e.txt pass-prep-test-or-exit.txt pass-prep-mkdir-cd-exit.txt pass-set-pipefail-preface.txt pass-prep-cp-status-gate.txt pass-prep-stderr-display.txt pass-prep-stderr-before-gate.txt pass-prep-test-bang.txt"
 BM_2813_FIRE="fire-prep-or-exit-build-e2e.txt fire-prep-or-exit-run-all.txt fire-prep-or-exit0.txt fire-prep-mkdir-cd-echo.txt fire-prep-mkdir-cd-end.txt fire-review-subshell-or-exit.txt fire-review-and-pipe-or-exit.txt fire-review-wrapper-exit.txt fire-review-capture-after-cd.txt fire-review-recapture-test.txt fire-review-cat-redirect.txt fire-review-heredoc-cat-echo.txt fire-review2-multiline-subshell.txt fire-review2-test-status-after-cd.txt fire-review2-tee-file.txt fire-review3-group-pipe.txt fire-review3-while-pipe.txt fire-review3-group-bg.txt fire-review5-subshell-arg-keyword.txt fire-review6-time-group-pipe.txt fire-review6-coproc.txt fire-review6-bang.txt fire-review7-exit-trap.txt"
 # 変異を当てたツリーで、pass と fire の反転の集合が期待どおりかを照合する
 bm_expect() { # <名> <変異の awk> <期待する pass の反転> <期待する fire の反転> <成立時の説明>
@@ -351,7 +351,7 @@ bm_expect() { # <名> <変異の awk> <期待する pass の反転> <期待す�
   else bad "${name}: 反転した集合が違う: pass=[${got_p# }]（期待 [$want_p]） fire=[${got_f# }]（期待 [$want_f]）"; fi
 }
 # BM8: fail-fast の判定（failfast_tail）を消す。`git checkout -- <file> || exit 1` と `[ -d "$ROOT" ] || exit 9` が
-# 握り潰しへ戻り、pass はその 2 件だけが deny へ倒れ、exit $rc を欠いた 2 本は準備の行を名指す
+# 握り潰しへ戻り、pass はその 3 件だけが deny へ倒れ、exit $rc を欠いた 3 本は準備の行を名指す
 # （`cd <dir> || exit 2` は cd が起動ではないので、pass-obs468-cd-exit-review.txt も通ったまま）
 bm_expect bm8 "$FAILFAST_AWK { print }" \
   "pass-prep-or-exit-build-e2e.txt pass-prep-test-or-exit.txt pass-prep-test-bang.txt" \
@@ -367,12 +367,12 @@ fi
 bm_expect bm9 'index($0, "return ((v + 0) % 256 != 0)") { print "  return 1"; next } { print }' \
   "" "fire-prep-or-exit0.txt" \
   "exit 0 まで fail-fast とみなすと、|| exit 0 で準備の失敗を握り潰す 1 件だけが素通しになる"
-# BM10: 表示だけの区間（git status / tail）を起動へ戻す。Issue の本文と cp ⏎ git status ⏎ ゲートが deny へ倒れ、
-# exit $rc を欠いた 2 本はゲートの起動行ではなく git status の行を名指す（この Issue が直す誤検知そのもの）
+# BM10: 表示だけの区間（git status / tail）を起動へ戻す。ゲート前の表示行を持つ pass 3 件が deny へ倒れ、
+# exit $rc を欠いた 2 本はゲートの起動行ではなく git status の行を名指す（rc=$? 後の表示は g_state==2 スキップで通ったまま）
 bm_expect bm10 'index($0, "if (is_display_only(s)) return 0") { next } { print }' \
-  "pass-prep-or-exit-build-e2e.txt pass-prep-cp-status-gate.txt pass-prep-stderr-display.txt" \
+  "pass-prep-or-exit-build-e2e.txt pass-prep-cp-status-gate.txt pass-prep-stderr-before-gate.txt" \
   "fire-prep-or-exit-build-e2e.txt fire-prep-or-exit-run-all.txt" \
-  "表示だけの区間を起動へ戻すと、表示の行を挟む pass 3 件が deny へ倒れ、exit \$rc を欠いた 2 本がゲートの起動行を示さなくなる"
+  "表示だけの区間を起動へ戻すと、ゲート前の表示行を挟む pass 3 件が deny へ倒れ、exit \$rc を欠いた 2 本がゲートの起動行を示さなくなる"
 # BM11: 起動の無い行越しに準備の rc を待つ判定（状態 3 への移行）を無効にする
 bm_expect bm11 'index($0, "g_prep && gi == 0 && mask(line, 1) !~ /[$][?]/) {") { print "    } else if (0) {"; next } { print }' \
   "pass-prep-mkdir-cd-exit.txt pass-prep-cp-status-gate.txt" "" \
@@ -390,16 +390,17 @@ bm_expect bm13 'index($0, "if (w ~ /^(set|shopt|unset|umask|trap)$/) return 0") 
 bm_expect bm14 'index($0, "    else if (gi == 0 && mask(line, 1) !~ /[$][?]/) return") { print "    else if (gi == 0) return"; next } { print }' \
   "" "fire-review-recapture-test.txt" \
   "状態 3 の \$? の判定を消すと、cd の後の rc=\$? ⏎ [ … ] || exit 1 ⏎ ゲートの 1 件だけが素通しになる"
-# BM15: fail-fast の判定から、単位の中でブロックの印が一度でも出た行以降の除外（blk_ever）を消す
-bm_expect bm15 'index($0, "  if (blk_ever) return 0") { next } { print }' \
-  "" "fire-review-subshell-or-exit.txt fire-review2-multiline-subshell.txt fire-review3-group-pipe.txt fire-review3-while-pipe.txt fire-review3-group-bg.txt fire-review5-subshell-arg-keyword.txt fire-review6-time-group-pipe.txt fire-review6-coproc.txt fire-review6-bang.txt fire-review7-exit-trap.txt" \
-  "ブロックの印の除外を消すと、サブシェル・パイプや & に繋いだグループ・パイプに繋いだ while・time { }・coproc・先頭の !・trap の後の gate || exit 1 の 10 件だけが素通しになる（閉じ括弧が exit に付く形は exit の照合が止める）"
+# BM15: fail-fast の判定から、前の行までのブロック印（blk_before）と同一行前半のブロック印（has_blk_mark）の除外を消す
+# （1 行の `( ... || exit 1; )` と `{ ... || exit 1; } &` は `n == n0` の末尾区間検査が独立して止めるため、残る 8 件が素通しになる）
+bm_expect bm15 'index($0, "  if (blk_before || if_before > 0) return 0") { next } index($0, "    if (has_blk_mark(segs[i]) || has_if_word(segs[i])) return 0") { next } { print }' \
+  "" "fire-review2-multiline-subshell.txt fire-review3-group-pipe.txt fire-review3-while-pipe.txt fire-review5-subshell-arg-keyword.txt fire-review6-time-group-pipe.txt fire-review6-coproc.txt fire-review6-bang.txt fire-review7-exit-trap.txt" \
+  "ブロックの印の除外を消すと、複数行サブシェル・パイプに繋いだグループ・while・time { }・coproc・先頭の !・trap の後の gate || exit 1 の 8 件が素通しになる（1 行の末尾閉じ括弧・& は n == n0 が独立して止める）"
 # BM16: ゲートの直後が `||` という条件を、末尾の区切り子が `||` であることへ緩める（ゲートと `||` の間の別の区間を許す）
-bm_expect bm16 'index($0, "  if (n != gi + 1 || seps[gi] != \"||\") return 0") { print "  if (seps[n - 1] != \"||\") return 0"; next } { print }' \
+bm_expect bm16 'index($0, "  if (seps[gi] != \"||\") return 0") { print "  if (seps[n - 1] != \"||\") return 0"; next } index($0, "  if (n == gi + 1 && n == n0 && seps[n] != \"&\") {") { print "  if (n == n0 && seps[n] != \"&\") {"; next } { print }' \
   "" "fire-review-and-pipe-or-exit.txt" \
   "ゲートと || の間の区間を許すと、gate1 && gate2 | tail || exit 1 の 1 件だけが素通しになる"
 # BM17: fail-fast の exit の照合を strip_prefix 越しへ戻す（ラッパ越しの exit を通す）
-bm_expect bm17 '$0 == "  t = segs[n]" { print "  t = strip_prefix(segs[n])"; next } { print }' \
+bm_expect bm17 'index($0, "function is_nonzero_exit_literal(s,   v) {") { print; print "  s = strip_prefix(s)"; next } { print }' \
   "" "fire-review-wrapper-exit.txt" \
   "exit の照合をラッパ越しへ戻すと、|| env exit 1 の 1 件だけが素通しになる"
 # BM18: 表示の判定からファイルへ書く形（`>` / heredoc）の除外を消す
@@ -415,26 +416,61 @@ bm_expect bm20 'index($0, "    if (gi > 0 && !q) g_state = 0") { print "    if (
 bm_expect bm21 'index($0, "  if (w == \"tee\") return 0") { next } { print }' \
   "" "fire-review2-tee-file.txt" \
   "tee の除外を消すと、tee FILE < in ⏎ echo の 1 件だけが素通しになる"
-# BM22: 標準エラー出力の向け先・fd の複製を、ファイルへ書く形として数える（`tail … 2>/dev/null` を主体へ戻す）
+# BM22: 標準エラー出力の向け先・fd の複製を、ファイルへ書く形として数える（`git status 2>&1` / `tail … 2>/dev/null` を主体へ戻す）
 bm_expect bm22 'index($0, "  t = s; gsub(/[0-9]*>&[0-9-]+/") { print "  t = s"; next } { print }' \
-  "pass-prep-stderr-display.txt" "" \
-  "stderr の向け先の扱いを消すと、tail … 2>/dev/null と git status 2>&1 を挟む pass 1 件だけが deny へ倒れる"
+  "pass-prep-stderr-display.txt pass-prep-stderr-before-gate.txt" "" \
+  "stderr の向け先の扱いを消すと、git status 2>&1 / tail … 2>/dev/null を挟む pass 2 件だけが deny へ倒れる"
 # BM23: 予約語をブロックの印に数えない（括弧・波括弧・先頭の `!` だけを印にする）
-bm_expect bm23 'index($0, "  for (i = 1; i <= k; i++) if (arr[i] ~ /^(if|then|else|elif|fi|for|while|until|select|do|done|case|esac|function|time|copro[c]|trap)$/) blk_seen = 1") { next } { print }' \
+bm_expect bm23 'index($0, "  for (i = 1; i <= k; i++) if (arr[i] ~ /^(for|while|until|select|do|done|case|esac|function|time|copro[c]|trap)$/) return 1") { next } { print }' \
   "" "fire-review3-while-pipe.txt fire-review6-coproc.txt fire-review7-exit-trap.txt" \
   "予約語と trap を印に数えないと、パイプに繋いだ while の本体・coproc・trap 'exit 0' EXIT の後の 3 件だけが素通しになる"
 # BM26: 波括弧をブロックの印に数えない（PR のクロスモデルレビュー 5 巡目: `time {` の波括弧を位置の読み違えで取りこぼした）
-bm_expect bm26 'index($0, "  blk_seen = (m ~ /[(){}]/)") { print "  blk_seen = (m ~ /[()]/)"; next } { print }' \
-  "" "fire-review3-group-pipe.txt fire-review3-group-bg.txt" \
-  "波括弧を印に数えないと、パイプや & に繋いだグループの 2 件だけが素通しになる（time { … } は time の語でも止まる）"
+# （1 行の `{ ... || exit 1; } &` は `n == n0` の末尾区間検査が独立して止めるため、複数行グループ＋パイプの 1 件が素通しになる）
+bm_expect bm26 'index($0, "  if (s ~ /[(){}]/) return 1") { print "  if (s ~ /[()]/) return 1"; next } { print }' \
+  "" "fire-review3-group-pipe.txt" \
+  "波括弧を印に数えないと、パイプに繋いだ複数行グループの 1 件だけが素通しになる（time { … } は time の語でも、1 行の { … } & は n == n0 でも止まる）"
 # BM27: 区間の先頭の `!`（終了コードの反転）を印に数えない
-bm_expect bm27 'index($0, "if (t ~ /^!([[:space:]]|$)/) blk_seen = 1 }") { next } { print }' \
+bm_expect bm27 'index($0, "if (t ~ /^!([[:space:]]|$)/) return 1 }") { next } { print }' \
   "" "fire-review6-bang.txt" \
   "先頭の ! を印に数えないと、! git checkout … || exit 1 の 1 件だけが素通しになる"
 # BM28: `!` を区間の先頭に限らず印に数える — 偽の緑は開かないが、`[ ! -f x ] || exit 9`（test の演算子）まで止める
-bm_expect bm28 'index($0, "if (t ~ /^!([[:space:]]|$)/) blk_seen = 1 }") { sub(/\^!/, "(^|[[:space:]])!"); print; next } { print }' \
+bm_expect bm28 'index($0, "if (t ~ /^!([[:space:]]|$)/) return 1 }") { sub(/\^!/, "(^|[[:space:]])!"); print; next } { print }' \
   "pass-prep-test-bang.txt" "" \
   "! を区間の先頭に限らず数えると、[ ! -f … ] || exit 9 の pass 1 件だけが deny へ倒れる"
+# BM29〜BM33: Issue `#2907`（`#2816` / `#2837` / `#2839`）の規則を外す変異検出
+BM_2907_PASS="pass-failfast-brace-echo.txt pass-failfast-brace-printf.txt pass-prep-if-then-or-exit.txt pass-prep-heredoc-python.txt pass-post-rc-grep-pipe.txt"
+BM_2907_FIRE="fire-failfast-brace-exit0.txt fire-failfast-brace-wrapper-exit.txt fire-failfast-subshell-group.txt fire-failfast-brace-other-cmd.txt fire-failfast-brace-or-sep.txt fire-failfast-brace-bg.txt fire-failfast-if-body-pipe.txt"
+bm_2907_expect() { # <名> <変異の awk> <期待する pass の反転> <期待する fire の反転> <成立時の説明>
+  local name="$1" prog="$2" want_p="$3" want_f="$4" msg="$5" got_p got_f
+  M="$TEST_TMP/$name"
+  make_mutant "$M" "$prog" || return 0
+  # shellcheck disable=SC2086 # 名前の列を語に割る
+  got_p="$(flipped "$M/hooks/guard-exit-code.sh" pass $BM_2907_PASS)"
+  # shellcheck disable=SC2086 # 名前の列を語に割る
+  got_f="$(flipped "$M/hooks/guard-exit-code.sh" fire $BM_2907_FIRE)"
+  if [ "${got_p# }" = "$want_p" ] && [ "${got_f# }" = "$want_f" ]; then ok "${name}: $msg"
+  else bad "${name}: 反転した集合が違う: pass=[${got_p# }]（期待 [$want_p]） fire=[${got_f# }]（期待 [$want_f]）"; fi
+}
+# BM29: failfast_tail の `{ echo/printf ...; exit N; }` 分岐を無効にする（Issue `#2816`）
+bm_2907_expect bm29 'index($0, "if (n >= gi + 2 && n + 1 == n0 && seps[n] == \";\" && seps[n0] != \"&\") {") { print "  if (0) {"; next } { print }' \
+  "pass-failfast-brace-echo.txt pass-failfast-brace-printf.txt" "" \
+  "|| { echo/printf ...; exit N; } の分岐を無効にすると、その 2 件の pass だけが deny へ倒れる"
+# BM30: `{ echo/printf ...; exit N; }` 内のコマンド制限（echo/printf のみ）を外す（Issue `#2816` AC2）
+bm_2907_expect bm30 'index($0, "if (w != \"echo\" && w != \"printf\") return 0") { next } { print }' \
+  "" "fire-failfast-brace-other-cmd.txt" \
+  "グループ内の echo/printf 限定を外すと、touch を含む 1 件だけが素通しになる"
+# BM31: if_before > 0 による未閉鎖 if 本体内の除外を外す（Issue `#2907`）
+bm_2907_expect bm31 'index($0, "  if (blk_before || if_before > 0) return 0") { print "  if (blk_before) return 0"; next } { print }' \
+  "" "fire-failfast-if-body-pipe.txt" \
+  "if 本体内の除外を外すと、パイプ付き if の中の || exit 1 の 1 件だけが素通しになる"
+# BM32: heredoc 準備行のファイル出力リダイレクト拡張を無効にする（Issue `#2837` 2026-11-28 実測）
+bm_2907_expect bm32 'index($0, "if (index(t, \"<<\") && !is_named_gate(s) && has_stdout_file_redir(s)) return 1") { next } { print }' \
+  "pass-prep-heredoc-python.txt" "" \
+  "heredoc 準備行のファイル出力拡張を消すと、python3 heredoc の 1 件だけが deny へ倒れる"
+# BM33: g_state == 2 のログ要約スキップを無効にする（Issue `#2907` / `#2839`）
+bm_2907_expect bm33 'index($0, "if (skip_other_launch && is_log_summary_seg(s)) return is_named_gate(s)") { next } { print }' \
+  "pass-post-rc-grep-pipe.txt" "" \
+  "rc 保持中のログ要約スキップを無効にすると、grep | grep -v | tail の 1 件だけが deny へ倒れる"
 echo
 if [ "$FAIL" -gt 0 ]; then
   echo "✗ bg-prefix: ${FAIL} 件失敗（成功 ${PASS} 件）" >&2

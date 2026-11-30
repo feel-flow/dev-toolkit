@@ -5,11 +5,13 @@
 # verify.sh から source される（ok / bad / TMP / TARGET / MOCK / PLUGIN_ROOT / SCRIPT_DIR を共有）。
 # 読む順序は verify.sh の一覧が正本で、前の cases の fixture と関数を後ろの cases が使う（Issue `#2697`）。
 
-# ---- 45. (Issue: linked worktree cwd) 対象 PR 自身の worktree からの起動 -------
+# ---- 45. (Issue `#3054`: linked worktree cwd) 対象 PR 自身の worktree からの起動 -
 #
-# gh pr merge を PR の worktree で実行した直後、同じシェルで cleanup を呼ぶ動線。
-# この cwd では掃除対象の worktree 自身を削除できず、base 復帰のために main tree を
-# detached HEAD へ退避することになるため、破壊的処理の前に案内して中断する。
+# gh pr merge を PR の linked worktree で実行した直後、同じ worktree で cleanup を呼ぶ動線。
+# PR が MERGED・clean・git fetch origin <base> 成功の 3 条件を満たせば、origin/<base> の
+# detached HEAD へ切り替えて switch なし掃除モードで完走する（他 worktree の base には触れない）。
+# 未コミット変更や fetch 失敗時は破壊的処理の前に中断し、main tree への cd ではなく
+# この worktree で detach して再実行するコマンドを示す。
 
 echo ""
 echo "== (linked worktree cwd) 対象 PR 自身の worktree からの起動 =="
@@ -20,12 +22,46 @@ git -C "$BASE_OWNER" switch -q develop
 git -C "$BASE_OWNER" fetch -q --prune origin
 git -C "$BASE_OWNER" pull -q --ff-only origin develop
 
+# 独立した origin + main + linked worktree を用意し、PR head の固有コミットと
+# origin/develop の先行コミットを分離して「fetch + detach で最新 origin/develop へ動く」
+# ことと、strict rc=0 完走を確実に検証する。
+AC1_ORIGIN="$TMP/ac1-origin.git"
+AC1_MAIN="$TMP/ac1-main"
+AC1_ADV="$TMP/ac1-advancer"
+AC1_WT="$TMP/wt-60"
 OWN_BRANCH='feature/#60-own-worktree'
-OWN_WT="$TMP/wt-60"
-git -C "$BASE_OWNER" branch -q "$OWN_BRANCH" develop
-OID_OWN60="$(git -C "$BASE_OWNER" rev-parse "$OWN_BRANCH")"
-git -C "$BASE_OWNER" push -q --no-verify -u origin "$OWN_BRANCH"
-git -C "$BASE_OWNER" worktree add -q "$OWN_WT" "$OWN_BRANCH"
+
+git init -q --bare "$AC1_ORIGIN"
+git -C "$AC1_ORIGIN" symbolic-ref HEAD refs/heads/develop
+ff_git_fixture_init "$AC1_MAIN"
+git -C "$AC1_MAIN" config commit.gpgsign false
+git -C "$AC1_MAIN" checkout -q -b develop
+printf 'base-v1\n' > "$AC1_MAIN/base.txt"
+git -C "$AC1_MAIN" add base.txt
+git -C "$AC1_MAIN" commit -qm 'base v1'
+git -C "$AC1_MAIN" remote add origin "$AC1_ORIGIN"
+git -C "$AC1_MAIN" push -q -u origin develop
+OID_AC1_BASE_OLD="$(git -C "$AC1_MAIN" rev-parse develop)"
+
+git -C "$AC1_MAIN" checkout -q -b "$OWN_BRANCH" develop
+printf 'pr-change\n' > "$AC1_MAIN/pr60.txt"
+git -C "$AC1_MAIN" add pr60.txt
+git -C "$AC1_MAIN" commit -qm 'pr 60 commit'
+OID_OWN60="$(git -C "$AC1_MAIN" rev-parse "$OWN_BRANCH")"
+git -C "$AC1_MAIN" push -q -u origin "$OWN_BRANCH"
+git -C "$AC1_MAIN" checkout -q develop
+git -C "$AC1_MAIN" worktree add -q "$AC1_WT" "$OWN_BRANCH"
+
+# 別 clone から origin/develop を 1 コミット先行させる（AC1_MAIN の refs/remotes/origin/develop は古いまま）
+git clone -q "$AC1_ORIGIN" "$AC1_ADV"
+ff_git_fixture_init "$AC1_ADV"
+git -C "$AC1_ADV" config commit.gpgsign false
+git -C "$AC1_ADV" checkout -q develop
+printf 'base-v2\n' > "$AC1_ADV/base.txt"
+git -C "$AC1_ADV" add base.txt
+git -C "$AC1_ADV" commit -qm 'base v2'
+OID_AC1_BASE_NEW="$(git -C "$AC1_ADV" rev-parse develop)"
+git -C "$AC1_ADV" push -q origin develop
 
 cat > "$MOCK/pr_view_60.json" <<JSON
 {
@@ -43,142 +79,449 @@ jq --arg oid "$OID_OWN60" --arg name "$OWN_BRANCH" \
   "$MOCK/pr_list_merged.json" > "$TMP/pr_list_merged.60.json"
 mv "$TMP/pr_list_merged.60.json" "$MOCK/pr_list_merged.json"
 
-# 45.1 対象 PR の worktree を cwd にした起動は、破壊的処理の前に案内して中断する
+# 45.1a dry-run: clean な linked worktree からの dry-run は fetch も detach も削除も行わず、detach 予定と元のブランチ名・未取得警告を出す
 set +e
-( cd "$OWN_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 60 ) > "$TMP/run-own-wt.log" 2>&1
-EXIT_OWN_WT=$?
+( cd "$AC1_WT" && PATH="$MOCK:$PATH" bash "$TARGET" --dry-run 60 ) > "$TMP/run-own-wt-dry.log" 2>&1
+EXIT_OWN_WT_DRY=$?
 set -e
-if [ "$EXIT_OWN_WT" -eq 1 ] \
-  && grep -qF "cd $CALLER && bash $TARGET 60" "$TMP/run-own-wt.log" \
-  && grep -qF "$OWN_WT" "$TMP/run-own-wt.log" \
-  && ! grep -q "マージ後 Cleanup 結果" "$TMP/run-own-wt.log" \
-  && remote_has "$OWN_BRANCH" \
-  && git -C "$BASE_OWNER" show-ref -q "refs/heads/$OWN_BRANCH" \
-  && [ -d "$OWN_WT" ] \
-  && [ "$(git -C "$OWN_WT" branch --show-current)" = "$OWN_BRANCH" ] \
-  && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ]; then
-  ok "対象 PR の worktree からの起動は main tree を案内して中断し、何も削除しない"
+if [ "$EXIT_OWN_WT_DRY" -eq 0 ] \
+  && grep -q "マージ後 Cleanup 結果" "$TMP/run-own-wt-dry.log" \
+  && grep -qF "呼び出し元 worktree の detach: （dry-run。実行時は元のブランチ ${OWN_BRANCH} から origin/develop の detached HEAD へ切り替えて続行）" "$TMP/run-own-wt-dry.log" \
+  && grep -qF "削除対象の[gone] ローカルブランチ: 1 本 (${OWN_BRANCH})" "$TMP/run-own-wt-dry.log" \
+  && grep -qF "削除対象のworktree: 0 個" "$TMP/run-own-wt-dry.log" \
+  && grep -qF "リモート origin/develop (${OID_AC1_BASE_NEW}) はローカルに未取得のため" "$TMP/run-own-wt-dry.log" \
+  && grep -q "switch なし掃除モード" "$TMP/run-own-wt-dry.log" \
+  && [ "$(git -C "$AC1_WT" rev-parse refs/remotes/origin/develop)" = "$OID_AC1_BASE_OLD" ] \
+  && [ "$(git -C "$AC1_WT" rev-parse HEAD)" = "$OID_OWN60" ] \
+  && [ "$(git -C "$AC1_WT" branch --show-current)" = "$OWN_BRANCH" ] \
+  && [ "$(git -C "$AC1_MAIN" branch --show-current)" = "develop" ] \
+  && [ "$(git -C "$AC1_MAIN" rev-parse HEAD)" = "$OID_AC1_BASE_OLD" ] \
+  && git -C "$AC1_ORIGIN" show-ref -q "refs/heads/$OWN_BRANCH" \
+  && git -C "$AC1_MAIN" show-ref -q "refs/heads/$OWN_BRANCH"; then
+  ok "対象 PR の clean な linked worktree からの --dry-run は fetch・detach・削除を行わず、detach 予定・元のブランチ名・未取得 base 警告を出す"
 else
-  bad "対象 PR の worktree からの起動が期待どおりでない (exit=${EXIT_OWN_WT})"
+  bad "対象 PR の clean な linked worktree からの --dry-run が期待どおりでない (exit=${EXIT_OWN_WT_DRY})"
+  tail -30 "$TMP/run-own-wt-dry.log" >&2
 fi
 
-# 45.2 main tree からの起動は従来どおり完走し、対象 worktree ごと掃除する
+# 45.1 AC1: clean な linked worktree からの通常実行は先行する origin/<base> を fetch して detach し、switch なし掃除モードで strict rc=0 完走する
+set +e
+( cd "$AC1_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 60 ) > "$TMP/run-own-wt.log" 2>&1
+EXIT_OWN_WT=$?
+set -e
+OWN_WT_HEAD_AFTER="$(git -C "$AC1_WT" rev-parse HEAD 2>/dev/null || true)"
+if [ "$EXIT_OWN_WT" -eq 0 ] \
+  && [ -z "$(git -C "$AC1_WT" branch --show-current)" ] \
+  && [ "$OWN_WT_HEAD_AFTER" = "$OID_AC1_BASE_NEW" ] \
+  && [ "$OWN_WT_HEAD_AFTER" != "$OID_OWN60" ] \
+  && [ "$OWN_WT_HEAD_AFTER" != "$OID_AC1_BASE_OLD" ] \
+  && [ "$(git -C "$AC1_MAIN" branch --show-current)" = "develop" ] \
+  && [ "$(git -C "$AC1_MAIN" rev-parse HEAD)" = "$OID_AC1_BASE_OLD" ] \
+  && grep -q "マージ後 Cleanup 結果" "$TMP/run-own-wt.log" \
+  && grep -q "呼び出し元 worktree の detach:" "$TMP/run-own-wt.log" \
+  && grep -qF "origin/develop の detached HEAD" "$TMP/run-own-wt.log" \
+  && grep -qF "元のブランチ: ${OWN_BRANCH}" "$TMP/run-own-wt.log" \
+  && grep -q "switch なし掃除モード" "$TMP/run-own-wt.log" \
+  && ! git -C "$AC1_ORIGIN" show-ref -q "refs/heads/$OWN_BRANCH" \
+  && ! git -C "$AC1_MAIN" show-ref -q "refs/heads/$OWN_BRANCH" \
+  && [ -d "$AC1_WT" ]; then
+  ok "AC1: clean な linked worktree からの起動は先行した origin/develop を fetch して detach し、switch なし掃除モードで strict rc=0 完走する"
+else
+  bad "AC1: clean な linked worktree からの起動が期待どおりでない (exit=${EXIT_OWN_WT}, head=${OWN_WT_HEAD_AFTER}, want=${OID_AC1_BASE_NEW})"
+  tail -30 "$TMP/run-own-wt.log" >&2
+fi
+git -C "$AC1_MAIN" worktree remove "$AC1_WT"
+
+# 45.1b --no-overwrite-ignore 保護: origin/<base> が追跡するファイルを PR head 側で gitignore + untracked に置いている場合、上書きせず中断する
+IGN_BRANCH='feature/#60c-ignore-protect'
+IGN_WT="$TMP/wt-60c"
+git -C "$AC1_ADV" checkout -q develop
+printf 'tracked-in-base\n' > "$AC1_ADV/local-secret.env"
+git -C "$AC1_ADV" add local-secret.env
+git -C "$AC1_ADV" commit -qm 'base tracks local-secret.env'
+git -C "$AC1_ADV" push -q origin develop
+
+git -C "$AC1_MAIN" checkout -q -b "$IGN_BRANCH" "$OID_AC1_BASE_OLD"
+printf 'local-secret.env\n' > "$AC1_MAIN/.gitignore"
+git -C "$AC1_MAIN" add .gitignore
+git -C "$AC1_MAIN" commit -qm 'ignore local-secret.env'
+OID_IGN60C="$(git -C "$AC1_MAIN" rev-parse "$IGN_BRANCH")"
+git -C "$AC1_MAIN" push -q -u origin "$IGN_BRANCH"
+git -C "$AC1_MAIN" checkout -q develop
+git -C "$AC1_MAIN" worktree add -q "$IGN_WT" "$IGN_BRANCH"
+printf 'LOCAL_SECRET_KEEP=1\n' > "$IGN_WT/local-secret.env"
+
+cat > "$MOCK/pr_view_60.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "$IGN_BRANCH",
+  "headRefOid": "$OID_IGN60C",
+  "baseRefName": "develop",
+  "title": "protect ignored file on auto detach",
+  "isCrossRepository": false
+}
+JSON
+
+set +e
+( cd "$IGN_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 60 ) > "$TMP/run-ign-protect.log" 2>&1
+EXIT_IGN_PROT=$?
+set -e
+if [ "$EXIT_IGN_PROT" -eq 1 ] \
+  && [ -f "$IGN_WT/local-secret.env" ] \
+  && [ "$(cat "$IGN_WT/local-secret.env")" = "LOCAL_SECRET_KEEP=1" ] \
+  && [ "$(git -C "$IGN_WT" branch --show-current)" = "$IGN_BRANCH" ] \
+  && git -C "$AC1_ORIGIN" show-ref -q "refs/heads/$IGN_BRANCH" \
+  && git -C "$AC1_MAIN" show-ref -q "refs/heads/$IGN_BRANCH" \
+  && ! grep -q "マージ後 Cleanup 結果" "$TMP/run-ign-protect.log"; then
+  ok "自動 detach の git switch --no-overwrite-ignore が untracked な gitignore 済みファイルの上書きを防いで中断する"
+else
+  bad "gitignore 済みファイルの保護が期待どおりでない (exit=${EXIT_IGN_PROT})"
+  tail -30 "$TMP/run-ign-protect.log" >&2
+fi
+rm -f "$IGN_WT/local-secret.env"
+git -C "$AC1_MAIN" worktree remove "$IGN_WT"
+
+# 45.2 AC4: main tree からの起動は従来どおり完走し、対象 worktree ごと掃除する
+OWN_MAIN_BRANCH='feature/#60b-own-main'
+OWN_MAIN_WT="$TMP/wt-60b"
+git -C "$BASE_OWNER" branch -q "$OWN_MAIN_BRANCH" develop
+OID_OWN60B="$(git -C "$BASE_OWNER" rev-parse "$OWN_MAIN_BRANCH")"
+git -C "$BASE_OWNER" push -q --no-verify -u origin "$OWN_MAIN_BRANCH"
+git -C "$BASE_OWNER" worktree add -q "$OWN_MAIN_WT" "$OWN_MAIN_BRANCH"
+
+cat > "$MOCK/pr_view_60.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "$OWN_MAIN_BRANCH",
+  "headRefOid": "$OID_OWN60B",
+  "baseRefName": "develop",
+  "title": "started from main tree",
+  "isCrossRepository": false
+}
+JSON
+
+jq --arg oid "$OID_OWN60B" --arg name "$OWN_MAIN_BRANCH" \
+  '. + [{"headRefName": $name, "headRefOid": $oid, "isCrossRepository": false}]' \
+  "$MOCK/pr_list_merged.json" > "$TMP/pr_list_merged.60b.json"
+mv "$TMP/pr_list_merged.60b.json" "$MOCK/pr_list_merged.json"
+
 set +e
 ( cd "$CALLER" && PATH="$MOCK:$PATH" bash "$TARGET" 60 ) > "$TMP/run-own-main.log" 2>&1
 EXIT_OWN_MAIN=$?
 set -e
 if exit_is_complete "$EXIT_OWN_MAIN" \
   && grep -q "マージ後 Cleanup 結果" "$TMP/run-own-main.log" \
-  && ! grep -q "対象 PR のワークツリーを cwd にして実行しています" "$TMP/run-own-main.log" \
-  && ! remote_has "$OWN_BRANCH" \
-  && ! git -C "$BASE_OWNER" show-ref -q "refs/heads/$OWN_BRANCH" \
-  && [ ! -d "$OWN_WT" ]; then
-  ok "main tree からの起動は従来どおり完走し、対象 worktree とブランチを削除する"
+  && ! grep -q "呼び出し元 worktree の detach:" "$TMP/run-own-main.log" \
+  && ! remote_has "$OWN_MAIN_BRANCH" \
+  && ! git -C "$BASE_OWNER" show-ref -q "refs/heads/$OWN_MAIN_BRANCH" \
+  && [ ! -d "$OWN_MAIN_WT" ]; then
+  ok "AC4: main tree からの起動は従来どおり完走し、対象 worktree とブランチを削除する"
 else
-  bad "main tree からの起動が期待どおりでない (exit=${EXIT_OWN_MAIN})"
+  bad "AC4: main tree からの起動が期待どおりでない (exit=${EXIT_OWN_MAIN})"
   tail -25 "$TMP/run-own-main.log" >&2
 fi
 
-# 45.3 main tree が bare で、cd 先として案内できるパスが取れない構成
-#
-# `git worktree list --porcelain` の先頭レコードが `bare` の場合、main tree のパスは
-# cd 先にできない。ここで「案内できない = 検出しなかったことにする」と、掃除対象の
-# worktree 自身を消せないまま黙って破壊的処理へ進む。案内の有無と中断の可否は別。
-BARE_BRANCH='feature/#61-bare-main'
-BARE_MAIN="$TMP/bare-main.git"
-BARE_WT="$TMP/wt-61"
-git -C "$BASE_OWNER" branch -q "$BARE_BRANCH" develop
-OID_BARE61="$(git -C "$BASE_OWNER" rev-parse "$BARE_BRANCH")"
-git -C "$BASE_OWNER" push -q --no-verify -u origin "$BARE_BRANCH"
-git clone -q --bare "$TMP/origin.git" "$BARE_MAIN"
-git -C "$BARE_MAIN" worktree add -q "$BARE_WT" "$BARE_BRANCH"
+# 45.3 AC2: 同じ linked worktree に未コミット変更がある場合は detach せず中断し、この worktree で detach するコマンドを案内する（main tree への cd を出さない）
+git -C "$CALLER" switch -q --detach
+git -C "$BASE_OWNER" switch -q develop
+DIRTY_OWN_BRANCH='feature/#61-dirty-own-wt'
+DIRTY_OWN_WT="$TMP/wt-61-dirty"
+git -C "$BASE_OWNER" branch -q "$DIRTY_OWN_BRANCH" develop
+OID_DIRTY61="$(git -C "$BASE_OWNER" rev-parse "$DIRTY_OWN_BRANCH")"
+git -C "$BASE_OWNER" push -q --no-verify -u origin "$DIRTY_OWN_BRANCH"
+git -C "$BASE_OWNER" worktree add -q "$DIRTY_OWN_WT" "$DIRTY_OWN_BRANCH"
+echo dirty-wip > "$DIRTY_OWN_WT/wip.txt"
 
 cat > "$MOCK/pr_view_61.json" <<JSON
 {
   "state": "MERGED",
-  "headRefName": "$BARE_BRANCH",
-  "headRefOid": "$OID_BARE61",
+  "headRefName": "$DIRTY_OWN_BRANCH",
+  "headRefOid": "$OID_DIRTY61",
   "baseRefName": "develop",
-  "title": "started from a linked worktree of a bare main repository",
+  "title": "started from dirty linked worktree",
   "isCrossRepository": false
 }
 JSON
 
 set +e
-( cd "$BARE_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 61 ) > "$TMP/run-bare-main.log" 2>&1
-EXIT_BARE_MAIN=$?
+( cd "$DIRTY_OWN_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 61 ) > "$TMP/run-dirty-own-wt.log" 2>&1
+EXIT_DIRTY_OWN=$?
 set -e
-if [ "$EXIT_BARE_MAIN" -eq 1 ] \
-  && grep -q "対象 PR のワークツリーを cwd にして実行しています" "$TMP/run-bare-main.log" \
-  && grep -q "原因:" "$TMP/run-bare-main.log" \
-  && grep -q "対処:" "$TMP/run-bare-main.log" \
-  && ! grep -q " && bash " "$TMP/run-bare-main.log" \
-  && ! grep -q "マージ後 Cleanup 結果" "$TMP/run-bare-main.log" \
-  && remote_has "$BARE_BRANCH" \
-  && [ -d "$BARE_WT" ] \
-  && [ "$(git -C "$BARE_WT" branch --show-current)" = "$BARE_BRANCH" ]; then
-  ok "main tree が bare でパスを案内できない場合も、素通しせず原因と対処を示して中断する"
+if [ "$EXIT_DIRTY_OWN" -eq 1 ] \
+  && grep -qF "git fetch origin +refs/heads/develop:refs/remotes/origin/develop && git switch --no-overwrite-ignore --detach refs/remotes/origin/develop && bash " "$TMP/run-dirty-own-wt.log" \
+  && ! grep -qF "cd $CALLER" "$TMP/run-dirty-own-wt.log" \
+  && ! grep -q "main tree で実行し直してください" "$TMP/run-dirty-own-wt.log" \
+  && ! grep -q "マージ後 Cleanup 結果" "$TMP/run-dirty-own-wt.log" \
+  && remote_has "$DIRTY_OWN_BRANCH" \
+  && [ -d "$DIRTY_OWN_WT" ] \
+  && [ "$(git -C "$DIRTY_OWN_WT" branch --show-current)" = "$DIRTY_OWN_BRANCH" ] \
+  && [ "$(git -C "$BASE_OWNER" branch --show-current)" = "develop" ]; then
+  ok "AC2: 未コミット変更がある linked worktree は detach せず破壊処理前に中断し、この worktree で detach 再実行する案内を出す（main tree への cd なし）"
 else
-  bad "bare main + linked worktree からの起動が期待どおりでない (exit=${EXIT_BARE_MAIN})"
+  bad "AC2: dirty な linked worktree からの起動が期待どおりでない (exit=${EXIT_DIRTY_OWN})"
+  tail -30 "$TMP/run-dirty-own-wt.log" >&2
 fi
 
-# 45.4 空白を含む main tree のパスを、そのまま貼って実行できる形で案内する
-#
-# 案内文の目視一致だけだと未引用でも「読める」ので回帰を素通しする。実際に shell へ
-# 解釈させ、cd 先とスクリプトパスが元の値へ復元されることまで見る。
-SPACE_MAIN="$TMP/main tree with space"
-SPACE_BRANCH='feature/#62-space-path'
-SPACE_WT="$TMP/wt-62"
-git -C "$BASE_OWNER" branch -q "$SPACE_BRANCH" develop
-OID_SPACE62="$(git -C "$BASE_OWNER" rev-parse "$SPACE_BRANCH")"
-git -C "$BASE_OWNER" push -q --no-verify -u origin "$SPACE_BRANCH"
-git clone -q "$TMP/origin.git" "$SPACE_MAIN"
-git -C "$SPACE_MAIN" branch -q "$SPACE_BRANCH" "origin/$SPACE_BRANCH"
-git -C "$SPACE_MAIN" worktree add -q "$SPACE_WT" "$SPACE_BRANCH"
+# 45.3b --dry-run + --worktree-branch 付きで中断した案内は全 CLI オプションを保持し、--dry-run なしの本番コマンドを出さない
+set +e
+( cd "$DIRTY_OWN_WT" && PATH="$MOCK:$PATH" bash "$TARGET" --dry-run --worktree-branch extra/wt-keep 61 ) > "$TMP/run-dirty-dry-flags.log" 2>&1
+EXIT_DIRTY_DRY=$?
+set -e
+if [ "$EXIT_DIRTY_DRY" -eq 1 ] \
+  && grep -qE '^  bash .+ --dry-run --worktree-branch extra/wt-keep 61$' "$TMP/run-dirty-dry-flags.log" \
+  && grep -qF "git fetch origin +refs/heads/develop:refs/remotes/origin/develop && git switch --no-overwrite-ignore --detach refs/remotes/origin/develop && bash " "$TMP/run-dirty-dry-flags.log" \
+  && grep -qE '&& bash .+ --dry-run --worktree-branch extra/wt-keep 61$' "$TMP/run-dirty-dry-flags.log" \
+  && ! grep -qE 'bash [^[:space:]]+ 61$' "$TMP/run-dirty-dry-flags.log"; then
+  ok "dirty 中断時の再実行案内が --dry-run / --worktree-branch 等の元の CLI オプションを保持する"
+else
+  bad "dirty 中断時の再実行案内が元の CLI オプションを保持していない (exit=${EXIT_DIRTY_DRY})"
+  tail -25 "$TMP/run-dirty-dry-flags.log" >&2
+fi
+
+# 45.4b 空白入りスクリプトパス + メタ文字入り baseRefName の案内行が eval で 1 語ずつリテラル復元される
+SPACE_SCRIPT_DIR="$TMP/script dir with space"
+stage_cleanup_mutant "$SPACE_SCRIPT_DIR"
+META_BASE="release/q'base\$x"
+cat > "$MOCK/pr_view_61.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "$DIRTY_OWN_BRANCH",
+  "headRefOid": "$OID_DIRTY61",
+  "baseRefName": "release/q'base\$x",
+  "title": "shell quoting in detach guidance",
+  "isCrossRepository": false
+}
+JSON
+
+set +e
+( cd "$DIRTY_OWN_WT" && PATH="$MOCK:$PATH" bash "$SPACE_SCRIPT_DIR/merge-cleanup.sh" --worktree-branch "extra/wt'1" 61 ) > "$TMP/run-quote-guide.log" 2>&1
+EXIT_QUOTE_GUIDE=$?
+set -e
+GUIDE_CMD="$(grep -E '^  git fetch origin ' "$TMP/run-quote-guide.log" | head -n 1 | sed 's/^  //')"
+rm -f "$TMP/quote-git.args" "$TMP/quote-bash.args"
+QUOTE_EVAL_OK=0
+if [ "$EXIT_QUOTE_GUIDE" -eq 1 ] && [ -n "$GUIDE_CMD" ]; then
+  if (
+    x='SHOULD_NOT_EXPAND'
+    export x
+    git() { printf '%s\n' "$@" >> "$TMP/quote-git.args"; printf '%s\n' '---' >> "$TMP/quote-git.args"; }
+    bash() { printf '%s\n' "$@" >> "$TMP/quote-bash.args"; }
+    eval "$GUIDE_CMD"
+  ); then
+    EXPECTED_GIT="$(printf '%s\n' \
+      fetch origin "+refs/heads/${META_BASE}:refs/remotes/origin/${META_BASE}" '---' \
+      switch --no-overwrite-ignore --detach "refs/remotes/origin/${META_BASE}" '---')"
+    EXPECTED_BASH="$(printf '%s\n' \
+      "${SPACE_SCRIPT_DIR}/merge-cleanup.sh" --worktree-branch "extra/wt'1" 61)"
+    if [ "$(cat "$TMP/quote-git.args")" = "$EXPECTED_GIT" ] \
+      && [ "$(cat "$TMP/quote-bash.args")" = "$EXPECTED_BASH" ]; then
+      QUOTE_EVAL_OK=1
+    fi
+  fi
+fi
+if [ "$QUOTE_EVAL_OK" -eq 1 ]; then
+  ok "空白入りスクリプトパスとメタ文字入り baseRefName / --worktree-branch の再実行案内が eval でリテラル復元される"
+else
+  bad "再実行案内のシェル引用が eval でリテラル復元されない (exit=${EXIT_QUOTE_GUIDE}, cmd=${GUIDE_CMD})"
+  tail -20 "$TMP/run-quote-guide.log" >&2
+fi
+
+rm -f "$DIRTY_OWN_WT/wip.txt"
+git -C "$BASE_OWNER" worktree remove "$DIRTY_OWN_WT"
+git -C "$BASE_OWNER" branch -q -D "$DIRTY_OWN_BRANCH"
+git -C "$BASE_OWNER" push -q --no-verify origin --delete "$DIRTY_OWN_BRANCH"
+
+# 45.4 AC3: git fetch origin <base> が失敗する場合は detach せず中断し、原因を出す
+FETCH_FAIL_BRANCH='feature/#62-fetch-fail'
+FETCH_FAIL_MAIN="$TMP/fetch-fail-main"
+FETCH_FAIL_WT="$TMP/wt-62-fetch-fail"
+git -C "$BASE_OWNER" branch -q "$FETCH_FAIL_BRANCH" develop
+OID_FF62="$(git -C "$BASE_OWNER" rev-parse "$FETCH_FAIL_BRANCH")"
+git -C "$BASE_OWNER" push -q --no-verify -u origin "$FETCH_FAIL_BRANCH"
+git clone -q "$TMP/origin.git" "$FETCH_FAIL_MAIN"
+git -C "$FETCH_FAIL_MAIN" branch -q "$FETCH_FAIL_BRANCH" "origin/$FETCH_FAIL_BRANCH"
+git -C "$FETCH_FAIL_MAIN" worktree add -q "$FETCH_FAIL_WT" "$FETCH_FAIL_BRANCH"
+git -C "$FETCH_FAIL_MAIN" remote set-url origin "$TMP/nonexistent-origin.git"
 
 cat > "$MOCK/pr_view_62.json" <<JSON
 {
   "state": "MERGED",
-  "headRefName": "$SPACE_BRANCH",
-  "headRefOid": "$OID_SPACE62",
+  "headRefName": "$FETCH_FAIL_BRANCH",
+  "headRefOid": "$OID_FF62",
   "baseRefName": "develop",
-  "title": "the main worktree path contains spaces",
+  "title": "git fetch fails before detach",
   "isCrossRepository": false
 }
 JSON
 
 set +e
-( cd "$SPACE_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 62 ) > "$TMP/run-space-main.log" 2>&1
-EXIT_SPACE_MAIN=$?
+( cd "$FETCH_FAIL_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 62 ) > "$TMP/run-fetch-fail.log" 2>&1
+EXIT_FETCH_FAIL=$?
 set -e
-
-RERUN_LINE="$(sed -n 's/^  cd //p' "$TMP/run-space-main.log" | head -1)"
-: > "$TMP/rerun-argv.txt"
-set +e
-(
-  # eval 経由でのみ呼ばれるため shellcheck からは未使用に見える
-  # shellcheck disable=SC2329
-  cd()   { printf 'cd=%s\n'     "$1" >> "$TMP/rerun-argv.txt"; }
-  # shellcheck disable=SC2329
-  bash() { printf 'script=%s\n' "$1" >> "$TMP/rerun-argv.txt"
-           printf 'arg=%s\n'    "$2" >> "$TMP/rerun-argv.txt"; }
-  eval "cd ${RERUN_LINE}"
-) >/dev/null 2>&1
-set -e
-# 期待値の cd 先は symlink 解決後のパスで持つ（macOS の $TMPDIR は /var -> /private/var
-# の symlink で、git worktree list が返すのは解決後の側）。ここを生の $TMP のままに
-# すると、引用の有無と関係なく毎回落ちる。
-SPACE_MAIN_REAL="$(cd "$SPACE_MAIN" && pwd -P)"
-printf 'cd=%s\nscript=%s\narg=%s\n' "$SPACE_MAIN_REAL" "$TARGET" 62 > "$TMP/rerun-argv.expected"
-
-if [ "$EXIT_SPACE_MAIN" -eq 1 ] \
-  && [ -n "$RERUN_LINE" ] \
-  && cmp -s "$TMP/rerun-argv.txt" "$TMP/rerun-argv.expected" \
-  && remote_has "$SPACE_BRANCH" \
-  && [ -d "$SPACE_WT" ]; then
-  ok "空白を含む main tree のパスも、貼って実行すれば同じパスへ解決する形で案内する"
+if [ "$EXIT_FETCH_FAIL" -eq 1 ] \
+  && grep -q "git fetch origin develop に失敗しました" "$TMP/run-fetch-fail.log" \
+  && grep -q "原因:" "$TMP/run-fetch-fail.log" \
+  && grep -qF "git fetch origin +refs/heads/develop:refs/remotes/origin/develop && git switch --no-overwrite-ignore --detach refs/remotes/origin/develop && bash " "$TMP/run-fetch-fail.log" \
+  && ! grep -q "main tree で実行し直してください" "$TMP/run-fetch-fail.log" \
+  && ! grep -q "マージ後 Cleanup 結果" "$TMP/run-fetch-fail.log" \
+  && remote_has "$FETCH_FAIL_BRANCH" \
+  && [ -d "$FETCH_FAIL_WT" ] \
+  && [ "$(git -C "$FETCH_FAIL_WT" branch --show-current)" = "$FETCH_FAIL_BRANCH" ]; then
+  ok "AC3: git fetch origin <base> 失敗時は detach せず破壊処理前に中断し、原因と再実行コマンドを出す"
 else
-  bad "空白入り main tree パスの案内が期待どおりでない (exit=${EXIT_SPACE_MAIN})"
+  bad "AC3: git fetch 失敗時の挙動が期待どおりでない (exit=${EXIT_FETCH_FAIL})"
+  tail -30 "$TMP/run-fetch-fail.log" >&2
+fi
+git -C "$BASE_OWNER" branch -q -D "$FETCH_FAIL_BRANCH"
+git -C "$BASE_OWNER" push -q --no-verify origin --delete "$FETCH_FAIL_BRANCH"
+
+# 45.5 remote.origin.fetch 設定済み bare main + clean linked worktree でも detach してローカル [gone] まで掃除完走する
+BARE_BRANCH='feature/#62b-bare-main'
+BARE_MAIN="$TMP/bare-main.git"
+BARE_WT="$TMP/wt-62b"
+git -C "$BASE_OWNER" branch -q "$BARE_BRANCH" develop
+OID_BARE62B="$(git -C "$BASE_OWNER" rev-parse "$BARE_BRANCH")"
+git -C "$BASE_OWNER" push -q --no-verify -u origin "$BARE_BRANCH"
+git clone -q --bare "$TMP/origin.git" "$BARE_MAIN"
+git -C "$BARE_MAIN" remote remove origin
+git -C "$BARE_MAIN" remote add origin "$TMP/origin.git"
+git -C "$BARE_MAIN" fetch -q origin
+git -C "$BARE_MAIN" branch --set-upstream-to="origin/$BARE_BRANCH" "$BARE_BRANCH" >/dev/null
+git -C "$BARE_MAIN" worktree add -q "$BARE_WT" "$BARE_BRANCH"
+
+cat > "$MOCK/pr_view_62.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "$BARE_BRANCH",
+  "headRefOid": "$OID_BARE62B",
+  "baseRefName": "develop",
+  "title": "clean linked worktree of bare main repo",
+  "isCrossRepository": false
+}
+JSON
+
+jq --arg oid "$OID_BARE62B" --arg name "$BARE_BRANCH" \
+  '. + [{"headRefName": $name, "headRefOid": $oid, "isCrossRepository": false}]' \
+  "$MOCK/pr_list_merged.json" > "$TMP/pr_list_merged.62b.json"
+mv "$TMP/pr_list_merged.62b.json" "$MOCK/pr_list_merged.json"
+
+set +e
+( cd "$BARE_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 62 ) > "$TMP/run-bare-main.log" 2>&1
+EXIT_BARE_MAIN=$?
+set -e
+if exit_is_complete "$EXIT_BARE_MAIN" \
+  && [ -z "$(git -C "$BARE_WT" branch --show-current)" ] \
+  && grep -q "呼び出し元 worktree の detach:" "$TMP/run-bare-main.log" \
+  && grep -qF "元のブランチ: ${BARE_BRANCH}" "$TMP/run-bare-main.log" \
+  && ! remote_has "$BARE_BRANCH" \
+  && ! git -C "$BARE_MAIN" show-ref -q "refs/heads/$BARE_BRANCH" \
+  && [ -d "$BARE_WT" ]; then
+  ok "remote.origin.fetch 設定済み bare main + clean linked worktree で detach してローカル [gone] まで掃除完走する"
+else
+  bad "bare main + clean linked worktree からの起動が期待どおりでない (exit=${EXIT_BARE_MAIN})"
+  tail -30 "$TMP/run-bare-main.log" >&2
+fi
+git -C "$BASE_OWNER" branch -q -D "$BARE_BRANCH" 2>/dev/null || true
+
+# 45.5b remote.origin.fetch 未設定・refs/remotes/origin/develop 不在の素の bare clone で、
+# (1) 明示 refspec による自動 detach が refs/remotes/origin/develop を生成して最新 base へ移る
+# (2) dirty 中断で出力された案内コマンドをそのまま実行しても bare clone で完走する
+BARE_NF_ORIGIN="$TMP/bare-nofetch-origin.git"
+BARE_NF_SEED="$TMP/bare-nofetch-seed"
+BARE_NF_MAIN="$TMP/bare-nofetch-main.git"
+BARE_NF_WT="$TMP/wt-62c-nofetch"
+BARE_NF_MAIN2="$TMP/bare-nofetch-main2.git"
+BARE_NF_WT2="$TMP/wt-62d-nofetch-guide"
+BARE_NF_BRANCH='feature/#62c-bare-nofetch'
+BARE_NF_BRANCH2='feature/#62d-bare-nofetch-guide'
+
+git init -q --bare "$BARE_NF_ORIGIN"
+git -C "$BARE_NF_ORIGIN" symbolic-ref HEAD refs/heads/develop
+ff_git_fixture_init "$BARE_NF_SEED"
+git -C "$BARE_NF_SEED" config commit.gpgsign false
+git -C "$BARE_NF_SEED" checkout -q -b develop
+printf 'nf-v1\n' > "$BARE_NF_SEED/nf.txt"
+git -C "$BARE_NF_SEED" add nf.txt
+git -C "$BARE_NF_SEED" commit -qm 'nf v1'
+git -C "$BARE_NF_SEED" remote add origin "$BARE_NF_ORIGIN"
+git -C "$BARE_NF_SEED" push -q -u origin develop
+git -C "$BARE_NF_SEED" branch -q "$BARE_NF_BRANCH" develop
+git -C "$BARE_NF_SEED" branch -q "$BARE_NF_BRANCH2" develop
+OID_BNF1="$(git -C "$BARE_NF_SEED" rev-parse "$BARE_NF_BRANCH")"
+OID_BNF2="$(git -C "$BARE_NF_SEED" rev-parse "$BARE_NF_BRANCH2")"
+git -C "$BARE_NF_SEED" push -q origin "$BARE_NF_BRANCH" "$BARE_NF_BRANCH2"
+
+git clone -q --bare "$BARE_NF_ORIGIN" "$BARE_NF_MAIN"
+git clone -q --bare "$BARE_NF_ORIGIN" "$BARE_NF_MAIN2"
+# origin/develop を 1 コミット先行させる（bare clone 側には refs/remotes/origin/* 自体が存在しない）
+printf 'nf-v2\n' > "$BARE_NF_SEED/nf.txt"
+git -C "$BARE_NF_SEED" add nf.txt
+git -C "$BARE_NF_SEED" commit -qm 'nf v2'
+OID_BNF_NEW="$(git -C "$BARE_NF_SEED" rev-parse develop)"
+git -C "$BARE_NF_SEED" push -q origin develop
+
+git -C "$BARE_NF_MAIN" worktree add -q "$BARE_NF_WT" "$BARE_NF_BRANCH"
+git -C "$BARE_NF_MAIN2" worktree add -q "$BARE_NF_WT2" "$BARE_NF_BRANCH2"
+
+cat > "$MOCK/pr_view_62.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "$BARE_NF_BRANCH",
+  "headRefOid": "$OID_BNF1",
+  "baseRefName": "develop",
+  "title": "bare clone without remote.origin.fetch auto detach",
+  "isCrossRepository": false
+}
+JSON
+
+set +e
+( cd "$BARE_NF_WT" && PATH="$MOCK:$PATH" bash "$TARGET" 62 ) > "$TMP/run-bare-nofetch.log" 2>&1
+EXIT_BNF=$?
+set -e
+if [ "$EXIT_BNF" -eq 0 ] \
+  && [ -z "$(git -C "$BARE_NF_WT" branch --show-current)" ] \
+  && [ "$(git -C "$BARE_NF_WT" rev-parse HEAD)" = "$OID_BNF_NEW" ] \
+  && [ "$(git -C "$BARE_NF_MAIN" rev-parse refs/remotes/origin/develop 2>/dev/null || true)" = "$OID_BNF_NEW" ] \
+  && ! git -C "$BARE_NF_ORIGIN" show-ref -q "refs/heads/$BARE_NF_BRANCH"; then
+  ok "remote.origin.fetch 未設定・refs/remotes/origin/develop 不在の素の bare clone でも明示 refspec で detach して strict rc=0 完走する"
+else
+  bad "remote.origin.fetch 未設定の bare clone 自動 detach が期待どおりでない (exit=${EXIT_BNF})"
+  tail -30 "$TMP/run-bare-nofetch.log" >&2
+fi
+
+cat > "$MOCK/pr_view_62.json" <<JSON
+{
+  "state": "MERGED",
+  "headRefName": "$BARE_NF_BRANCH2",
+  "headRefOid": "$OID_BNF2",
+  "baseRefName": "develop",
+  "title": "bare clone without remote.origin.fetch rerun guidance",
+  "isCrossRepository": false
+}
+JSON
+echo dirty-bare > "$BARE_NF_WT2/dirty.txt"
+set +e
+( cd "$BARE_NF_WT2" && PATH="$MOCK:$PATH" bash "$TARGET" 62 ) > "$TMP/run-bare-nofetch-dirty.log" 2>&1
+EXIT_BNF_DIRTY=$?
+set -e
+BARE_GUIDE_CMD="$(grep -E '^  git fetch origin ' "$TMP/run-bare-nofetch-dirty.log" | head -n 1 | sed 's/^  //')"
+rm -f "$BARE_NF_WT2/dirty.txt"
+EXIT_BNF_RERUN=99
+if [ "$EXIT_BNF_DIRTY" -eq 1 ] && [ -n "$BARE_GUIDE_CMD" ]; then
+  set +e
+  ( cd "$BARE_NF_WT2" && PATH="$MOCK:$PATH" eval "$BARE_GUIDE_CMD" ) > "$TMP/run-bare-nofetch-rerun.log" 2>&1
+  EXIT_BNF_RERUN=$?
+  set -e
+fi
+if [ "$EXIT_BNF_RERUN" -eq 0 ] \
+  && [ -z "$(git -C "$BARE_NF_WT2" branch --show-current)" ] \
+  && [ "$(git -C "$BARE_NF_WT2" rev-parse HEAD)" = "$OID_BNF_NEW" ] \
+  && [ "$(git -C "$BARE_NF_MAIN2" rev-parse refs/remotes/origin/develop 2>/dev/null || true)" = "$OID_BNF_NEW" ] \
+  && ! git -C "$BARE_NF_ORIGIN" show-ref -q "refs/heads/$BARE_NF_BRANCH2"; then
+  ok "remote.origin.fetch 未設定の bare clone で dirty 中断時に出力された再実行案内コマンドをそのまま実行して strict rc=0 完走する"
+else
+  bad "remote.origin.fetch 未設定の bare clone の再実行案内コマンド実行が失敗 (dirty_exit=${EXIT_BNF_DIRTY}, rerun_exit=${EXIT_BNF_RERUN}, cmd=${BARE_GUIDE_CMD})"
+  tail -25 "$TMP/run-bare-nofetch-rerun.log" >&2 2>/dev/null || tail -25 "$TMP/run-bare-nofetch-dirty.log" >&2
 fi
 
 # ---- 46. (dry-run / --help) 破壊的処理を伴わない確認手段 -----------------------

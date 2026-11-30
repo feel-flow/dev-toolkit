@@ -89,6 +89,7 @@
 #
 # precheck の出力（stdout、`KEY=値` は行頭一致。複数値のキーは行を繰り返す）:
 #   PR_NUMBER= PR_STATE= PR_IS_DRAFT= PR_HEAD_REF= PR_HEAD_OID= PR_BASE_REF= PR_TITLE=
+#   PR_HEAD_SYNC=mismatch  REMOTE_REF_OID=<SHA40>（push 直後の head 不一致が待機上限で解消しなかったとき）
 #   TARGET_REPO=owner/repo  MERGE_METHOD=squash|merge
 #   CLOSES=owner/repo#N（繰り返し） REFS=owner/repo#N（繰り返し）
 #   CLOSES_TEXT_ONLY=owner/repo#N（繰り返し） CLOSES_TEXT_ONLY_KIND=none|quoted|prose|both
@@ -98,6 +99,11 @@
 #   EFFORT_ACTUAL_MISSING=owner/repo#N（Closes 対象で、整った ff-effort ブロックの
 #     effort_ai_actual が空・欠落・(未記入) のとき。繰り返し。ブロック不在・書式不正・記入済みは出さない）
 #   EFFORT_ACTUAL_MISSING_COUNT=<件数>（Closes 対象があるとき。0 も含む。この行だけでは止めない）
+#   EFFORT_REPORT_MISSING=owner/repo#N（closingIssuesReferences が空で Refs 対象がある回
+#     ［Refs だけの PR、および非デフォルト base 向けの Refs 併用 PR］で、OPEN かつ整った
+#     ff-effort ブロックの effort_ai_actual が未記入で、対象 PR の
+#     <!-- close-issue-report:PR-N --> コメントが無いとき。繰り返し）
+#   EFFORT_REPORT_MISSING_COUNT=<件数>（上記の Refs 検査対象があるとき。0 も含む。1 件以上なら PRECHECK=blocked / rc 1）
 #   POST_MERGE_ACKED=owner/repo#N<TAB>理由（--ack-post-merge を渡したとき。繰り返し）
 #   以下は FF_POST_MERGE_TERMS と FF_POST_MERGE_PATHS を設定した導入先だけ（未設定なら 1 行も出ない）:
 #   POST_MERGE_PATH=<パス>（FF_POST_MERGE_PATHS に一致した変更ファイル。繰り返し）
@@ -120,6 +126,9 @@
 #   CROSS_MODEL_REPROBE_RECORD=<採用した再プローブ行>（fresh / stale / invalid / unknown のとき）
 #   PR_COMMITS_SOURCE=git|api|unavailable  PR_COMMITS=<短縮 hash> <件名>（繰り返し。`git log --format='%h %s'
 #     origin/<base>..<head>` と同じ行・同じ順。/close-issue 完了報告の「主要コミット」欄へ貼る。自分で書かない）
+#   OTHER_OPEN_PRS_STATUS=none|found|unverified  OTHER_OPEN_PRS_COUNT=<件数>（none / found / 一部検出時）
+#   OTHER_OPEN_PR=#<PR番号>\t<参照Issue,...>\t<headRefName>\t<件名>（同じ Issue を参照する別の open PR ごとに繰り返し）
+#   OTHER_OPEN_PRS_REASON=<理由>（unverified のとき）  OTHER_OPEN_PRS_REPORT=<報告行>（found / unverified のとき。失敗・打ち切りは「未確認」を明示）
 #   KEYWORD_GATE=none|ok|conflict-title|conflict-commit  KEYWORD_INSPECTED=<行数>
 #   KEYWORD_CONFLICT=<origin>\t<issue>\t<text> / KEYWORD_SUGGEST=…（抵触があるとき）
 #   MERGE_MESSAGE_GATE=not-required|required|ok|conflict
@@ -704,7 +713,28 @@ case "$cmd" in
     # shellcheck source=lib/finish-precheck-cross-model-reprobe.sh
     . "$cross_model_reprobe_lib" || die_env "precheck 構成ファイルを読み込めません" "ff-dev-toolkit を再導入してから skill を呼び直す"
     [[ "$_finish_precheck_cross_model_reprobe_loaded" == "1" ]] || die_env "precheck 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから skill を呼び直す"
-    unset _finish_precheck_loading _finish_precheck_loaded _finish_precheck_post_merge_loaded _finish_precheck_security_record_loaded _finish_precheck_cross_model_reprobe_loaded
+    other_open_prs_lib="$plugin_root/scripts/lib/finish-precheck-other-open-prs.sh"
+    need_bundled lib/finish-precheck-other-open-prs.sh
+    assert_bundled_shebang_lf "$other_open_prs_lib"
+    _finish_precheck_other_open_prs_loaded=0
+    # shellcheck source=lib/finish-precheck-other-open-prs.sh
+    . "$other_open_prs_lib" || die_env "precheck 構成ファイルを読み込めません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    [[ "$_finish_precheck_other_open_prs_loaded" == "1" ]] || die_env "precheck 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    effort_check_lib="$plugin_root/scripts/lib/effort-actual-check.sh"
+    need_bundled lib/effort-actual-check.sh
+    assert_bundled_shebang_lf "$effort_check_lib"
+    _ff_effort_actual_check_loaded=0
+    # shellcheck source=lib/effort-actual-check.sh
+    . "$effort_check_lib" || die_env "precheck 構成ファイルを読み込めません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    [[ "$_ff_effort_actual_check_loaded" == "1" ]] || die_env "precheck 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    refs_and_head_lib="$plugin_root/scripts/lib/finish-precheck-refs-and-head.sh"
+    need_bundled lib/finish-precheck-refs-and-head.sh
+    assert_bundled_shebang_lf "$refs_and_head_lib"
+    _finish_precheck_refs_and_head_loaded=0
+    # shellcheck source=lib/finish-precheck-refs-and-head.sh
+    . "$refs_and_head_lib" || die_env "precheck 構成ファイルを読み込めません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    [[ "$_finish_precheck_refs_and_head_loaded" == "1" ]] || die_env "precheck 構成ファイルの読み込みが完了していません" "ff-dev-toolkit を再導入してから skill を呼び直す"
+    unset _finish_precheck_loading _finish_precheck_loaded _finish_precheck_post_merge_loaded _finish_precheck_security_record_loaded _finish_precheck_cross_model_reprobe_loaded _finish_precheck_other_open_prs_loaded _ff_effort_actual_check_loaded _finish_precheck_refs_and_head_loaded
     cmd_precheck "$@" ;;
   security-record)
     precheck_lib="$plugin_root/scripts/lib/finish-precheck.sh"

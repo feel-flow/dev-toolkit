@@ -211,6 +211,36 @@ JSON
     tail -n 25 "$log" >&2 || true
   fi
 
+  # Windows の Python と同じく、実際の owners 出力を全行 CRLF にして渡す。
+  local cr_python_bin="$cr_work/crlf-python"
+  local cr_owners_stdout="$cr_work/owners-crlf.stdout"
+  mkdir -p "$cr_python_bin"
+  cat > "$cr_python_bin/python3" <<'SH'
+#!/usr/bin/env bash
+set -o pipefail
+if [[ "${1:-}" == "-I" && "${2:-}" == "-" && "${3:-}" == "owners" ]]; then
+  "$CR_REAL_PYTHON" "$@" | awk '{ sub(/\r$/, ""); printf "%s\r\n", $0 }' | tee "$CR_OWNERS_STDOUT"
+else
+  exec "$CR_REAL_PYTHON" "$@"
+fi
+SH
+  chmod +x "$cr_python_bin/python3"
+  log="$cr_work/owners-crlf.log"
+  cr_run "$log" "$cr_python_bin:$cr_bin" "$cr_xdg" CR_REAL_PYTHON="$cr_tools/python3" \
+    CR_OWNERS_STDOUT="$cr_owners_stdout" -- \
+    --continue-review "$ev_full" --perspective code-review,comprehensive-review --dry-run
+  pairs="$(cr_plan_pairs "$log")"
+  if [ "$CR_RC" -eq 0 ] \
+    && python3 -c 'from pathlib import Path; import sys
+output = Path(sys.argv[1]).read_bytes()
+assert 1 < output.count(b"\r\n") == output.count(b"\n")' "$cr_owners_stdout" \
+    && [ "$pairs" = "$(printf 'claude-code:code-review\ncodex-cli:comprehensive-review')" ]; then
+    ok "owners CRLF: SHA256 行と担当一覧を読み、先頭と末尾の観点を引き継ぐ"
+  else
+    bad "owners CRLF: 担当引き継ぎが期待どおりでない (rc=${CR_RC}, pairs=${pairs})"
+    tail -n 25 "$log" >&2 || true
+  fi
+
   # (2) AC1: reviewers に別 CLI (main=codex-cli) が設定済みでも --mode 省略時は証跡を引き継ぐ
   local xdg_codex_main="$cr_work/xdg-codex-main"
   mkdir -p "$xdg_codex_main/ff-dev-toolkit"

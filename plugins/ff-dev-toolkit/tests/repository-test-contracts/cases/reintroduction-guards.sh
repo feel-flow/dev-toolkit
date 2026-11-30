@@ -1,11 +1,8 @@
 # shellcheck shell=bash
-# RUN_OUT / RUN_RC は source 元の verify.sh の expect_* が読む（このファイル単体では未使用に見える）
-# shellcheck disable=SC2034
 # pipefail-inherited: verify.sh が set -euo pipefail の下で source する
 # case 15・12・11・44・35: 再混入ガードと hook の stdin drain
 #
-# verify.sh から source される（ok / bad / expect_* / run_runner / RUN_OUT / RUN_RC / RUNNER / TESTS_DIR を共有）。
-# 読む順序は verify.sh の一覧が正本で、前の cases の fixture と関数を後ろの cases が使う（Issue `#2696`）。
+# verify.sh から source される（ok / bad / SCRIPT_DIR / TESTS_DIR / RUN_WORK を共有）。
 
 echo ""
 echo "== case 15: mktemp skip ゲートが失敗理由を捨てる形の再混入ガード =="
@@ -63,7 +60,7 @@ echo "== case 12: 途中死した suite が rc=0 で pass と報告される形�
 # `set -u` による死ではトラップ突入時の $? が **0** になるため。
 #
 # 振る舞いで測ると 23 suite を走らせることになるので、ここは構造で固定する。走査は ${TESTS_DIR}
-# （tests/ 直下）。${SCRIPT_DIR} は tests/run-all/ を指すので、そちらを使うと**対象 0 件のまま
+# （tests/ 直下）。${SCRIPT_DIR} は suite のディレクトリを指すので、そちらを使うと**対象 0 件のまま
 # 「問題なし」と報告する**（初版がそうなっており、変異が素通りした）。走査できた件数も主張に含める。
 _unguarded=""
 _scanned=0

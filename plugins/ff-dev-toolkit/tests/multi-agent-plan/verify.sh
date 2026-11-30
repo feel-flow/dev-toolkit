@@ -15,6 +15,8 @@
 # 空振り検出（Issue `#2113`）: --route の拒否は exit 2 だけでなく注記を要求する — 拒否メッセージから「nothing was run」の行か部分再検証の形の行を消した変異、部分再検証の形を委譲の拒否にも出す変異は、どれも注記照合が赤（実測）。注記が 1 形でも欠ければ、その形の名前を赤の理由に並べる。
 # 空振り検出（Issue `#2490`）: 正の整数の位置引数を Unknown option に戻す変異で、PR 番号を受理する検査が 13 件赤。空文字・非数字・未知オプション・0 と先頭 0 の 4 件は緑のまま。対照 159 件は緑（2026-11-02 Linux、実測）。
 # 空振り検出（Issue `#3012`）: `should_inherit_continued_review_plan` の無効化変異は 19 件失敗、`exhausted)` 理由設定の削除変異は 2 件失敗、`run_continue_review_cases` の改名変異は関数不在で途中中断（rc=1）。`mutation-harness.sh` の無変異対照は全 205 件 pass（2026-11-26 macOS、実測）。
+# 空振り検出: owners 出力の行末正規化が無いと、CRLF の引き継ぎが rc=2 で 1 件赤（macOS、実測）。
+# 空振り検出: --probe-sandbox の read-only スロットから eval_readonly_prelaunch を外し run_sandbox_probe へ戻す変異で write-granted 2 件と grants-unknown 2 件の計 4 件が赤（218/4、rc=1）、probe_cli_sandbox の cd REPO_ROOT を外す変異でサブディレクトリ起動 1 件が赤（222/1、rc=1、2026-11-30 macOS 隔離コピー実測。無変異対照 223/0）。
 #
 # run-all-required: no — 一時領域が無い環境の skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側。必須へ昇格するなら REQUIRED_SUITES へ移す）
 #
@@ -74,14 +76,18 @@ FAIL=0
 ok()  { echo "  ✓ $1"; PASS=$((PASS + 1)); }
 bad() { echo "  ✗ $1" >&2; FAIL=$((FAIL + 1)); }
 
-# mktemp の stderr を捨てない。捨てると read-only 以外の失敗（TMPDIR が不正な
-# パス・quota 超過など）まで「書き込み可能な環境で再実行してください」に誤帰属し、
-# 恒常的に壊れた TMPDIR が suite を exit 0 で無効化し続ける。2>&1 で受けると
-# 成功時はパス・失敗時は理由が同じ変数に入る。
-# rc=0 でも -d を検査する — 2>&1 の合流は「成功 + stderr 警告」の環境で変数へ
-# 警告文が混入し、以後の処理が原因不明の失敗に化けるため。
-if _ff_mktemp_out="$(mktemp -d 2>&1)" && [ -d "$_ff_mktemp_out" ]; then
-  TMP="$_ff_mktemp_out"
+# 一時領域は Grok の既知の書き込み許可ルート（/tmp・${TMPDIR}・/private/var/folders）の
+# 外へ置く。mktemp の stderr は捨てず、失敗理由を残す。
+_ff_probe_parent="$(CDPATH='' cd "$PLUGIN_ROOT/../.." && pwd -P)"
+_ff_tmpdir_prefix="${TMPDIR:-/nonexistent-tmpdir}"
+_ff_tmpdir_prefix="${_ff_tmpdir_prefix%/}/"
+case "${_ff_probe_parent}/" in
+  /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/private/var/folders/*|"${_ff_tmpdir_prefix}"*)
+    _ff_probe_parent="${XDG_CACHE_HOME:-${HOME:-}/.cache}/ff-dev-toolkit"
+    mkdir -p "$_ff_probe_parent" 2>/dev/null || true ;;
+esac
+if _ff_mktemp_out="$(mktemp -d "$_ff_probe_parent/.ff-sandbox-probe.XXXXXX" 2>&1)" && [ -d "$_ff_mktemp_out" ]; then
+  TMP="$(CDPATH='' cd "$_ff_mktemp_out" && pwd -P)" || exit 1
 else
   echo "○ skip: 一時ディレクトリを作成できない環境のためスキップ"
   printf '  mktemp: %s\n' "$_ff_mktemp_out"
@@ -102,6 +108,7 @@ _cleanup() {
   fi
 }
 trap _cleanup EXIT
+trap 'exit 130' HUP INT TERM
 
 REPO="$TMP/repo"
 STUB="$TMP/stub-bin"
@@ -1182,7 +1189,7 @@ fi
 # イベントログへ ProfileApplied が 1 行増えること（実測: grok 1.0.41 / macOS seatbelt、
 # 2026-09-25、ff-review-ro の inspect で <home>/sessions/sandbox-events.jsonl が 119→120 行）。
 # 増やさない stub は下の inert ケースになる。置き場は版で 2 つあるので両方で黙ることを見る。
-SANDBOX_APPLIED_LINE='{"timestamp":"2026-09-25T00:00:00Z","event_type":"ProfileApplied","profile":"read-only","enforced":true}'
+SANDBOX_APPLIED_LINE="{\"timestamp\":\"2026-09-25T00:00:00Z\",\"event_type\":\"ProfileApplied\",\"profile\":\"read-only\",\"enforced\":true,\"workspace\":\"${REPO}\",\"read_write_paths\":[\"/tmp\"]}"
 SANDBOX_APPLIED_FILE="$TMP/sandbox-applied-line.jsonl"
 printf '%s\n' "$SANDBOX_APPLIED_LINE" > "$SANDBOX_APPLIED_FILE"
 write_sandbox_stub "mkdir -p \"\$GROK_HOME/sessions\"
@@ -1275,6 +1282,103 @@ else
   tail -30 "$SANDBOX_UNDETERMINED_LOG" | sed 's/^/    | /' >&2
 fi
 unset SANDBOX_GROK_HOME
+
+# 実行時の起動前ガード（verify_readonly_prelaunch）だけが拒否していた read-only 境界違反も
+# dry-run の段階で同じ判定関数から検出する（write-granted / grants-unknown）。
+# 1) GROK_HOME が作業ツリーと重なる → write-granted（inspect 起動前に拒否）
+write_sandbox_stub "mkdir -p \"\$GROK_HOME/sessions\"
+cat \"$SANDBOX_APPLIED_FILE\" >> \"\$GROK_HOME/sessions/sandbox-events.jsonl\"
+exit 0"
+SANDBOX_GROK_HOME="$REPO/.grok-overlap"
+SANDBOX_WG_HOME_LOG="$TMP/sandbox-write-granted-home.log"
+if run_sandbox_plan "$SANDBOX_WG_HOME_LOG" \
+  && grep -q 'grok-cli: この環境では sandbox を適用できません' "$SANDBOX_WG_HOME_LOG" \
+  && grep -q 'working tree overlaps a known Grok writable root' "$SANDBOX_WG_HOME_LOG" \
+  && grep -q 'read-only 境界を保証できません' "$SANDBOX_WG_HOME_LOG" \
+  && grep -q 'exclude_clis: "grok-cli"' "$SANDBOX_WG_HOME_LOG" \
+  && [ ! -s "$SANDBOX_ARGV_LOG" ] \
+  && grep -q 'grok-cli \[flat-rate\]:' "$SANDBOX_WG_HOME_LOG"; then
+  ok "write-granted（GROK_HOME が作業ツリーと重なる）: inspect を起動せずに起動前拒否を警告する"
+else
+  bad "write-granted（GROK_HOME 重複）: 警告または非起動が期待と違う（argv=$(cat "$SANDBOX_ARGV_LOG")）"
+  tail -30 "$SANDBOX_WG_HOME_LOG" | sed 's/^/    | /' >&2
+fi
+rm -rf "$REPO/.grok-overlap"
+unset SANDBOX_GROK_HOME
+
+# 2) ProfileApplied の read_write_paths が作業ツリーを含む → write-granted
+SANDBOX_WG_EVENT_FILE="$TMP/sandbox-wg-event.jsonl"
+printf '{"timestamp":"2026-09-25T00:00:00Z","event_type":"ProfileApplied","profile":"read-only","enforced":true,"workspace":"%s","read_write_paths":["%s"]}\n' "$REPO" "$REPO" > "$SANDBOX_WG_EVENT_FILE"
+write_sandbox_stub "mkdir -p \"\$GROK_HOME/sessions\"
+cat \"$SANDBOX_WG_EVENT_FILE\" >> \"\$GROK_HOME/sessions/sandbox-events.jsonl\"
+exit 0"
+SANDBOX_WG_GRANT_LOG="$TMP/sandbox-write-granted-grant.log"
+if run_sandbox_plan "$SANDBOX_WG_GRANT_LOG" \
+  && grep -q 'grok-cli: この環境では sandbox を適用できません' "$SANDBOX_WG_GRANT_LOG" \
+  && grep -q 'recorded read_write_paths overlapping the working tree' "$SANDBOX_WG_GRANT_LOG" \
+  && grep -q 'read-only 境界を保証できません' "$SANDBOX_WG_GRANT_LOG" \
+  && grep -q 'exclude_clis: "grok-cli"' "$SANDBOX_WG_GRANT_LOG"; then
+  ok "write-granted（read_write_paths が作業ツリーを含む）: 起動前拒否を警告する"
+else
+  bad "write-granted（read_write_paths 重複）: 警告が期待と違う"
+  tail -30 "$SANDBOX_WG_GRANT_LOG" | sed 's/^/    | /' >&2
+fi
+
+# 3) ProfileApplied に read_write_paths が無い（grants-unknown）→ undetermined（恒久除外は案内しない）
+SANDBOX_GU_EVENT_FILE="$TMP/sandbox-gu-event.jsonl"
+printf '{"timestamp":"2026-09-25T00:00:00Z","event_type":"ProfileApplied","profile":"read-only","enforced":true,"workspace":"%s"}\n' "$REPO" > "$SANDBOX_GU_EVENT_FILE"
+write_sandbox_stub "mkdir -p \"\$GROK_HOME/sessions\"
+cat \"$SANDBOX_GU_EVENT_FILE\" >> \"\$GROK_HOME/sessions/sandbox-events.jsonl\"
+exit 0"
+SANDBOX_GU_LOG="$TMP/sandbox-grants-unknown.log"
+if run_sandbox_plan "$SANDBOX_GU_LOG" \
+  && grep -q 'grok-cli: この環境で sandbox が効くかを起動前に判定できませんでした' "$SANDBOX_GU_LOG" \
+  && grep -q 'grants-unknown' "$SANDBOX_GU_LOG" \
+  && ! grep -q 'sandbox を適用できません' "$SANDBOX_GU_LOG" \
+  && ! grep -q 'exclude_clis: "grok-cli"' "$SANDBOX_GU_LOG"; then
+  ok "undetermined（read_write_paths 欠落で grants-unknown）: 判定不能として明示し恒久除外は案内しない"
+else
+  bad "undetermined（read_write_paths 欠落）: 判定不能の表示にならない"
+  tail -30 "$SANDBOX_GU_LOG" | sed 's/^/    | /' >&2
+fi
+
+# 4) 相対パスの GROK_HOME で既知ルートの物理パスを解決できない（grants-unknown）→ undetermined
+# 直前ケースの grants-unknown stub を引き継ぐと ff_grok_known_roots_safe 破損時に偽緑になるため、
+# 正常な ProfileApplied stub へ戻し inspect 非起動と理由文の両方を確認する。
+write_sandbox_stub "mkdir -p \"\$GROK_HOME/sessions\"
+cat \"$SANDBOX_APPLIED_FILE\" >> \"\$GROK_HOME/sessions/sandbox-events.jsonl\"
+exit 0"
+: > "$SANDBOX_ARGV_LOG"
+SANDBOX_RELHOME_RC=0
+SANDBOX_RELHOME_OUT="$(cd "$REPO" && run_isolated GROK_HOME="relative-grok-home" PATH="$SANDBOX_STUB:$PATH" \
+  bash "$ADAPTERS_DIR/grok-cli-adapter.sh" --probe-sandbox review 2>/dev/null)" || SANDBOX_RELHOME_RC=$?
+if [ "$SANDBOX_RELHOME_RC" -eq 3 ] \
+  && [ "$(printf '%s\n' "$SANDBOX_RELHOME_OUT" | sed -n '1p')" = "undetermined" ] \
+  && [[ "$SANDBOX_RELHOME_OUT" == *'could not resolve physical paths'* ]] \
+  && [ ! -s "$SANDBOX_ARGV_LOG" ]; then
+  ok "undetermined（相対 GROK_HOME で既知ルートが grants-unknown）: inspect 非起動で rc=3 / undetermined を返す"
+else
+  bad "undetermined（相対 GROK_HOME）: rc=${SANDBOX_RELHOME_RC} argv='$(cat "$SANDBOX_ARGV_LOG")' out='$(printf '%s' "$SANDBOX_RELHOME_OUT" | head -2)'"
+fi
+
+# 5) サブディレクトリから dry-run を起動しても REPO_ROOT 基準で GROK_HOME 重複（write-granted）を検出する
+mkdir -p "$REPO/sub-cwd" "$REPO/.grok-overlap-sub"
+: > "$SANDBOX_ARGV_LOG"
+SANDBOX_SUB_LOG="$TMP/sandbox-write-granted-sub.log"
+if (
+    cd "$REPO/sub-cwd"
+    run_isolated PATH="$SANDBOX_STUB:$PATH" GROK_HOME="$REPO/.grok-overlap-sub" bash "$MULTI_AGENT" \
+      --task review --mode cross-model --base develop --dry-run
+  ) >"$SANDBOX_SUB_LOG" 2>&1 \
+  && grep -q 'grok-cli: この環境では sandbox を適用できません' "$SANDBOX_SUB_LOG" \
+  && grep -q 'working tree overlaps a known Grok writable root' "$SANDBOX_SUB_LOG" \
+  && [ ! -s "$SANDBOX_ARGV_LOG" ]; then
+  ok "write-granted（サブディレクトリ起動）: REPO_ROOT 基準で GROK_HOME 重複を検出し inspect を起動しない"
+else
+  bad "write-granted（サブディレクトリ起動）: 警告または非起動が期待と違う（argv=$(cat "$SANDBOX_ARGV_LOG")）"
+  tail -30 "$SANDBOX_SUB_LOG" | sed 's/^/    | /' >&2
+fi
+rm -rf "$REPO/sub-cwd" "$REPO/.grok-overlap-sub"
 
 # 判定不能: GROK_HOME も HOME も無い（イベントログの置き場を決められない）。
 # orchestrator 経由では HOME を外せない（他の経路が HOME を要る）ので、アダプタの

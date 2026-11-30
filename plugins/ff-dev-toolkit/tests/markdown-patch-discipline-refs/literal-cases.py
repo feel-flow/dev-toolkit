@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Execute the documented byte check against saved-source counterexamples."""
 from pathlib import Path
-import os
 import shutil
 import subprocess
 import sys
@@ -15,7 +14,7 @@ block = document.split(start, 1)[1].split(end, 1)[0].strip()
 lines = block.splitlines()
 if not lines or lines[0] != "```python" or lines[-1] != "```" or len(lines) < 4:
     raise SystemExit("literal-byte: 照合例が空かPython fenceではありません")
-source = os.linesep.join(lines[1:-1])
+source = chr(10).join(lines[1:-1])
 compile(source, "documented-byte-check.py", "exec")
 # Fixture bytes are expressed independently of the documented numeric construction.
 good = {
@@ -33,7 +32,7 @@ cases.extend([
 with tempfile.TemporaryDirectory(prefix="ff-literal-bytes-") as directory:
     root = Path(directory)
     checker = root / "documented-byte-check.py"
-    checker.write_text(source, encoding="utf-8", newline="\n")
+    checker.write_bytes(source.encode("utf-8"))
     for index, (name, kind, value, succeeds) in enumerate(cases):
         fixture = root / (str(index) + ".source")
         fixture.write_bytes(value)
@@ -69,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix="ff-literal-bytes-") as directory:
     if not patch_lines or patch_lines[0] != "```python" or patch_lines[-1] != "```" or len(patch_lines) < 4:
         raise SystemExit("literal-patch: 値ファイルの照合例が空かPython fenceではありません")
     patcher = root / "documented-patch.py"
-    patcher.write_text(os.linesep.join(patch_lines[1:-1]), encoding="utf-8", newline="\n")
+    patcher.write_bytes(chr(10).join(patch_lines[1:-1]).encode("utf-8"))
     target, anchor_file, replacement_file = root / "target.source", root / "anchor.data", root / "replacement.data"
     prefix, suffix = bytes.fromhex("7072656669780d0a"), bytes.fromhex("0d0a7375666669780d0a")
     original = prefix + b"TOKEN" + suffix

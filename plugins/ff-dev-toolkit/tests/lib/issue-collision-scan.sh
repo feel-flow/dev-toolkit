@@ -466,20 +466,110 @@ ff_ic_segment() {
     *) return 0 ;;
   esac
   i=$((i + 1))
+  local pre_repo="" reopen_target="" reopen_repo="" after_dd=0
   while [ "$i" -lt "${#IC_TOK[@]}" ]; do
     t="$(ff_ic_tok "$i" 2>/dev/null)" || break
+    raw="${IC_TOK[$i]}"
     case "$t" in
-      -R|--repo) i=$((i + 2)); continue ;;
-      --repo=*) i=$((i + 1)); continue ;;
+      -R|--repo)
+        i=$((i + 1))
+        [ "$i" -lt "${#IC_TOK[@]}" ] || break
+        pre_repo="$(ff_ic_value "${IC_TOK[$i]}")"
+        i=$((i + 1)); continue ;;
+      --repo=*)
+        case "$raw" in -*) val="${raw#*=}" ;; *) val="${t#*=}" ;; esac
+        pre_repo="$(ff_ic_value "$val")"
+        i=$((i + 1)); continue ;;
+      -R?*)
+        case "$raw" in -*) val="${raw#-R}" ;; *) val="${t#-R}" ;; esac
+        pre_repo="$(ff_ic_value "$val")"
+        i=$((i + 1)); continue ;;
       -*) i=$((i + 1)); continue ;;
       *) break ;;
     esac
   done
   [ "$t" = pr ] || return 0
   i=$((i + 1))
-  t="$(ff_ic_tok "$i" 2>/dev/null)" || return 0
+  while [ "$i" -lt "${#IC_TOK[@]}" ]; do
+    t="$(ff_ic_tok "$i" 2>/dev/null)" || return 0
+    raw="${IC_TOK[$i]}"
+    case "$t" in
+      -R|--repo)
+        i=$((i + 1))
+        [ "$i" -lt "${#IC_TOK[@]}" ] || return 0
+        pre_repo="$(ff_ic_value "${IC_TOK[$i]}")"
+        i=$((i + 1)); continue ;;
+      --repo=*)
+        case "$raw" in -*) val="${raw#*=}" ;; *) val="${t#*=}" ;; esac
+        pre_repo="$(ff_ic_value "$val")"
+        i=$((i + 1)); continue ;;
+      -R?*)
+        case "$raw" in -*) val="${raw#-R}" ;; *) val="${t#-R}" ;; esac
+        pre_repo="$(ff_ic_value "$val")"
+        i=$((i + 1)); continue ;;
+      *) break ;;
+    esac
+  done
   case "$t" in
     create|new) ;;
+    reopen)
+      i=$((i + 1))
+      reopen_repo="$pre_repo"
+      while [ "$i" -lt "${#IC_TOK[@]}" ]; do
+        t="$(ff_ic_tok "$i" 2>/dev/null)" || break
+        raw="${IC_TOK[$i]}"
+        # リダイレクト演算子はターゲット引数と取り違えないよう読み飛ばす
+        case "$raw" in
+          '>'|'>>'|'>|'|'<>'|'&>'|'&>>'|'<'|'<<'|'<<-'|'<<<'|[0-9]'>'|[0-9]'>>'|[0-9]'>|'|[0-9]'<>'|[0-9]'<'|[0-9]'<<'|[0-9]'<<-'|[0-9]'<<<')
+            i=$((i + 2)); continue ;;
+          '>&'*|'<&'*|[0-9]'>&'*|[0-9]'<&'*|'>'*|'<'*|'&>'*|[0-9]'>'*|[0-9]'<'*)
+            i=$((i + 1)); continue ;;
+        esac
+        if [ "$after_dd" -eq 0 ]; then
+          case "$t" in
+            --) after_dd=1; i=$((i + 1)); continue ;;
+            -h|--help) return 0 ;;
+            -c|--comment) i=$((i + 2)); continue ;;
+            --comment=*|-c?*) i=$((i + 1)); continue ;;
+            -R|--repo)
+              i=$((i + 1))
+              [ "$i" -lt "${#IC_TOK[@]}" ] || break
+              reopen_repo="$(ff_ic_value "${IC_TOK[$i]}")"
+              i=$((i + 1)); continue ;;
+            --repo=*)
+              case "$raw" in -*) val="${raw#*=}" ;; *) val="${t#*=}" ;; esac
+              reopen_repo="$(ff_ic_value "$val")"
+              i=$((i + 1)); continue ;;
+            -R?*)
+              case "$raw" in -*) val="${raw#-R}" ;; *) val="${t#-R}" ;; esac
+              reopen_repo="$(ff_ic_value "$val")"
+              i=$((i + 1)); continue ;;
+            -*) i=$((i + 1)); continue ;;
+          esac
+        fi
+        if [ -z "$reopen_target" ]; then
+          reopen_target="$(ff_ic_value "$raw")"
+        fi
+        i=$((i + 1))
+      done
+      case "$reopen_target" in
+        '' ) return 0 ;;
+        '#'[0-9]*)
+          case "${reopen_target#\#}" in
+            *[!0-9]*) ;;
+            *) reopen_target="${reopen_target#\#}" ;;
+          esac ;;
+      esac
+      IC_SEG_DIR="$(ff_ic_segment_dir "")"
+      local rentry="${IC_SEG_DIR}"$'\037'"${reopen_target}"$'\037'"${reopen_repo}"
+      case "
+${IC_REOPENS}" in
+        *"
+${rentry}
+"*) ;;
+        *) IC_REOPENS="${IC_REOPENS}${rentry}"$'\n' ;;
+      esac
+      return 0 ;;
     *) return 0 ;;
   esac
   i=$((i + 1))
@@ -487,7 +577,7 @@ ff_ic_segment() {
   IC_SEG_DIR="$(ff_ic_segment_dir "")"
   IC_TEXT=""
   IC_HEAD_ARG=""
-  IC_REPO_ARG=""
+  IC_REPO_ARG="$pre_repo"
   local fill=0 texts=0
   while [ "$i" -lt "${#IC_TOK[@]}" ]; do
     t="$(ff_ic_tok "$i" 2>/dev/null)" || break
@@ -1377,13 +1467,707 @@ EOF
   return 0
 }
 
+# PR URL（https://<host>/<owner>/<repo>/pull/<N>...）から gh --repo 形式を取り出す。
+ff_ic_reopen_url_repo() { # <url> → _IC_URL_REPO（github.com は owner/repo、その他は host/owner/repo）
+  local u="${1-}" rest="" host="" host_l="" owner="" repo_name="" after=""
+  _IC_URL_REPO=""
+  case "$u" in
+    https://*|http://*) rest="${u#*://}" ;;
+    *) return 1 ;;
+  esac
+  case "$rest" in
+    */*/*/pull/[0-9]*) ;;
+    *) return 1 ;;
+  esac
+  host="${rest%%/*}"
+  after="${rest#*/}"
+  owner="${after%%/*}"
+  after="${after#*/}"
+  repo_name="${after%%/*}"
+  case "$host" in ''|*[!A-Za-z0-9.:-]*) return 1 ;; esac
+  case "$owner" in ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$repo_name" in ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  host_l="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  if [ "$host_l" = "github.com" ]; then
+    _IC_URL_REPO="${owner}/${repo_name}"
+  else
+    _IC_URL_REPO="${host}/${owner}/${repo_name}"
+  fi
+  return 0
+}
+
+# --repo 形式（owner/repo・host/owner/repo・https://host/owner/repo[.git]）から小文字 owner/repo を取り出す。
+ff_ic_reopen_repo_slug_lower() { # <repo_spec> → stdout: owner/repo（解析不能は空）
+  local s="${1-}" rest="" own="" rep=""
+  case "$s" in
+    https://*|http://*) rest="${s#*://}"; rest="${rest#*/}" ;;
+    */*/*) rest="${s#*/}" ;;
+    */*) rest="$s" ;;
+    *) return 0 ;;
+  esac
+  rest="${rest%/}"
+  rest="${rest%.git}"
+  case "$rest" in
+    */*/*) return 0 ;;
+    */*)
+      own="${rest%%/*}"
+      rep="${rest#*/}"
+      case "$own" in ''|.|..|*[!A-Za-z0-9._-]*) return 0 ;; esac
+      case "$rep" in ''|.|..|*[!A-Za-z0-9._-]*) return 0 ;; esac
+      printf '%s/%s' "$own" "$rep" | tr '[:upper:]' '[:lower:]' ;;
+  esac
+}
+
+# PR の JSON（単体オブジェクトまたは配列）を検証してストリーム展開し、各 PR が参照する Issue 鍵
+# （同一リポジトリは #<N>、別リポジトリは <owner>/<repo>#<N>）を `<pr_num>\t<issue_key>` で出す。
+# コードフェンス・インラインコード・HTML コメント内の記述は数えない。不正型は非 0 で返す。
+ff_ic_reopen_scan_refs() { # <json_file> <single|array> <repo_lower_or_empty>
+  local json_file="$1" mode="$2" repo_l="$3" stream_file=""
+  stream_file="$IC_QTMP/reopen_stream_${IC_QN}.tsv"
+  if ! jq -er --arg mode "$mode" --arg repo "$repo_l" '
+    def valid_pr($need_num):
+      (type == "object")
+      and (if $need_num then ((.number | type) == "number" and (.number | floor) == .number and .number > 0)
+           else ((.number == null) or ((.number | type) == "number" and (.number | floor) == .number and .number > 0)) end)
+      and ((.title == null) or ((.title | type) == "string"))
+      and ((.body == null) or ((.body | type) == "string"))
+      and ((.headRefName == null) or ((.headRefName | type) == "string"))
+      and ((.closingIssuesReferences == null) or (
+        ((.closingIssuesReferences | type) == "array")
+        and all(.closingIssuesReferences[]; type == "object")
+      ));
+    def norm_repo_ref($u):
+      ($u | sub("^https?://[^/]+/"; "") | sub("/issues/"; "#") | ascii_downcase) as $tok
+      | if ($repo != "") and ($tok | startswith($repo + "#")) then
+          "#" + ($tok | sub("^[^#]*#"; ""))
+        else $tok end;
+    def emit_pr:
+      ((.number // 0) | tostring) as $num
+      | (
+          ("HEAD\t" + $num + "\t" + ((.headRefName // "") | gsub("[\r\n\t]+"; " "))),
+          ((.closingIssuesReferences // [])[]?
+            | if (.url | type) == "string" and (.url | test("/issues/[0-9]+$")) then
+                "CLOSING\t" + $num + "\t" + norm_repo_ref(.url)
+              elif (.number | type) == "number" then
+                "CLOSING\t" + $num + "\t#" + (.number | tostring)
+              else empty end),
+          ("TITLE\t" + $num + "\t" + ((.title // "") | gsub("[\r\n\t]+"; " "))),
+          ("BODY_BEGIN\t" + $num),
+          (((.body // "") | gsub("\r"; "") | split("\n"))[] | "BODY\t" + $num + "\t" + .),
+          ("BODY_END\t" + $num)
+        );
+    if $mode == "single" then
+      if valid_pr(false) then emit_pr else error("invalid single pr") end
+    else
+      if (type == "array") and all(.[]; valid_pr(true)) then
+        (.[] | emit_pr)
+      else error("invalid pr array") end
+    end
+  ' "$json_file" > "$stream_file" 2>/dev/null; then
+    return 1
+  fi
+  LC_ALL=C "${FF_LEX_AWK:-awk}" -v repo="$repo_l" '
+    BEGIN {
+      FS = "\t"
+      in_fence = 0; fence_ch = ""; fence_len = 0; in_comment = 0
+    }
+    function isw(c) { return (c ~ /[a-z0-9_]/) }
+    function isrepo(c) { return (c ~ /[a-z0-9._-]/) }
+    function emit(num, tok) {
+      if (tok == "") return
+      if (repo != "" && index(tok, repo "#") == 1) {
+        tok = "#" substr(tok, length(repo) + 2)
+      }
+      if (!((num SUBSEP tok) in seen)) {
+        seen[num, tok] = 1
+        print num "\t" tok
+      }
+    }
+    function branch_issue(br,    pos, rest, digits, i, c) {
+      pos = index(br, "/#")
+      if (pos == 0) return ""
+      rest = substr(br, pos + 2)
+      digits = ""
+      for (i = 1; i <= length(rest); i++) {
+        c = substr(rest, i, 1)
+        if (c ~ /[0-9]/) digits = digits c
+        else if (c == "-") return (digits != "" ? "#" digits : "")
+        else return ""
+      }
+      return ""
+    }
+    function find_code_span_end(raw, start, n,    bt, j, u) {
+      bt = 0
+      while (start + bt <= n && substr(raw, start + bt, 1) == "`") bt++
+      j = start + bt
+      while (j <= n) {
+        if (substr(raw, j, 1) == "`") {
+          u = 0
+          while (j + u <= n && substr(raw, j + u, 1) == "`") u++
+          if (u == bt) return j + u - 1
+          j += u
+          continue
+        }
+        j++
+      }
+      return 0
+    }
+    function take_visible(raw,    i, n, out, rest, c, endp, bt) {
+      out = ""
+      i = 1
+      n = length(raw)
+      while (i <= n) {
+        if (in_comment) {
+          rest = substr(raw, i)
+          if (substr(rest, 1, 3) == "-->") { in_comment = 0; i += 3; continue }
+          i++
+          continue
+        }
+        c = substr(raw, i, 1)
+        if (c == "`") {
+          endp = find_code_span_end(raw, i, n)
+          if (endp > 0) {
+            out = out substr(raw, i, endp - i + 1)
+            i = endp + 1
+            continue
+          }
+          bt = 0
+          while (i + bt <= n && substr(raw, i + bt, 1) == "`") bt++
+          out = out substr(raw, i, bt)
+          i += bt
+          continue
+        }
+        rest = substr(raw, i)
+        if (substr(rest, 1, 4) == "<!--") { in_comment = 1; i += 4; continue }
+        out = out c
+        i++
+      }
+      return out
+    }
+    function strip_inline_code(raw,    i, n, out, c, endp, bt) {
+      out = ""
+      i = 1
+      n = length(raw)
+      while (i <= n) {
+        c = substr(raw, i, 1)
+        if (c == "`") {
+          endp = find_code_span_end(raw, i, n)
+          if (endp > 0) {
+            out = out " "
+            i = endp + 1
+            continue
+          }
+          bt = 0
+          while (i + bt <= n && substr(raw, i + bt, 1) == "`") bt++
+          out = out substr(raw, i, bt)
+          i += bt
+          continue
+        }
+        out = out c
+        i++
+      }
+      return out
+    }
+    function parse_issue_url_at(num, s, j,    n, p, start, own, rep, digits) {
+      n = length(s)
+      if (substr(s, j, 8) != "https://" && substr(s, j, 7) != "http://") return 0
+      p = j + (substr(s, j, 8) == "https://" ? 8 : 7)
+      while (p <= n && substr(s, p, 1) != "/" && substr(s, p, 1) !~ /[ \t]/) p++
+      if (p > n || substr(s, p, 1) != "/") return 0
+      p++
+      start = p
+      while (p <= n && isrepo(substr(s, p, 1))) p++
+      if (p == start || p > n || substr(s, p, 1) != "/") return 0
+      own = substr(s, start, p - start)
+      p++
+      start = p
+      while (p <= n && isrepo(substr(s, p, 1))) p++
+      if (p == start || p > n || substr(s, p, 1) != "/") return 0
+      rep = substr(s, start, p - start)
+      if (substr(s, p, 8) != "/issues/") return 0
+      p += 8
+      digits = ""
+      while (p <= n && substr(s, p, 1) ~ /[0-9]/) { digits = digits substr(s, p, 1); p++ }
+      if (digits == "") return 0
+      if (p <= n && (isw(substr(s, p, 1)) || substr(s, p, 1) == "/")) return 0
+      emit(num, own "/" rep "#" digits)
+      return p
+    }
+    function parse_ref_at(num, s, j,    n, start, p, own, rep, digits, up) {
+      n = length(s)
+      if (j > n) return 0
+      if (substr(s, j, 1) == "#") {
+        j++
+        digits = ""
+        while (j <= n && substr(s, j, 1) ~ /[0-9]/) { digits = digits substr(s, j, 1); j++ }
+        if (digits == "") return 0
+        if (j <= n && isw(substr(s, j, 1))) return 0
+        emit(num, "#" digits)
+        return j
+      }
+      up = parse_issue_url_at(num, s, j)
+      if (up > 0) return up
+      start = j
+      p = j
+      while (p <= n && isrepo(substr(s, p, 1))) p++
+      if (p == start || p > n || substr(s, p, 1) != "/") return 0
+      own = substr(s, start, p - start)
+      p++
+      start = p
+      while (p <= n && isrepo(substr(s, p, 1))) p++
+      if (p == start || p > n || substr(s, p, 1) != "#") return 0
+      rep = substr(s, start, p - start)
+      p++
+      digits = ""
+      while (p <= n && substr(s, p, 1) ~ /[0-9]/) { digits = digits substr(s, p, 1); p++ }
+      if (digits == "") return 0
+      if (p <= n && isw(substr(s, p, 1))) return 0
+      emit(num, own "/" rep "#" digits)
+      return p
+    }
+    function scan_refs(num, text,    s, n, i, prev, c, kws, k, L, j, had_colon, nx, np, up, has_sep) {
+      kws[1] = "resolved"; kws[2] = "resolves"; kws[3] = "resolve"
+      kws[4] = "closes"; kws[5] = "closed"; kws[6] = "close"
+      kws[7] = "fixes"; kws[8] = "fixed"; kws[9] = "fix"
+      kws[10] = "refs"; kws[11] = "ref"
+      s = tolower(text)
+      n = length(s)
+      i = 1
+      while (i <= n) {
+        prev = (i == 1) ? "" : substr(s, i - 1, 1)
+        c = substr(s, i, 1)
+        if ((i == 1 || !isw(prev)) && c == "h") {
+          up = parse_issue_url_at(num, s, i)
+          if (up > 0) { i = up; continue }
+        }
+        if ((i == 1 || !isw(prev)) && isw(c)) {
+          nx = 0
+          for (k = 1; k <= 11; k++) {
+            L = length(kws[k])
+            if (i + L - 1 > n) continue
+            if (substr(s, i, L) != kws[k]) continue
+            if (i + L <= n && isw(substr(s, i + L, 1))) continue
+            j = i + L
+            had_colon = 0
+            if (j <= n && substr(s, j, 1) == ":") { had_colon = 1; j++ }
+            if (!had_colon && (j > n || substr(s, j, 1) !~ /[ \t]/)) continue
+            while (j <= n && substr(s, j, 1) ~ /[ \t]/) j++
+            np = parse_ref_at(num, s, j)
+            if (np == 0) continue
+            j = np
+            while (1) {
+              np = j
+              has_sep = 0
+              while (np <= n && substr(s, np, 1) ~ /[ \t]/) np++
+              if (np <= n && substr(s, np, 1) == ",") {
+                has_sep = 1
+                np++
+                while (np <= n && substr(s, np, 1) ~ /[ \t]/) np++
+              }
+              if (np + 2 <= n && substr(s, np, 3) == "and" && (np + 3 > n || !isw(substr(s, np + 3, 1)))) {
+                has_sep = 1
+                np += 3
+                while (np <= n && substr(s, np, 1) ~ /[ \t]/) np++
+              }
+              if (!has_sep) break
+              np = parse_ref_at(num, s, np)
+              if (np == 0) break
+              j = np
+            }
+            nx = j
+            break
+          }
+          if (nx > 0) { i = nx; continue }
+        }
+        i++
+      }
+    }
+    { sub(/\r$/, "") }
+    $1 == "HEAD" {
+      btok = branch_issue($3)
+      if (btok != "") emit($2, btok)
+      next
+    }
+    $1 == "CLOSING" {
+      emit($2, $3)
+      next
+    }
+    $1 == "TITLE" {
+      scan_refs($2, strip_inline_code($3))
+      next
+    }
+    $1 == "BODY_BEGIN" {
+      in_fence = 0; fence_ch = ""; fence_len = 0; in_comment = 0
+      next
+    }
+    $1 == "BODY_END" {
+      in_fence = 0; fence_ch = ""; fence_len = 0; in_comment = 0
+      next
+    }
+    $1 == "BODY" {
+      num = $2
+      t1 = index($0, "\t")
+      rest0 = substr($0, t1 + 1)
+      t2 = index(rest0, "\t")
+      raw = substr(rest0, t2 + 1)
+      if (in_fence) {
+        r = raw
+        sub(/^[[:space:]]+/, "", r)
+        fc = 0
+        while (fc < length(r) && substr(r, fc + 1, 1) == fence_ch) fc++
+        tail = substr(r, fc + 1)
+        if (fc >= fence_len && tail ~ /^[[:space:]]*$/) in_fence = 0
+        next
+      }
+      vis = take_visible(raw)
+      r = vis
+      sub(/^[[:space:]]+/, "", r)
+      if (match(r, /^[`~]/)) {
+        fc_ch = substr(r, 1, 1)
+        fc_len = 0
+        while (fc_len < length(r) && substr(r, fc_len + 1, 1) == fc_ch) fc_len++
+        if (fc_len >= 3 && !(fc_ch == "`" && index(substr(r, fc_len + 1), "`"))) {
+          in_fence = 1; fence_ch = fc_ch; fence_len = fc_len
+          next
+        }
+      }
+      if (vis ~ /[^[:space:]]/) scan_refs(num, strip_inline_code(vis))
+      next
+    }
+  ' "$stream_file" 2>/dev/null
+}
+
+# gh pr reopen <target> の実行前確認（止めない）。
+# PR の最後の close コメント要約と、同じ Issue を参照する別の open PR を IC_REOPEN_NOTES へ積む。
+# 照会に失敗した・解析できない・打ち切られた・時間予算を超過した回は「未確認」と明示し、黙って通さない。
+ff_ic_query_reopen() { # <qdir> <target> <explicit_repo>
+  local qdir="$1" target="$2" explicit_repo="$3" list_repo="" eff_dir="" q="" label=""
+  local view_rc=0 list_rc=0 refs_rc=0 tmo_sec=3 rem=0 meta="" pr_num="" pr_repo_l=""
+  local c_status="" c_author="" c_at="" c_summary="" refs_out="" ref_tok=""
+  local target_refs="" issues_csv="" list_len="" list_ok=1 truncated=0
+  local others_status="none" others_out="" matched_list="" m_num="" m_rest="" m_issues="" m_title=""
+  local block="" comment_line="" others_line=""
+
+  IC_QN=$((IC_QN + 1))
+  q="$IC_QTMP/r$IC_QN"
+  mkdir -p "$q" || {
+    IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}PR ${target} の reopen 前確認は未確認です（作業領域を作成できませんでした）。"
+    return 0
+  }
+
+  case "$target" in
+    *[!0-9]*) label="PR ${target}" ;;
+    *) label="PR #${target}" ;;
+  esac
+
+  ff_ic_reopen_url_repo "$target" || true
+  list_repo="${explicit_repo:-$_IC_URL_REPO}"
+
+  if [ -z "$qdir" ] && [ -z "$list_repo" ]; then
+    IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}${label} の reopen 前確認は未確認です（作業ディレクトリを確定できないため、最後の close コメントと同じ Issue の別の open PR を確認できませんでした）。黙らせる場合: コマンド直前へ FF_ISSUE_COLLISION_ACK=1 を付けて実行。"
+    return 0
+  fi
+  eff_dir="${qdir:-${IC_CWD:-.}}"
+  [ -n "$eff_dir" ] || eff_dir="."
+  if [ ! -d "$eff_dir" ]; then
+    IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}${label} の reopen 前確認は未確認です（作業ディレクトリが存在しないため、最後の close コメントと同じ Issue の別の open PR を確認できませんでした）。黙らせる場合: コマンド直前へ FF_ISSUE_COLLISION_ACK=1 を付けて実行。"
+    return 0
+  fi
+
+  rem=$((7 - (SECONDS - ${IC_START_SEC:-$SECONDS})))
+  if [ "$rem" -le 0 ]; then
+    IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}${label} の reopen 前確認は未確認です（時間予算超過のため、最後の close コメントと同じ Issue の別の open PR を確認できませんでした）。黙らせる場合: コマンド直前へ FF_ISSUE_COLLISION_ACK=1 を付けて実行。"
+    return 0
+  fi
+  tmo_sec="$rem"
+  [ "$tmo_sec" -gt 3 ] && tmo_sec=3
+  (
+    CDPATH='' cd -- "$eff_dir" || exit 1
+    unset FORCE_COLOR CLICOLOR_FORCE CLICOLOR
+    export GH_PROMPT_DISABLED=1
+    set -- gh pr view --json number,state,closedAt,title,body,headRefName,closingIssuesReferences,comments,url
+    [ -n "$explicit_repo" ] && set -- "$@" --repo "$explicit_repo"
+    set -- "$@" -- "$target"
+    if [ -n "${IC_TMO-}" ]; then "$IC_TMO" "$tmo_sec" "$@"
+    elif [ -n "${IC_PERL-}" ]; then "$IC_PERL" -e 'alarm shift @ARGV; exec @ARGV' -- "$tmo_sec" "$@"
+    else "$@"; fi
+  ) >"$q/view.json" 2>"$q/view.err" || view_rc=$?
+
+  if [ "$view_rc" -ne 0 ] || ! jq -e 'type == "object"' "$q/view.json" >/dev/null 2>&1; then
+    IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}${label} の reopen 前確認は未確認です（gh pr view に失敗したため、最後の close コメントと同じ Issue の別の open PR を確認できませんでした）。黙らせる場合: コマンド直前へ FF_ISSUE_COLLISION_ACK=1 を付けて実行。"
+    return 0
+  fi
+
+  meta="$(jq -r '
+    def scrub($max):
+      if type == "string" then
+        gsub("\u001b\\[[0-9;?]*[@-~]|\u001b\\][^\u0007\u001b]*(\u0007|\u001b\\\\)"; "")
+        | gsub("[\u0000-\u001f\u007f-\u009f]"; " ")
+        | gsub("[ \t]+"; " ")
+        | sub("^ "; "") | sub(" $"; "")
+        | if ($max > 0 and length > $max) then .[0:$max] + "…" else . end
+      else "" end;
+    def iso_epoch:
+      if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$") then
+        (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)
+      else null end;
+    def fmt_comment($st; $c):
+      [
+        $st,
+        (($c.author.login // "不明") | scrub(40)),
+        (($c.createdAt // "") | scrub(32)),
+        (($c.body // "") | scrub(160))
+      ];
+    def pick_comment:
+      if (has("comments") | not) or (.comments | type != "array") then
+        ["unverified", "", "", ""]
+      else
+        (.closedAt | iso_epoch) as $closed_ep
+        | ([.comments[] | select(type == "object")
+            | select(((.body // "") | scrub(0)) != "")]) as $nonempty
+        | ([ $nonempty[] | select((.isMinimized // false) | not) ]) as $visible
+        | (if ($visible | length) > 0 then $visible else $nonempty end) as $pool
+        | if ($pool | length) == 0 then
+            ["none", "", "", ""]
+          elif $closed_ep != null then
+            ([ $pool[] | select((.createdAt | iso_epoch) as $ce | $ce != null and $ce <= ($closed_ep + 5)) ]) as $at_close
+            | if ($at_close | length) > 0 then
+                fmt_comment("found"; $at_close[-1])
+              elif any($pool[]; (.createdAt | iso_epoch) == null) then
+                ["unverified", "", "", ""]
+              else
+                fmt_comment("none-after"; $pool[-1])
+              end
+          else
+            fmt_comment("found"; $pool[-1])
+          end
+      end;
+    (if (.number | type) == "number" then (.number | tostring) else "" end) as $num
+    | (if (.url | type) == "string" and (.url | test("^https?://[^/\r\n\t]+/[^/\r\n\t]+/[^/\r\n\t]+/pull/[0-9]+")) then
+         (.url | sub("^https?://[^/\r\n\t]+/"; "") | sub("/pull/[0-9]+.*$"; "") | ascii_downcase | scrub(0))
+       else "" end) as $repo_l
+    | pick_comment as $cm
+    | [$num, $repo_l, $cm[0], $cm[1], $cm[2], $cm[3]] | join("\t")
+  ' "$q/view.json" 2>/dev/null)" || meta=""
+  meta="${meta%$'\r'}"
+  if [ -z "$meta" ]; then
+    IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}${label} の reopen 前確認は未確認です（PR 情報の解析に失敗しました）。黙らせる場合: コマンド直前へ FF_ISSUE_COLLISION_ACK=1 を付けて実行。"
+    return 0
+  fi
+
+  local meta_rest=""
+  pr_num="${meta%%$'\t'*}"; meta_rest="${meta#*$'\t'}"
+  pr_repo_l="${meta_rest%%$'\t'*}"; meta_rest="${meta_rest#*$'\t'}"
+  c_status="${meta_rest%%$'\t'*}"; meta_rest="${meta_rest#*$'\t'}"
+  c_author="${meta_rest%%$'\t'*}"; meta_rest="${meta_rest#*$'\t'}"
+  c_at="${meta_rest%%$'\t'*}"
+  c_summary="${meta_rest#*$'\t'}"
+  [ -n "$pr_num" ] && label="PR #${pr_num}"
+  if [ -z "$pr_repo_l" ] && [ -n "$list_repo" ]; then
+    pr_repo_l="$(ff_ic_reopen_repo_slug_lower "$list_repo")"
+  fi
+
+  refs_out="$(ff_ic_reopen_scan_refs "$q/view.json" single "$pr_repo_l")" || refs_rc=$?
+  if [ "$refs_rc" -ne 0 ]; then
+    others_status="unverified-parse"
+  else
+    while IFS=$'\t' read -r _ ref_tok; do
+      [ -n "$ref_tok" ] || continue
+      case "
+${target_refs}" in
+        *"
+${ref_tok}
+"*) continue ;;
+      esac
+      target_refs="${target_refs}${ref_tok}"$'\n'
+      if [ -z "$issues_csv" ]; then issues_csv="$ref_tok"; else issues_csv="${issues_csv}, ${ref_tok}"; fi
+    done <<EOF
+$refs_out
+EOF
+  fi
+
+  if [ "$others_status" = "unverified-parse" ]; then
+    :
+  elif [ -z "$target_refs" ]; then
+    others_status="no-issues"
+  else
+    rem=$((7 - (SECONDS - ${IC_START_SEC:-$SECONDS})))
+    if [ "$rem" -le 0 ]; then
+      others_status="unverified-budget"
+    else
+      tmo_sec="$rem"
+      [ "$tmo_sec" -gt 3 ] && tmo_sec=3
+      (
+        CDPATH='' cd -- "$eff_dir" || exit 1
+        unset FORCE_COLOR CLICOLOR_FORCE CLICOLOR
+        export GH_PROMPT_DISABLED=1
+        set -- gh pr list --state open --limit 100 --json number,title,body,headRefName,closingIssuesReferences
+        [ -n "$list_repo" ] && set -- "$@" --repo "$list_repo"
+        if [ -n "${IC_TMO-}" ]; then "$IC_TMO" "$tmo_sec" "$@"
+        elif [ -n "${IC_PERL-}" ]; then "$IC_PERL" -e 'alarm shift @ARGV; exec @ARGV' -- "$tmo_sec" "$@"
+        else "$@"; fi
+      ) >"$q/list.json" 2>"$q/list.err" || list_rc=$?
+
+      if [ "$list_rc" -ne 0 ]; then
+        others_status="unverified"
+      else
+        list_ok=1
+        list_len="$(jq -ej '
+          if type != "array" then error("not-array")
+          elif all(.[];
+            (type == "object")
+            and ((.number | type) == "number" and (.number | floor) == .number and .number > 0)
+            and ((.title == null) or ((.title | type) == "string"))
+            and ((.body == null) or ((.body | type) == "string"))
+            and ((.headRefName == null) or ((.headRefName | type) == "string"))
+            and ((.closingIssuesReferences == null) or (
+              ((.closingIssuesReferences | type) == "array")
+              and all(.closingIssuesReferences[]; type == "object")
+            ))
+          ) then length
+          else error("invalid-element") end
+        ' "$q/list.json" 2>/dev/null)" || list_ok=0
+        list_len="${list_len%$'\r'}"
+        if [ "$list_ok" -ne 1 ]; then
+          others_status="unverified-parse"
+        else
+          case "$list_len" in
+            ''|*[!0-9]*) others_status="unverified-parse" ;;
+            *)
+              [ "$list_len" -ge 100 ] && truncated=1
+              if [ "$list_len" -gt 0 ]; then
+                printf '%s' "$target_refs" > "$q/targets.txt"
+                if ! jq -r '
+                  def scrub($max):
+                    if type == "string" then
+                      gsub("\u001b\\[[0-9;?]*[@-~]|\u001b\\][^\u0007\u001b]*(\u0007|\u001b\\\\)"; "")
+                      | gsub("[\u0000-\u001f\u007f-\u009f]"; " ")
+                      | gsub("[ \t]+"; " ")
+                      | sub("^ "; "") | sub(" $"; "")
+                      | if ($max > 0 and length > $max) then .[0:$max] + "…" else . end
+                    else "" end;
+                  .[] | "\(.number)\t\((.title // "") | scrub(80))"
+                ' "$q/list.json" > "$q/titles.tsv" 2>/dev/null; then
+                  others_status="unverified-parse"
+                elif ! others_out="$(ff_ic_reopen_scan_refs "$q/list.json" array "$pr_repo_l")"; then
+                  others_status="unverified-parse"
+                elif ! printf '%s\n' "$others_out" | LC_ALL=C "${FF_LEX_AWK:-awk}" \
+                  -v self="$pr_num" -v tfile="$q/targets.txt" -v mfile="$q/titles.tsv" '
+                  BEGIN {
+                    FS = "\t"
+                    while ((getline l < tfile) > 0) { sub(/\r$/, "", l); if (l != "") { is_t[l] = 1; t_ord[++nt] = l } }
+                    close(tfile)
+                    while ((getline l < mfile) > 0) {
+                      sub(/\r$/, "", l)
+                      p = index(l, "\t")
+                      if (p > 0) titles[substr(l, 1, p - 1)] = substr(l, p + 1)
+                    }
+                    close(mfile)
+                  }
+                  {
+                    sub(/\r$/, "")
+                    num = $1; tok = $2
+                    if (num == "" || num == "0" || (self != "" && num == self)) next
+                    if (!(tok in is_t)) next
+                    if (!((num SUBSEP tok) in hit)) {
+                      hit[num, tok] = 1
+                      if (!(num in seen_pr)) { seen_pr[num] = 1; prs[++np] = num }
+                    }
+                  }
+                  END {
+                    for (i = 1; i <= np; i++) {
+                      num = prs[i]
+                      iss = ""
+                      for (j = 1; j <= nt; j++) {
+                        tok = t_ord[j]
+                        if ((num SUBSEP tok) in hit) iss = (iss == "" ? tok : iss ", " tok)
+                      }
+                      if (iss != "") printf "%s\t%s\t%s\n", num, iss, titles[num]
+                    }
+                  }
+                ' > "$q/matched.raw" 2>/dev/null; then
+                  others_status="unverified-parse"
+                elif ! matched_list="$(LC_ALL=C sort -t$'\t' -k1,1n "$q/matched.raw" 2>/dev/null)"; then
+                  others_status="unverified-parse"
+                fi
+              fi ;;
+          esac
+        fi
+      fi
+    fi
+  fi
+
+  case "$c_status" in
+    found)
+      if [ -n "$c_at" ]; then
+        comment_line="最後の close コメント（@${c_author:-不明} / ${c_at}）: ${c_summary}"
+      else
+        comment_line="最後の close コメント（@${c_author:-不明}）: ${c_summary}"
+      fi ;;
+    none-after)
+      if [ -n "$c_at" ]; then
+        comment_line="最後の close コメント: なし（close 後にコメントあり: @${c_author:-不明} / ${c_at}: ${c_summary}）"
+      else
+        comment_line="最後の close コメント: なし（close 後にコメントあり: @${c_author:-不明}: ${c_summary}）"
+      fi ;;
+    none)
+      comment_line="最後の close コメント: なし" ;;
+    *)
+      comment_line="最後の close コメント: 未確認（comments を確認できませんでした）" ;;
+  esac
+
+  if [ "$others_status" = "no-issues" ]; then
+    others_line="同じ Issue を参照する別の open PR: 照会対象なし（この PR から参照 Issue を検出できませんでした）"
+  elif [ "$others_status" = "unverified" ]; then
+    others_line="同じ Issue を参照する別の open PR: 未確認（gh pr list に失敗しました）"
+  elif [ "$others_status" = "unverified-parse" ]; then
+    others_line="同じ Issue を参照する別の open PR: 未確認（PR 情報の解析・照合に失敗しました）"
+  elif [ "$others_status" = "unverified-budget" ]; then
+    others_line="同じ Issue を参照する別の open PR: 未確認（時間予算超過のため照会できませんでした）"
+  else
+    local formatted="" mline="" entry=""
+    while IFS= read -r mline; do
+      [ -n "$mline" ] || continue
+      m_num="${mline%%$'\t'*}"; m_rest="${mline#*$'\t'}"
+      m_issues="${m_rest%%$'\t'*}"; m_title="${m_rest#*$'\t'}"
+      if [ -n "$m_title" ]; then
+        entry="#${m_num}（${m_issues}: ${m_title}）"
+      else
+        entry="#${m_num}（${m_issues}）"
+      fi
+      if [ -z "$formatted" ]; then formatted="$entry"; else formatted="${formatted}, ${entry}"; fi
+    done <<EOF
+$matched_list
+EOF
+    if [ -n "$formatted" ] && [ "$truncated" -eq 1 ]; then
+      others_line="同じ Issue（${issues_csv}）を参照する別の open PR: ${formatted}（※上限 100 件到達のため残りは未確認）"
+    elif [ -n "$formatted" ]; then
+      others_line="同じ Issue（${issues_csv}）を参照する別の open PR: ${formatted}"
+    elif [ "$truncated" -eq 1 ]; then
+      others_line="同じ Issue（${issues_csv}）を参照する別の open PR: 未確認（open PR の取得が 100 件で打ち切られました）"
+    else
+      others_line="同じ Issue（${issues_csv}）を参照する別の open PR: なし"
+    fi
+  fi
+
+  block="${label} を開き直す前の確認（止めません）:
+  ${comment_line}
+  ${others_line}
+  黙らせる場合: コマンド直前へ FF_ISSUE_COLLISION_ACK=1 を付けて実行。"
+  IC_REOPEN_NOTES="${IC_REOPEN_NOTES:+${IC_REOPEN_NOTES}$'\n'}${block}"
+  return 0
+}
+
 ff_issue_collision_judge() {
   local cmd="$1" cwd="$2" code="" lex_rc=0 segs="" rest piece seg_rc=0 fn grp nums note="" n line
   local hit_targets="," hit_cnt=0 ref_seg ref_grp ref_num rest_ref rw_spec rw_tok tok_line rewritten="" rw_line pairs_body=""
+  local rentry rdir rtarget rrepo
   IC_START_SEC="$SECONDS"
   IC_CWD="$cwd"
   IC_NUMS=""
   IC_PAIRS=""
+  IC_REOPENS=""
+  IC_REOPEN_NOTES=""
   IC_SEG_ORD=0
   IC_SEG_REFS=""
   IC_SEG_TOKS=""
@@ -1393,7 +2177,7 @@ ff_issue_collision_judge() {
   IC_BODY_FAIL=0
   IC_SEG_DIR=""
   case "$cmd" in
-    *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*) ;;
+    *switch*|*checkout*|*worktree*|*'pr create'*|*'pr new'*|*reopen*) ;;
     *) printf 'allow\n'; return 0 ;;
   esac
   for fn in ff_lex_code ff_lex_segments ff_lex_tokens ff_lex_bodies ff_cwd_init ff_cwd_track ff_cwd_expand ff_cwd_unquote; do
@@ -1445,11 +2229,11 @@ ff_issue_collision_judge() {
       return 0
     fi
   done
-  if [ "$IC_BODY_FAIL" -eq 1 ] && [ -z "$IC_NUMS" ]; then
+  if [ "$IC_BODY_FAIL" -eq 1 ] && [ -z "$IC_NUMS" ] && [ -z "$IC_REOPENS" ]; then
     printf 'note\nPR の本文を読めない（本文ファイル・置換・--fill）ため、同じ Issue の照会を省略しました\n'
     return 0
   fi
-  [ -n "$IC_NUMS" ] || { printf 'allow\n'; return 0; }
+  [ -n "$IC_NUMS" ] || [ -n "$IC_REOPENS" ] || { printf 'allow\n'; return 0; }
   IC_HITS=""
   IC_BR_HITS=""
   IC_PR_FAIL=0
@@ -1459,7 +2243,7 @@ ff_issue_collision_judge() {
   IC_SKIP_SELF=0
   IC_QN=0
   IC_QTMP="$(mktemp -d "${TMPDIR:-/tmp}/ff-ic.XXXXXX" 2>/dev/null)" || {
-    printf 'note\n照会の作業領域を作れないため、同じ Issue の照会を省略しました\n'
+    printf 'note\n照会の作業領域を作れないため、同じ Issue の照会は未確認です\n'
     return 0
   }
   IC_TMO=""
@@ -1472,24 +2256,26 @@ ff_issue_collision_judge() {
     IC_PERL="perl"
   fi
   # 照会する場所（組）ごとに 1 回ずつ照会する（単一組の最多ケースは awk を起動しない）
-  pairs_body="${IC_PAIRS%$'\n'}"
-  case "$pairs_body" in
-    *$'\n'*)
-      while IFS= read -r grp; do
-        [ -n "$grp" ] || continue
-        nums="$(printf '%s' "$IC_PAIRS" | awk -F'\t' -v g="$grp" '$1 == g { print $2 }')"
-        ff_ic_query_group "$grp" "$nums"
-      done <<EOF
+  if [ -n "$IC_NUMS" ]; then
+    pairs_body="${IC_PAIRS%$'\n'}"
+    case "$pairs_body" in
+      *$'\n'*)
+        while IFS= read -r grp; do
+          [ -n "$grp" ] || continue
+          nums="$(printf '%s' "$IC_PAIRS" | awk -F'\t' -v g="$grp" '$1 == g { print $2 }')"
+          ff_ic_query_group "$grp" "$nums"
+        done <<EOF
 $(printf '%s' "$IC_PAIRS" | awk -F'\t' '!seen[$1]++ { print $1 }')
 EOF
-      ;;
-    *)
-      if [ -n "$pairs_body" ]; then
-        grp="${pairs_body%%$'\t'*}"
-        nums="${pairs_body#*$'\t'}"
-        ff_ic_query_group "$grp" "$nums"
-      fi ;;
-  esac
+        ;;
+      *)
+        if [ -n "$pairs_body" ]; then
+          grp="${pairs_body%%$'\t'*}"
+          nums="${pairs_body#*$'\t'}"
+          ff_ic_query_group "$grp" "$nums"
+        fi ;;
+    esac
+  fi
   if [ -n "$IC_HITS" ]; then
     printf 'deny\n'
     # 衝突した番号だけを、照会した順に並べる
@@ -1560,16 +2346,38 @@ EOF
     rm -rf "$IC_QTMP"
     return 0
   fi
+  if [ -n "$IC_REOPENS" ]; then
+    while IFS= read -r rentry; do
+      [ -n "$rentry" ] || continue
+      rdir="${rentry%%$'\037'*}"
+      rest="${rentry#*$'\037'}"
+      rtarget="${rest%%$'\037'*}"
+      rrepo="${rest#*$'\037'}"
+      ff_ic_query_reopen "$rdir" "$rtarget" "$rrepo"
+    done <<EOF
+$IC_REOPENS
+EOF
+  fi
   rm -rf "$IC_QTMP"
   if [ "$IC_PR_FAIL" -eq 1 ] || [ "$IC_BR_FAIL" -eq 1 ] || [ "$IC_TRUNC" -eq 1 ] || [ "$IC_BODY_FAIL" -eq 1 ] \
     || [ "$IC_SKIP_REPO" -eq 1 ] || [ "$IC_SKIP_SELF" -eq 1 ]; then
-    note="同じ Issue の照会を完了できませんでした"
+    note="同じ Issue の照会を完了できませんでした（未確認）"
     [ "$IC_BR_FAIL" -eq 1 ] && note="${note}（git ls-remote）"
     [ "$IC_PR_FAIL" -eq 1 ] && note="${note}（gh pr list）"
     [ "$IC_TRUNC" -eq 1 ] && note="${note}（open PR の取得が 50 件で打ち切られ、閉じる PR を確認できません）"
     [ "$IC_BODY_FAIL" -eq 1 ] && note="${note}（本文の一部を読めません）"
     [ "$IC_SKIP_REPO" -eq 1 ] && note="${note}（--repo で別のリポジトリを指すため、リモートブランチは照会していません）"
     [ "$IC_SKIP_SELF" -eq 1 ] && note="${note}（自分のブランチを確定できないため、リモートブランチは照会していません）"
+  fi
+  if [ -n "$IC_REOPEN_NOTES" ]; then
+    if [ -n "$note" ]; then
+      note="${note}
+${IC_REOPEN_NOTES}"
+    else
+      note="$IC_REOPEN_NOTES"
+    fi
+  fi
+  if [ -n "$note" ]; then
     printf 'note\n%s\n' "$note"
     return 0
   fi

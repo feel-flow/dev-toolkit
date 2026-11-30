@@ -34,15 +34,33 @@
 #     （オブジェクトが無い・git が失敗した）は**数える側**（止める側）へ倒す。記録ファイルの行は
 #     消さない（数えないだけ。系列を戻せば再び数える）
 #
-# 既定の契約（決定 A。B は既定にしない）:
-#   上限 2 巡を維持する。祖先関係にある HEAD の 3 巡目以降（fix commit のあとで HEAD に
-#   束縛した証跡を取り直す起動、直前の巡に無かった種類の Critical / Warning を探す起動を含む）は
-#   レビューの入口が rc=4 で止まる（このライブラリのゲート関数は 1 を返し、multi-agent.sh が
-#   exit 4 にする）。通過口は、追加上限を宣言したうえでの FF_REVIEW_ROUND_ACK=1 の 1 巡ずつだけ。
-#   B（ハードな巡数の上限を外し、既出の Critical / Warning が解消し新規が無いことだけを停止条件にする）
-#   は採用しない。2 巡上限は、文書だけの差分が green へ向かって回り続けないための最後の安全網である。
-#   未解消の Critical / Warning がある間はマージしない。FF_REVIEW_ROUND_LIMIT=0 はゲートを無効化する
-#   （数えず記録もしない）意味のまま変えない。--fresh の数え方は変えない。
+# 既定の契約（決定 A の改定 — Issue `#2227` / `#3081`）:
+#   上限 2 巡を維持する（1〜2 巡目は従来どおり `<鍵>.tsv` に記録）。祖先関係にある HEAD の
+#   3 巡目以降（通常のフルレビュー・未収束の fix ループ・`--continue-review` を使わない証跡の
+#   取り直しを含む）はレビューの入口が rc=4 で止まる（このライブラリのゲート関数は 1 を返し、
+#   multi-agent.sh が exit 4 にする）。通過口は、追加上限を宣言したうえでの
+#   FF_REVIEW_ROUND_ACK=1 の 1 巡ずつ。
+#   例外（収束済み証跡からの継続再レビュー免除、Issue `#3081`）:
+#   3 巡目以降で `--continue-review <親 review-evidence.json>` を使う部分再検証・証跡再発行
+#   （先行証跡・通常証跡の両方）は、`scripts/review-evidence.py check-continue`（hook は
+#   `check-continue-cmd`）が以下をすべて確認できた起動に限り、巡回上限で止めない:
+#     1. 親証跡が schema 1・改ざん無し・完了済みタスク・現在 HEAD の祖先かつ同一リポジトリ/ブランチ/base
+#        （`--base` は `resolve_base_branch_ref` と同じ鮮度解決で照合）
+#     2. 親証跡およびその `parent` / `prior` 系譜に未解消 Critical（`CRITICAL_BLOCK`・集計後の実
+#        `CRITICAL_NONBLOCK`・集計表の Critical > 0）が無く、型付き判定集計表が検証可能であること
+#     3. 観点別の実効 Warning 数（`parent` 系譜を古い順へ畳み込み、各巡で実行した観点だけ上書き。
+#        `prior` の実効 Warning も含む）が 0 なら無制限で免除（収束済み証跡の再発行）。
+#        実効 Warning > 0 なら、修正後の収束確認として現在系列につき 1 HEAD だけ免除し
+#        `<git common dir>/ff-review-rounds/<ブランチの鍵>.cont` へ記録する（次の HEAD でも
+#        実効 Warning > 0 が残る場合 — 古い親証跡の使い回しや Warning 観点を省いた部分継続を
+#        含む — は免除せず通常の 2 巡上限で止める）
+#     4. `--perspective` 指定時は親証跡のカバレッジ内であること。`--cli` / `--mode pair|cross-model` /
+#        `--route fast|full` 併用時は `--perspective` 明示が必須。`--fresh` / `--resume` 併用と
+#        他セグメントに `--continue-review` が無い連結起動は免除不可
+#   いずれかを満たさない場合は fail-closed で免除せず、通常の 2 巡上限へフォールバックする
+#   （deny 時は免除不可の理由を添える）。B（ハードな巡数の上限を外し、停止条件だけにする）は
+#   採用しない。未解消の Critical / Warning がある間はマージしない。
+#   FF_REVIEW_ROUND_LIMIT=0 はゲートを無効化する意味のまま変えない。--fresh の数え方は変えない。
 #
 # 母集団（巡に数える起動）:
 #   - agent（hook だけ）: hook がレーンを取る対象と同じ集合（名簿の型 / 委譲レビューの prompt）。
@@ -105,6 +123,20 @@ RR_PENDING_FILE=""
 RR_PENDING_ROUND=""
 RR_PENDING_HEAD=""
 RR_DROPPED=0
+RR_CONTINUE_MODE=""
+RR_CONTINUE_CMD=""
+RR_CONTINUE_PATH=""
+RR_CONTINUE_BASE=""
+RR_CONTINUE_PERSPS=""
+RR_CONTINUE_PARSE_ERR=""
+RR_CONTINUE_VERDICT=""
+RR_CONTINUE_REJECT=""
+RR_CALLER_CWD=""
+RR_SEG_CONTINUE=""
+RR_SEG_BASE=""
+RR_SEG_PERSPS=""
+RR_SEG_CONTINUE_ERR=""
+RR_LIB_DIR="$(cd "${BASH_SOURCE[0]%/*}" 2>/dev/null && pwd -P 2>/dev/null || printf '%s' "${BASH_SOURCE[0]%/*}")"
 
 RR_HEADER="# ff-review-rounds v1"
 
@@ -132,24 +164,89 @@ rr_shq() { # <文字列> → シェルの単一引用語
 }
 
 # 起動スクリプトより後ろの引数列が、巡に数える起動か（rc 0 = 数える）。
-rr_args_are_launch() { # <引数...>
-  local a prev="" task=""
+# `--raw` を先頭に付けると argv の値を引用符・括弧剥がしせずにそのまま扱う（script 経路用）。
+# あわせて継続再レビュー判定用に RR_SEG_CONTINUE / RR_SEG_BASE / RR_SEG_PERSPS / RR_SEG_CONTINUE_ERR を設定する。
+rr_args_are_launch() { # [--raw] <引数...>
+  local raw=0 a prev="" task="" fresh_or_resume=0 override_plan=0 seen_continue=0 val=""
+  if [ "${1:-}" = "--raw" ]; then
+    raw=1
+    shift
+  fi
+  RR_SEG_CONTINUE=""
+  RR_SEG_BASE=""
+  RR_SEG_PERSPS=""
+  RR_SEG_CONTINUE_ERR=""
   for a in "$@"; do
-    # 素朴なトークン化で付いてくる引用符・閉じ括弧を落とす（`"explore"` / `--print-toolkit-root)"` 等）
-    a="${a#[\"\']}"
-    a="${a%%[\)\"\']*}"
+    if [ "$raw" -eq 0 ]; then
+      # 素朴なトークン化で付いてくる引用符・閉じ括弧を落とす（`"explore"` / `--print-toolkit-root)"` 等）
+      a="${a#[\"\']}"
+      a="${a%%[\)\"\']*}"
+    fi
+    if [ -n "$prev" ]; then
+      case "$prev" in
+        --task) task="$a" ;;
+        --continue-review)
+          case "$a" in
+            '' | -*) RR_SEG_CONTINUE="" ;;
+            *) RR_SEG_CONTINUE="$a" ;;
+          esac
+          ;;
+        --base)
+          case "$a" in
+            '' | -*) RR_SEG_BASE="" ;;
+            *) RR_SEG_BASE="$a" ;;
+          esac
+          ;;
+        --perspective)
+          case "$a" in
+            '' | -*) : ;;
+            *) RR_SEG_PERSPS="${RR_SEG_PERSPS:+${RR_SEG_PERSPS},}${a}" ;;
+          esac
+          ;;
+        --mode)
+          case "$a" in pair | cross-model) override_plan=1 ;; esac
+          ;;
+        --route)
+          case "$a" in fast | full) override_plan=1 ;; esac
+          ;;
+        --cli) override_plan=1 ;;
+      esac
+      prev=""
+      continue
+    fi
     case "$a" in
       --archive-only | --archive-only=* | --dry-run | --print-reviewers | --set-reviewers | --set-reviewers=* | --help | -h | --staged \
         | --list-perspectives | --print-toolkit-root | --print-toolkit-root=*) return 1 ;;
       --task=*) task="${a#--task=}" ;;
+      --fresh | --resume) fresh_or_resume=1 ;;
+      --cli=*) override_plan=1 ;;
+      --mode=pair | --mode=cross-model | --route=fast | --route=full) override_plan=1 ;;
+      --continue-review) seen_continue=1; RR_SEG_CONTINUE=""; prev="--continue-review" ;;
+      --task | --base | --perspective | --description | --output-dir | --config | --cli \
+        | --exclude-cli | --exclude-perspective | --require-prior-review | --mode | --strategy \
+        | --timeout | --github-input | --invocation-display | --wrapper-route | --route \
+        | --extract-subagent-response | --target-worktree)
+        prev="$a"
+        ;;
     esac
-    [ "$prev" = "--task" ] && task="$a"
-    prev="$a"
   done
+  if [ "$seen_continue" -eq 1 ]; then
+    if [ -z "$RR_SEG_CONTINUE" ]; then
+      RR_SEG_CONTINUE_ERR="missing --continue-review path"
+    elif [ "$fresh_or_resume" -eq 1 ]; then
+      RR_SEG_CONTINUE=""
+      RR_SEG_CONTINUE_ERR="--continue-review cannot be combined with --fresh or --resume"
+    elif [ "$override_plan" -eq 1 ] && [ -z "$RR_SEG_PERSPS" ]; then
+      RR_SEG_CONTINUE=""
+      RR_SEG_CONTINUE_ERR="--continue-review with --cli/--mode/--route requires explicit --perspective"
+    fi
+  fi
   # multi-agent.sh の既定の task は review。`--task` が review 以外のときだけ外す
   case "$task" in
     '' | review) return 0 ;;
   esac
+  RR_SEG_CONTINUE=""
+  RR_SEG_CONTINUE_ERR=""
   return 1
 }
 
@@ -158,6 +255,8 @@ rr_args_are_launch() { # <引数...>
 rr_bash_is_launch() { # <command>
   local segments seg tok i n is_launch seg_ack
   RR_ACK=0
+  RR_CONTINUE_MODE=""
+  RR_CONTINUE_CMD=""
   is_launch=1
   segments="$(printf '%s\n' "$1" | awk '
     { if (sub(/\\$/, "")) { buf = buf $0 " "; next }
@@ -249,6 +348,14 @@ rr_bash_is_launch() { # <command>
   done <<EOF
 $segments
 EOF
+  if [ "$is_launch" -eq 0 ]; then
+    case "$1" in
+      *--continue-review*)
+        RR_CONTINUE_MODE="cmd"
+        RR_CONTINUE_CMD="$1"
+        ;;
+    esac
+  fi
   return "$is_launch"
 }
 
@@ -383,6 +490,101 @@ rr_is_integration_branch() { # <repo root> <branch>
   return 1
 }
 
+# 継続再レビュー（--continue-review）が収束済み親証跡に対する有効な継続かを検証する。
+# 成功時は rc 0 とし RR_CONTINUE_VERDICT に "converged" または "verify-warning" を置く。
+# 1 件でも通らなければ理由を RR_CONTINUE_REJECT へ置いて rc 1（fail-closed で通常上限へ戻す）。
+rr_verify_converged_continuations() { # <repo root>
+  local root="$1" ev_py="${RR_LIB_DIR}/../../scripts/review-evidence.py"
+  local caller_cwd="${RR_CALLER_CWD:-$root}"
+  local out="" rc=0 first_line="" nl='
+'
+  RR_CONTINUE_REJECT=""
+  RR_CONTINUE_VERDICT=""
+  if [ -n "$RR_CONTINUE_PARSE_ERR" ]; then
+    RR_CONTINUE_REJECT="$RR_CONTINUE_PARSE_ERR"
+    return 1
+  fi
+  if [ ! -r "$ev_py" ] || ! command -v python3 >/dev/null 2>&1; then
+    RR_CONTINUE_REJECT="review-evidence.py または python3 を利用できない"
+    return 1
+  fi
+  if [ "$RR_CONTINUE_MODE" = "cmd" ]; then
+    out="$(cd "$root" && python3 -I "$ev_py" check-continue-cmd --cmd "$RR_CONTINUE_CMD" --cwd "$caller_cwd" 2>&1)" || rc=$?
+  elif [ "$RR_CONTINUE_MODE" = "argv" ]; then
+    if [ -z "$RR_CONTINUE_PATH" ]; then
+      RR_CONTINUE_REJECT="親証跡パスが空"
+      return 1
+    fi
+    if [ -n "$RR_CONTINUE_BASE" ] && [ -n "$RR_CONTINUE_PERSPS" ]; then
+      out="$(cd "$root" && python3 -I "$ev_py" check-continue --file "$RR_CONTINUE_PATH" --cwd "$caller_cwd" --base "$RR_CONTINUE_BASE" --perspectives "$RR_CONTINUE_PERSPS" 2>&1)" || rc=$?
+    elif [ -n "$RR_CONTINUE_BASE" ]; then
+      out="$(cd "$root" && python3 -I "$ev_py" check-continue --file "$RR_CONTINUE_PATH" --cwd "$caller_cwd" --base "$RR_CONTINUE_BASE" 2>&1)" || rc=$?
+    elif [ -n "$RR_CONTINUE_PERSPS" ]; then
+      out="$(cd "$root" && python3 -I "$ev_py" check-continue --file "$RR_CONTINUE_PATH" --cwd "$caller_cwd" --perspectives "$RR_CONTINUE_PERSPS" 2>&1)" || rc=$?
+    else
+      out="$(cd "$root" && python3 -I "$ev_py" check-continue --file "$RR_CONTINUE_PATH" --cwd "$caller_cwd" 2>&1)" || rc=$?
+    fi
+  else
+    RR_CONTINUE_REJECT="継続証跡が指定されていない"
+    return 1
+  fi
+  first_line="${out%%"$nl"*}"
+  first_line="${first_line%$'\r'}"
+  if [ "$rc" -ne 0 ]; then
+    first_line="${first_line#ERROR: review evidence: }"
+    RR_CONTINUE_REJECT="${first_line:-check-continue failed (rc=${rc})}"
+    return 1
+  fi
+  case "$first_line" in
+    converged | verify-warning)
+      RR_CONTINUE_VERDICT="$first_line"
+      return 0
+      ;;
+    *)
+      RR_CONTINUE_REJECT="unexpected check-continue output: ${first_line}"
+      return 1
+      ;;
+  esac
+}
+
+# 実効 Warning > 0 の親証跡に対する収束確認（verify-warning）は、現在系列につき 1 HEAD に限る。
+# 記録は <git common dir>/ff-review-rounds/<ブランチの鍵>.cont（*.tsv 集計へ混ぜない）。
+# 通す場合は rc 0（新規 HEAD なら RR_PENDING_* へ記録先を張る）。上限到達・読取不可は rc 1。
+rr_cont_check_and_arm() { # <repo root> <cont file> <head>
+  local root="$1" cont_file="$2" head="$3"
+  local saved_heads="$RR_HEADS" saved_count="$RR_COUNT" saved_dropped="$RR_DROPPED" h=""
+  if [ -L "$cont_file" ]; then
+    RR_CONTINUE_REJECT="継続検証の記録が symlink のため免除不可"
+    return 1
+  fi
+  if [ -e "$cont_file" ]; then
+    if ! rr_read "$cont_file"; then
+      RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
+      RR_CONTINUE_REJECT="継続検証の記録を読めないため免除不可"
+      return 1
+    fi
+    while IFS= read -r h; do
+      if [ "$h" = "$head" ]; then
+        RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
+        return 0
+      fi
+    done <<EOF
+$RR_HEADS
+EOF
+    rr_filter_lineage "$root" "$head"
+    if [ "$RR_COUNT" -ge 1 ]; then
+      RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
+      RR_CONTINUE_REJECT="未解消の Warning を残したままの再継続は 1 HEAD まで（既に検証済み HEAD あり）"
+      return 1
+    fi
+  fi
+  RR_HEADS="$saved_heads"; RR_COUNT="$saved_count"; RR_DROPPED="$saved_dropped"
+  RR_PENDING_FILE="$cont_file"
+  RR_PENDING_ROUND=1
+  RR_PENDING_HEAD="$head"
+  return 0
+}
+
 # 判定の本体。起動であることは呼び出し側が確かめてある。RR_VERDICT / RR_NOTE / RR_REASON と、
 # 通すときに記録する内容（RR_PENDING_*）を設定する。記録そのものは ff_review_round_commit。
 rr_judge() { # <repo root>
@@ -402,6 +604,7 @@ rr_judge() { # <repo root>
     rr_warn "HEAD を読めないため巡を数えられません。判定不能として通します（ブランチ ${branch}）。"
     return 0
   fi
+  short="$(printf '%s' "$head" | cut -c1-12)"
   key="$(rr_sanitize "$branch")"
   dir="$(rr_store_dir "$root")" || dir=""
   if [ -z "$key" ] || [ -z "$dir" ] || [ -L "$dir" ] || ! mkdir -p "$dir" 2>/dev/null || [ -L "$dir" ] || [ ! -d "$dir" ]; then
@@ -409,7 +612,6 @@ rr_judge() { # <repo root>
     return 0
   fi
   file="${dir}/${key}.tsv"
-  short="$(printf '%s' "$head" | cut -c1-12)"
   if [ ! -e "$file" ] && [ ! -L "$file" ]; then
     RR_PENDING_FILE="$file"
     RR_PENDING_ROUND=1
@@ -434,6 +636,19 @@ EOF
     RR_PENDING_HEAD="$head"
     return 0
   fi
+  if [ -n "$RR_CONTINUE_MODE" ]; then
+    if rr_verify_converged_continuations "$root"; then
+      if [ "$RR_CONTINUE_VERDICT" = "converged" ]; then
+        rr_warn "収束済み証跡からの継続再レビュー（--continue-review）のため、巡回上限のカウント対象外として通します（ブランチ ${branch} / HEAD ${short}）。"
+        return 0
+      elif [ "$RR_CONTINUE_VERDICT" = "verify-warning" ]; then
+        if rr_cont_check_and_arm "$root" "${file%.tsv}.cont" "$head"; then
+          rr_warn "収束確認の継続再レビュー（--continue-review）のため、1 HEAD に限り巡回上限から除外して通します（ブランチ ${branch} / HEAD ${short}）。"
+          return 0
+        fi
+      fi
+    fi
+  fi
   rounds_list=""
   k=0
   while IFS= read -r h; do
@@ -452,6 +667,7 @@ EOF
 ${rounds_list}  今回の起動: HEAD ${short}
 ${dropped:+  数えていない記録: ${dropped}
 }${residual:+  残件: ${residual}
+}${RR_CONTINUE_REJECT:+  継続証跡の免除不可: ${RR_CONTINUE_REJECT}
 }残件はこれ以上の巡で拾わず、/out-of-scope-issue の bundle 統合へ流してください（判定順は YAGNI → 同 PR でインライン修正 → 既存の open bundle へ追記 → bundle 単位で新規起票）。未解消の Critical / Warning がある間はマージしません（解消は修正か記録付き棄却。${limit} 巡目の fix の確認は親の直読と対象 suite の再実行で行い、結果を PR 本文へ残す）。
 通す前に元 Issue の AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し、根拠を欠く指摘は記録付き棄却、スコープ外と確認した指摘は別 Issue 化、修正義務が残る連鎖は上位手段・設計見直しへ切り替えて収束させてください。
 方針転換などでこの 1 巡だけ通す必要がある場合（通した巡も記録されるので、次の巡でまた止まります）:
@@ -517,6 +733,19 @@ rr_reset() {
   RR_PENDING_FILE=""
   RR_PENDING_ROUND=""
   RR_PENDING_HEAD=""
+  RR_CONTINUE_MODE=""
+  RR_CONTINUE_CMD=""
+  RR_CONTINUE_PATH=""
+  RR_CONTINUE_BASE=""
+  RR_CONTINUE_PERSPS=""
+  RR_CONTINUE_PARSE_ERR=""
+  RR_CONTINUE_VERDICT=""
+  RR_CONTINUE_REJECT=""
+  RR_CALLER_CWD=""
+  RR_SEG_CONTINUE=""
+  RR_SEG_BASE=""
+  RR_SEG_PERSPS=""
+  RR_SEG_CONTINUE_ERR=""
 }
 
 # hook の入口。rc 1 = この呼び出しはレビューの起動ではない（何もしない）。rc 0 = 判定した
@@ -532,6 +761,7 @@ ff_review_round_gate() { # <agent|bash>
     bash)
       cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // ""' 2>/dev/null)"
       [ -n "$cmd" ] || return 1
+      RR_CALLER_CWD="$(printf '%s' "$input" | jq -r '.cwd // ""' 2>/dev/null)"
       rr_bash_is_launch "$cmd" || return 1
       ;;
     *) return 1 ;;
@@ -548,9 +778,17 @@ ff_review_round_script_gate() { # <引数...>
   rr_reset
   limit="$(rr_limit)"
   [ "$limit" -eq 0 ] && return 0
-  rr_args_are_launch "$@" || return 0
+  rr_args_are_launch --raw "$@" || return 0
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -n "$root" ] || return 0
+  RR_CALLER_CWD="$PWD"
+  if [ -n "$RR_SEG_CONTINUE" ] || [ -n "$RR_SEG_CONTINUE_ERR" ]; then
+    RR_CONTINUE_MODE="argv"
+    RR_CONTINUE_PATH="$RR_SEG_CONTINUE"
+    RR_CONTINUE_BASE="$RR_SEG_BASE"
+    RR_CONTINUE_PERSPS="$RR_SEG_PERSPS"
+    RR_CONTINUE_PARSE_ERR="$RR_SEG_CONTINUE_ERR"
+  fi
   RR_ACK=0
   [ "${FF_REVIEW_ROUND_ACK:-}" = "1" ] && RR_ACK=1
   rr_judge "$root"

@@ -67,7 +67,7 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 | case 9 | （疑似 suite なし） | `merge-cleanup/verify.sh` が行頭 `○ skip` マーカーを今も出力する（契約の両端の drift 検出） |
 | case 10 | （全 `tests/**/*.sh` の静的監査） | 非コメント行のパイプ入力に `grep -q*` が再混入していないこと |
 | case 11 | （tracked shell の静的監査 + `tests/lib/mbcs-guard.sh`） | `$VAR` 直後マルチバイト展開の再混入が無いこと。検出器 self-test 付き。fail-closed 経路の自動回帰は別 suite `mbcs-guard-failclosed`（Issue #312）。SKILL.md bash ブロック側の MBCS は `skill-bash-blocks`（Issue #311） |
-| case 12 | （`tests/*/verify.sh` の `trap ... EXIT` 静的監査 + `fixtures/exit-guard/bare-trap.sh`） | 途中死した suite を素の `trap 'rm -rf ...' EXIT` で握り潰す形が無いこと。検出器自体が fixture へ効くことも確認する |
+| case 12 | （`tests/*/verify.sh` の `trap ... EXIT` 静的監査 + `tests/repository-test-contracts/fixtures/exit-guard/bare-trap.sh`） | 途中死した suite を素の `trap 'rm -rf ...' EXIT` で握り潰す形が無いこと。検出器自体が fixture へ効くことも確認する |
 | case 13 | （run-all.sh の登録照合。一時複製 tree で実測） | 既定 suite 一覧に登録漏れが無いこと。登録照合が必須名簿の件数も報告すること。高速モード指定下でも照合は除外前の全一覧へ掛かること。未登録 suite を 1 本足すと非 0 で名指しされ（AC3）、随伴先文書 `docs/04-quality/TESTING.md` のパス・節名「新規 suite 追加の随伴先」も案内に含む |
 | case 14 | （run-all.sh の登録照合を `FF_RUN_ALL_CHECK_REGISTRATION=1` で実行 + `REQUIRED_SUITES` 配線の静的監査） | 必須名簿が定義され、**実体（各 verify.sh の suite 全体 skip 経路と `run-all-required:` 宣言）から導出した必須集合と双方向で一致**すること。両方向の失敗経路が実装に在ること。skip が終了コード判定（`REQUIRED_SKIPPED`）へ配線されていること。走査の失敗と理由を欠く宣言が fail-closed であること。導出述語の正負の対照（単一引用符・`printf` の行頭 skip は拾い、アサート行の期待値文字列とインデント付き部分 skip は拾わない。理由なしの宣言は `bad` として印が付く。本文付きの `# 空振り検出:` は `probe`、本文なしは `bad`）を `FF_RUN_ALL_DUMP_DECLARATIONS=1` の probe tree で実測する。名簿の 17 名ハードコード・ミラーは逆向き導出の導入で削除した |
 | case 14b | （宣言ダンプから起こした複製木 + 合成した犠牲 suite `miss-probe-victim` の名簿・stub を崩して登録照合） | 空振り検出の宣言（`MISS_PROBE_BASELINE` に無い suite は本文付きの `# 空振り検出:` がヘッダに必須）: 名簿外で宣言なしは赤で名指し + 正本（`docs/04-quality/TESTING.md`「針が当たらない入力の既定」）の案内、ヘッダに宣言を足せば通り免除名簿の件数が 1 減る、ヘッダの外の宣言は数えず置き場所を案内、宣言済み suite の名簿残留は赤、名簿の実在しない名前は赤、本文なしの宣言は赤、名簿を空にしても宣言の無い suite は**全件**名指しされる（集合が空で緑へ倒れない。先頭 1 件で打ち切る退行も赤）、名簿が空で全 suite 宣言済みの終端状態は通り 1 本落とすとその suite だけ名指し。犠牲 suite は複製木内で合成するので実体の名簿が空でも成立する |
@@ -87,7 +87,7 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 | case 38 | normal-probe, unlisted-required-probe（`SCRIPTS` へ登録済み・`REQUIRED_SUITES` は normal-probe のみ掲載の一時複製 run-all.sh） | SCRIPTS へ登録済みだが他の随伴先（`REQUIRED_SUITES`）に触れていない suite を逆向き導出で名指しし、随伴先文書 `docs/04-quality/TESTING.md` のパス・節名も案内する（AC2）。名指しと案内文言の3点だけでは登録漏れ分岐（case 13）と見分けが付かないため、未掲載分岐固有の文言 `REQUIRED_SUITES に載っていない必須 suite` を含み、登録漏れ分岐固有の文言 `未登録の suite があります` を含まないことまで縛る |
 | case 41 | mcp-guard-probe, mcp-guard-required-probe（隔離した一時 git リポジトリ内の複製ランナー + `FF_RUN_ALL_MCP_DIR` で差し替えた判定対象） | 同梱 MCP の依存が揃っていない既定一覧を「環境の未整備」として起動前に止める。停止は終了コード **3**（suite 失敗の 1 と区別できる）で、suite を 1 つも実行せず鮮度記録も書かない。述語は `mcp/package.json` が在るのに `node_modules/.bin/esbuild` が実行可能でないこと — 入れる先が無い checkout では止めず、`node_modules` が在るだけの不完全な install では止める。オプトアウト `FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS=1` は従来どおり走らせ、末尾の案内行と必須 skip の再現コマンド前置を残す。解釈できない値は 1 行警告のうえガード有効。判定対象を上書きした回は 1 行名乗る |
 | case 42 | stale, stale-indented, stale-green, fail, pass, partial-skip | base の鮮度が原因の赤を `✗ failed:` とは別行（`✗ stale`）で名指しし、復旧手段（merge / rebase）と「取り込んでも赤なら変更起因」を出す。**赤であることと終了コードは変えない**（skip へ倒すのは fail-open）。行頭マーカーだけを拾い、インデント付き引用・鮮度と無関係な赤・緑では出さない。緑 + マーカー（判定を諦めた形）は passed に数えつつ fail-loud する。並列経路（`RUN_JOBS=2`）でも同じ分類が効く |
-| case 35 | （tracked shell・SKILL.md・docs-template の静的監査 + `tests/lib/exit-code-guard.sh`。`cases/exit-code-guard.sh`） | 出力整形フィルタ（head / tail / less / more / cat / tee / wc、`sudo` / `command` / `env` / `VAR=` の前置き 1 段を含む）で終わるパイプラインの直後で `$?` を読む形（代入・`echo` のほか `if [ $? -ne 0 ]` などの制御構文、コメント行を跨いだ次の行も）と、zsh では機能しない `PIPESTATUS` 参照が無いこと、ゲート起動（`run-all.sh`）の終了コードを運ばない終端（セミコロン・`\|\|`・単独 `&`・パイプ。`{ }` / `( )` のグループ実行と環境代入・ラッパ前置きの終端も含む）が無いこと。論理行をまたぐ持ち越し（`gate-exit-dropped`）は同じ行の「上書き → 参照」を区間の実行順に判定し、閉じない引用符が単位の終端まで続いても末尾の行を個別に解析する。検出器 self-test 付き（誤検出しない形・Markdown フェンスの走査境界も含む） |
+| case 35 | （tracked shell・SKILL.md・docs-template の静的監査 + `tests/lib/exit-code-guard.sh`。`../repository-test-contracts/cases/exit-code-guard.sh`） | 出力整形フィルタ（head / tail / less / more / cat / tee / wc、`sudo` / `command` / `env` / `VAR=` の前置き 1 段を含む）で終わるパイプラインの直後で `$?` を読む形（代入・`echo` のほか `if [ $? -ne 0 ]` などの制御構文、コメント行を跨いだ次の行も）と、zsh では機能しない `PIPESTATUS` 参照が無いこと、ゲート起動（`run-all.sh`）の終了コードを運ばない終端（セミコロン・`\|\|`・単独 `&`・パイプ。`{ }` / `( )` のグループ実行と環境代入・ラッパ前置きの終端も含む）が無いこと。論理行をまたぐ持ち越し（`gate-exit-dropped`）は同じ行の「上書き → 参照」を区間の実行順に判定し、閉じない引用符が単位の終端まで続いても末尾の行を個別に解析する。検出器 self-test 付き（誤検出しない形・Markdown フェンスの走査境界も含む） |
 | case 47 | chg-docs-probe, chg-script-probe, chg-required-probe, chg-tree-probe（隔離した一時リポジトリの `plugins/ff` に置いた複製ランナー。`cases/changed-selection.sh`） | 変更ベースの選択（`FF_RUN_ALL_CHANGED`。ADR-062 / ADR-094）: 参照されたファイルの変更でそれを参照する suite だけを選んで根拠を出す／交差 0 件は登録照合だけで `suites: selected=0`／suite 自身のディレクトリ・改名元でも選ぶ／プラグインルートを参照する suite は配下のすべての変更で選ぶ／契約面の名簿（run-all.sh の 2 配列）の全要素と解決できない base は全件へ倒して理由を出す／FULL・FAST・明示引数との同時指定は矛盾警告、`0` と空値は未設定と同じ／参照を削った suite は選ばれず、参照 0 本の suite は常に選ぶ／選択の指定を suite へ継承しない／記録は `STATUS=partial` / `MODE=changed` で、実行基盤の契約面に非該当かつ skip 0 件の pass 時のみ解決済み base SHA を `COVERS_DIFF` に残し（skip 混入・全件フォールバック時は空）、`check-merge-freshness.sh --base` 一致時のみ `DIFF_COVERED=yes` となる。文書契約面（配布テンプレート配下の文書・root の 2 入口）だけの変更は全件へ倒さず、字面の交差に文書横断 suite の束を足して `COVERS_DIFF` を残す（47-M。束の suite が交差でも選ばれる回と束が 2 要素以上の回は 47-Q）。実行基盤の契約面との同時変更（47-N）、配布テンプレート配下の文書でないファイル（47-R）、束が登録一覧と 1 対 1 に対応しない回（47-O）は全件へ倒す。実物の束の登録と 2 種類の名簿の所属は 47-P が固定する。このランナーからは常に suite ごと skip する suite（公開検査）は、選択の条件に当たっても選択に入れず、外したことを名乗る（47-S。fixture は実行ビットを付けない `public-layout` で、明示起動の指定がある回は選択に残る。名簿と suite 側の分岐の対応は 47-P）（ADR-095）／契約面に触れて自動で全件へ倒れた回は全件モードの用途の注意を出さない（47-N）／鮮度だけの赤・必須 suite の skip で終わった回の回し直しの案内は、全件の前置ではなく同じ `FF_RUN_ALL_CHANGED` の指定を写す（47-T / 47-U。Issue `#3004`）／依存を宣言した suite は宣言のパターンに一致する変更でだけ選ばれ、字面の照合をやめる（47-V）／ランナー自身の変更は全件へ倒さず、自己検証 suite（fixture の `run-all`）を必ず選ぶ（47-W）／共有 lib の変更は、その名前に推移的に触れる suite を選び、根拠に `を名指す` を出す（47-X。推移の 2 段目は利用側の suite 自身の変更として出る）／`tests/lib/` のシェル以外のファイルの変更は全件へ倒し、`CHANGED_FULL_PLUGIN_NONSHELL_DIRS` を名指す（47-Z）／試算モード（`FF_RUN_ALL_SELECT_ONLY=1` と `FF_RUN_ALL_CHANGED_FILES_FROM`）は選択だけを `select-only:` 行で出して suite を回さず記録もしない。変更一覧の注入だけの回は全件へ倒す（47-Y）。導出は `tests/changed-select/select.sh` へ委譲し、実行基盤の契約面からランナー自身と `tests/lib/` を外して `tests/changed-select/` を足した（47-P。ADR-096 / Issue `#3006`） |
 | case 49 | （複製ランナーと起動 sentinel、実体の検査専用モード・resource） | 非空の `FF_DEV_TOOLKIT_ROOT` を継承した既定・明示実行は rc 3 で suite 未起動。値を表示せず変数名と解除方法を案内し、未設定・空値・検査専用モード・resource 単体は維持する。診断を除去した変異で停止検査が赤になる |
 | case 50 | slow-a〜d（`FF_RUN_ALL_JOBS=2` と probe の rendezvous、`FF_RUN_ALL_ELAPSED_RECORD` で記録を与える）／slow-a + fail（50-K）／複製ランナーの一時リポジトリとその worktree（50-J） | 並列実行は前回の経過秒の長い順（数値で比べ、同順位は登録順）に起動し、記録に無い suite を先に起動する。見出し・elapsed-sec は登録順のまま。実行後は今回 pass した suite の経過秒で記録を書き直し、前回の記録が読めた回は走らなかった suite の行を残す（赤の suite の秒数は載せない）。記録が無い・空・1 行でも崩れている・ディレクトリの回は登録順と理由を出す（崩れた記録は捨てて今回の分だけで書き直し、ディレクトリの中へは書かない）。記録を与えない明示引数・逐次・入れ子の実行は並べ替えず、記録も書き換えない。記録を書けない回（塞がれた置き場・書けない既存ディレクトリ）も rc=0 で、シェルのエラー文を出さない。既定一覧は `<git common dir>/ff-dev-toolkit/run-all-elapsed.tsv` を絶対パスで名指しし、別 worktree からも同じ記録で並べ替える。起動順は probe ログの最初の 2 本の集合で読む（同時に起動した 2 本の前後は比べない） |
@@ -96,9 +96,13 @@ ADR-031）で **除外により実行対象が 0 件になった場合も 1** �
 | case 56 | 一時 git 設定（`user.*` + `*~` を含む `core.excludesfile`）と疑似 suite 3 本（`cases/git-env-isolation.sh`。明示引数で `FF_RUN_ALL_JOBS=1` と `=2`） | `tests/lib/git-isolated.gitconfig`（`user.useConfigOnly=true`）による suite 環境隔離: グローバル作者情報と `GIT_AUTHOR_*` がある環境でも無い環境でも、作者無し fixture の `git commit` が同じ赤になり、作者あり fixture は緑、`core.excludesfile`（`*~`）が `git check-ignore "~/app.txt"` へ漏れないことを逐次・並列で実測する。隔離を外す変異で作者無し commit の緑化と excludesfile 漏れが観測されることも実測する |
 | case 57 | （run-all.sh から取り出した並走検出の関数 + 合成したプロセス一覧を返す ps の stub、実プロセスの孤児と子。`cases/unit-isolation.sh`） | 自己検証とゲート間の排他の境界（ADR-095）: 自己検証（`tests/run-all/verify.sh`）が fixture へ起動した run-all.sh は並走に数えず、自己検証を suite として抱えるゲート自身は数える。作業ディレクトリからの起動や `-c` の文字列など、自己検証として読めない形の子は従来どおり数える。この suite が使う ps は、系譜の外のプロセス（孤児）を全列挙へ出さず、子は出す。ランナーと待機 lib が全プロセスを列挙する起動形が、その ps の絞る形から外れていないことも実装から拾って突き合わせる（57-F） |
 | case 58 | tg-probe, tg-required-probe（一時領域内・`/tmp`・一時領域外の隔離リポジトリと symlink。`cases/tmpdir-root-guard.sh`） | リポジトリルートが一時領域（`$TMPDIR`・`/tmp`・`/private/tmp`・`/var/tmp`・`/private/var/tmp`、symlink 経由の物理パス・末尾 `/`・APFS 大文字小文字非区別 `-ef` 同一性を含む）の配下にある既定一覧・`FF_RUN_ALL_CHANGED`・`FF_RUN_ALL_FULL=1` 起動を起動直後に **rc=3** で停止し、suite 未実行・`gate-record` 非生成・理由と配置/モード/変更ベースを反映した一時領域外 worktree 作成手順（`finish.sh clean-gate`・手動例・`precheck --gate-record` 保持注意）を案内する（Issue `#3070`）。一時領域外の通常リポジトリ・兄弟接頭辞ディレクトリ・明示引数・検査専用モード（試算モード `FF_RUN_ALL_SELECT_ONLY=1` 含む）・オプトアウト `FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1` は正常通過し、不正値は警告のうえ fail-closed、dirty ガードより先に停止し、子 suite へ `FF_RUN_ALL_ALLOW_TMPDIR_ROOT` を継承しない。判定無効化・物理パス/同一性外し・unset 外しの 3 変異対照を常時実測 |
+| case 59 | ok-probe, req-probe, changelog-fragments, shared-version-convergence（隔離 bare origin + work/writer クローン + 待機ログ同期待機。`cases/wait-base-freshness.sh`） | `FF_RUN_ALL_WAIT=1` で先行処理を待機して明けた（`GATE_DID_WAIT=1`）時点で、`FF_RUN_ALL_CHANGED` 指定時または鮮度検査 suite（`FRESHNESS_SUITES`）を含む場合に比較対象 base を `remote.<remote>.fetch` 逆引き refspec で非対話 fetch（`--no-tags --no-write-fetch-head`）して `git merge-base --is-ancestor` を照合し、base が `HEAD` より先行していれば suite を 1 つも実行せず・既存 `gate-record` と `FETCH_HEAD` を汚さず・待機マーカーを掃除して **rc=1** で鮮度停止し、クォート済み `git merge` / `git rebase` と元モード維持の再実行コマンドを案内する（Issue `#3041`）。非先行通過（59-C / C2）、`GATE_DID_WAIT=0` の無通信・既存経路維持（59-D1 / D2）、CI（`GITHUB_ACTIONS=true`）の非 fetch 照合（59-E1 / E2）、オフライン fetch 失敗の userinfo 秘匿警告と既存ローカル参照フォールバック（59-F1 / F2）、非鮮度明示引数 / `FF_RELEASE_GATE_HEAD` 除外・祖先 base 前進再評価・非既定 base ref（59-G1〜G4）、同名別パス非誤判定・解決後重複排除と完全修飾案内・カスタム refspec 逆引き・シェルメタ文字クォートと revspec 非 fetch・複数 base 同時先行・固定 SHA 保持・祖先 base 前進後の再選択判定（59-H1〜H7）、および実体集合照合（59-0）と 3 変異対照（59-M1〜M3）を常時実測 |
 
 ケース番号には欠番があります。Issue #1022 でランナー契約の核心 4 領域（集計 / skip 判定 / fail-closed 経路 /
 選択モード）へ絞り、同じ検出対象を別の疑似 suite で二重に踏んでいたケースを**検出力単位で統合**したためです。
+
+横断走査の case 10・11・12・15・35・36・43・44・46 と集約 hook の実登録検査は、
+`tests/repository-test-contracts/verify.sh` で実行します。case 番号は維持しています。
 削除したケースの検出対象はすべて残るケースが引き継いでいます（対応表は PR #1219（Issue #1022）の本文）。番号は履歴の
 追跡性のため振り直していません。
 
@@ -129,7 +133,7 @@ case 10 は Issue #150 の再混入ガードです。ファイルを直接読む
 
 case 12 は振る舞いでなく**構造**で固定します。`trap 'rm -rf ...' EXIT` は途中死の終了コードを握り潰しますが、
 その挙動は Bash の版で揺れるため実行結果では回帰ガードになりません（実測では 23 suite 中 20 本が偽の緑）。
-検出器自体が効くことは `fixtures/exit-guard/bare-trap.sh` を同じ静的条件へ通して別途確かめています。
+検出器自体が効くことは `tests/repository-test-contracts/fixtures/exit-guard/bare-trap.sh` を同じ静的条件へ通して別途確かめています。
 
 case 29 は Issue #885 の再現です。bash はスクリプトを一括で読まず実行しながら読み進めるため、走行中の
 自己書き換えはサマリー行を一切出さないまま exit 0 で終わり、「静かに終わった緑」として観測されました。
@@ -144,16 +148,19 @@ tests/run-all/
 ├── verify.sh                        # ランナーの挙動検証の入口（環境分離・共有ヘルパ・case 52・cases の
 │                                    #   読み込み一覧。case 番号は欠番ありで、履歴の追跡性のため振り直さない）
 ├── cases/                           # 検査本体（Issue `#2696` で機能別に分割。tests/lib/suite-cases.sh で読む）
-│   ├── accounting.sh                # case 1〜10: 集計・skip 判定と再混入ガード
+│   ├── accounting.sh                # case 1〜9: 集計・skip 判定
 │   ├── registration.sh              # case 13・14・14b: 既定 suite 一覧の登録照合と必須名簿
-│   ├── reintroduction-guards.sh     # case 15・12・11・44・35: 再混入ガードと hook の stdin drain
 │   ├── fast-mode.sh                 # case 16〜29: 高速モードの除外と既定一覧
 │   ├── parallel.sh                  # case 30・32・34・36: 並列実行と一時領域の検査
-│   ├── startup-guards.sh            # case 37・38・39・41・42・54・55・56・58: 起動ガード・鮮度の分類・並走の早期停止と自動待機（58 は tmpdir-root-guard.sh）
+│   ├── startup-guards.sh            # case 37・38・39・41: 起動ガード
+│   ├── startup-staleness-and-concurrency.sh # case 42・54: 鮮度の分類と並走の早期停止
+│   ├── startup-wait*.sh             # case 55: 自動待機と待機明けの再評価
+│   ├── wait-base-freshness.sh       # case 59: 待機明け base 先行の鮮度停止と変異実測
+│   ├── startup-output-and-root.sh   # case 56・58: 出力と配置の起動契約
 │   ├── unit-isolation.sh            # case 57: 自己検証とゲート間の排他の境界
-│   ├── cross-repo-scans.sh          # case 43・45・46・47: 横断走査と変更ベースの部分ゲート
+│   ├── elapsed-and-selection.sh     # case 45・47: 経過秒と変更ベースの部分ゲート
 │   ├── execution-contracts.sh       # case 48〜51・53: 境界の継承・起動順・再実行コマンド
-│   └── exit-code-guard.sh ほか 5 本  # 上の cases の中から読む（case 35・47・53・56・58）
+│   └── その他の cases              # 上の cases の中から読む（case 47・53・56・58）
 └── fixtures/
     ├── pass/verify.sh               # 常に成功（後続実行の目印を出力）
     ├── fail/verify.sh               # 常に失敗（stderr へ診断を出力）
@@ -174,7 +181,6 @@ tests/run-all/
     ├── orphan-selftest/verify.sh    # 対になる本体 suite を持たない `-selftest`（除外しない側。
     │                                #   `fixtures/orphan/` を作ると検査が裏返るので作らないこと）
     ├── not-executable/verify.sh     # mode 644（実行ビットなしでコミット）
-    ├── exit-guard/bare-trap.sh      # 素の `trap 'rm -rf ...' EXIT`（case 12 の検出器 self-test 用対照）
     ├── kill-wrapper/verify.sh       # 並列ラッパー subshell を SIGKILL し、rc を残さず消える経路を作る
     └── slow-a/ … slow-d/verify.sh   # 2 秒かけて HEAD/TAIL 2 行を出す（並列実行の隣接・同時実行数・経過秒の検証用）
 ```
@@ -284,3 +290,4 @@ FF_RUN_ALL_FULL=1 bash plugins/ff-dev-toolkit/tests/run-all.sh
   | 緑 + 鮮度マーカーの fail-loud を外す | case 42（stale-green の回） |
   | サマリーの復旧手段（merge / rebase）を落とす | case 42 |
   | 一時領域ルートガードの判定を無効化する / 物理パス解決と `-ef` 照合を外す / `ff_suite_env_isolate` から `FF_RUN_ALL_ALLOW_TMPDIR_ROOT` の `unset` を外す | case 58-A / 58-C1 / 58-H2（自己変異は 58-I1 / 58-I2 / 58-I3） |
+  | 待機明け base 鮮度停止の判定を無効化する / ローカル経路の `git fetch` を外す / `ff_scripts_include_freshness_suite` を常時偽にする | case 59-A / 59-B（自己変異は 59-M1 / 59-M2 / 59-M3） |

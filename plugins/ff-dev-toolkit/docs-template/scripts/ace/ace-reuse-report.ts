@@ -26,6 +26,7 @@ import {
   isDirectExecution,
   parsePositiveIntEnv,
 } from "./check-category-size";
+import { selectChangelog, type HistoryScan } from "./changelog-layout";
 
 const EXIT_OK = 0;
 const EXIT_RUNTIME_ERROR = 1;
@@ -42,6 +43,11 @@ const WARN_PREFIX = "ace-reuse-report";
  * findRefineArchiveCandidates で helpful === 0 の積集合をさらに取る（ADR-033）。
  */
 export const DEFAULT_STALE_DAYS = 30;
+/**
+ * 休眠在庫（1 <= Helpful < 昇格閾値）の無活動日数閾値（ACE_HELPFUL_STALE_DAYS で上書き可）。
+ * 最終活動日（Date・非キュレーション git 参照・Changelog の Helpful +1 の最新）からの経過に適用する（ADR-098）。
+ */
+export const DEFAULT_HELPFUL_STALE_DAYS = 90;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** git log のレコード / フィールド区切り（コミット本文に現れない制御文字） */
@@ -361,6 +367,25 @@ export function computeReuseStats(
   return stats;
 }
 
+/** YYYY-MM-DD を厳密な実在カレンダー日（UTC 00:00:00）へ変換する。不正・欠損は null。 */
+export function parseIsoDateUtc(iso: string | null): Date | null {
+  if (iso === null || !/^\d{4}-\d{2}-\d{2}$/u.test(iso)) {
+    return null;
+  }
+  const [y, m, d] = iso.split("-").map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getUTCFullYear() !== y ||
+    date.getUTCMonth() !== m - 1 ||
+    date.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return date;
+}
+
+/** 既存 Helpful === 0 stale 枠用の経過日数算出（従来の Date パース挙動を維持）。 */
 function daysBetween(fromIso: string | null, to: Date): number | null {
   if (fromIso === null) {
     return null;
@@ -370,6 +395,154 @@ function daysBetween(fromIso: string | null, to: Date): number | null {
     return null;
   }
   return Math.floor((to.getTime() - from.getTime()) / MS_PER_DAY);
+}
+
+/** 休眠在庫（Helpful >= 1）用の厳密な暦日ベースの経過日数算出。非実在暦日は null。 */
+export function strictDaysBetween(fromIso: string | null, to: Date): number | null {
+  const from = parseIsoDateUtc(fromIso);
+  if (from === null) {
+    return null;
+  }
+  return Math.floor((to.getTime() - from.getTime()) / MS_PER_DAY);
+}
+
+const CHANGELOG_HELPFUL_MARKER_PATTERN = /\bHelpful\s*\+1\b/u;
+const CHANGELOG_CANONICAL_HELPFUL_TARGET = /^-\s+(.+?):\s*Helpful\s*\+1\b/u;
+const CHANGELOG_LEGACY_HELPFUL_TARGET = /^-\s+更新:\s*(.+?)\s+Helpful\s*\+1\b/u;
+const CHANGELOG_PREFIX_HELPFUL_TARGET = /^-\s+Helpful\s*\+1\s*:\s*(.+)$/u;
+const CHANGELOG_INLINE_HELPFUL_TARGET = new RegExp(
+  String.raw`\b(${ACE_ENTRY_ID_SOURCE})\b\s*の\s*Helpful\s*\+1\b`,
+  "gu",
+);
+
+/**
+ * Changelog の `Helpful +1` 行から「操作対象」の ACE ID だけを抽出する。
+ * 理由欄（全角・半角括弧内や `—` 以降）に参考として言及された別 ID は抽出しない。
+ */
+function extractHelpfulTargetIds(line: string): string[] {
+  const canonical = CHANGELOG_CANONICAL_HELPFUL_TARGET.exec(line);
+  if (canonical) {
+    return [...canonical[1].matchAll(ACE_ID_REFERENCE_PATTERN)].map((m) => m[0]);
+  }
+  const legacy = CHANGELOG_LEGACY_HELPFUL_TARGET.exec(line);
+  if (legacy) {
+    return [...legacy[1].matchAll(ACE_ID_REFERENCE_PATTERN)].map((m) => m[0]);
+  }
+  const prefixed = CHANGELOG_PREFIX_HELPFUL_TARGET.exec(line);
+  if (prefixed) {
+    const stripped = prefixed[1]
+      .replace(/（[^）]*）/gu, " ")
+      .replace(/\([^)]*\)/gu, " ")
+      .replace(/\s+—\s+.*$/u, " ");
+    return [...stripped.matchAll(ACE_ID_REFERENCE_PATTERN)].map((m) => m[0]);
+  }
+  return [...line.matchAll(CHANGELOG_INLINE_HELPFUL_TARGET)].map((m) => m[1]);
+}
+
+/**
+ * 走査済み Changelog（mask 済み）から、各 ACE ID の最新の `Helpful +1` 記録日を抽出する。
+ * - 日付を持たない版見出し（`### [Unreleased]` 等の未認識 `###` 見出しを含む）や実在しない暦日配下は採用しない
+ * - `#### 追加` / `#### 整理` 配下の散文や、理由欄の括弧内に言及された別 ID は対象外とする
+ */
+export function extractChangelogHelpfulDates(
+  scan: HistoryScan,
+  knownIds?: ReadonlySet<string>,
+): Map<string, string> {
+  const latestById = new Map<string, string>();
+  if (scan.kind !== "found") {
+    return latestById;
+  }
+  const headingByLine = new Map(scan.headings.map((heading) => [heading.line, heading]));
+  let currentDate: string | null = null;
+  let currentFormat: "canonical" | "legacy" | null = null;
+  let ignoreSubSection = false;
+
+  for (let index = scan.start; index < scan.end; index += 1) {
+    const heading = headingByLine.get(index);
+    if (heading) {
+      currentFormat = heading.format;
+      currentDate = heading.date && parseIsoDateUtc(heading.date) !== null ? heading.date : null;
+      ignoreSubSection = false;
+      continue;
+    }
+    const line = scan.lines[index] ?? "";
+    if (/^###[ \t]+/u.test(line) && currentFormat !== "legacy") {
+      // `### [Unreleased]` やプレリリース版・非正準 `###` 見出しで直前の版の日付を引き継がない
+      currentDate = null;
+      ignoreSubSection = false;
+      continue;
+    }
+    if (/^####[ \t]+/u.test(line)) {
+      ignoreSubSection = /^####[ \t]+(?:追加|整理)/u.test(line);
+      continue;
+    }
+    if (currentDate === null || ignoreSubSection) {
+      continue;
+    }
+    if (/^#{1,6}\s/u.test(line) || !CHANGELOG_HELPFUL_MARKER_PATTERN.test(line)) {
+      continue;
+    }
+    for (const id of extractHelpfulTargetIds(line)) {
+      if (knownIds !== undefined && !knownIds.has(id)) {
+        continue;
+      }
+      const prev = latestById.get(id);
+      if (prev === undefined || currentDate > prev) {
+        latestById.set(id, currentDate);
+      }
+    }
+  }
+  return latestById;
+}
+
+/**
+ * PLAYBOOK 本体または分割側 CHANGELOG（CHANGELOG.md / playbook/CHANGELOG.md）を
+ * sync-playbook-frontmatter と同じ規則（selectChangelog）で解決し、
+ * 各 ACE ID の最新 `Helpful +1` 記録日を返す。
+ * - Changelog 自体が無い、または `Helpful +1` 行が無い空スタブは空 Map を返す
+ * - 本体の `## Changelog` が壊れて版見出しを読めない（kind === "empty" && hasUnparsedRows）のに
+ *   `Helpful +1` 行を含む場合は fail-closed（例外送出）として誤った休眠判定を防ぐ
+ */
+export function collectChangelogHelpfulDates(
+  playbookPath: string,
+  reader?: KnowledgeReadBoundary,
+  knownIds?: ReadonlySet<string>,
+): Map<string, string> {
+  const selected = selectChangelog(playbookPath, reader);
+  if (selected.scan.kind !== "found") {
+    if (selected.scan.kind === "empty" && selected.scan.hasUnparsedRows) {
+      const hasHelpfulRow = selected.scan.lines
+        .slice(selected.scan.start, selected.scan.end)
+        .some((line) => !/^#{1,6}\s/u.test(line) && CHANGELOG_HELPFUL_MARKER_PATTERN.test(line));
+      if (hasHelpfulRow) {
+        throw new Error(
+          `Changelog の版見出しを読めません（Helpful +1 行があるため休眠在庫判定を中断します）: ${selected.path}`,
+        );
+      }
+    }
+    return new Map();
+  }
+  return extractChangelogHelpfulDates(selected.scan, knownIds);
+}
+
+/**
+ * エントリの最終活動日（Date・非キュレーション git 参照日・Changelog Helpful +1 記録日のうち最新）を返す。
+ * いずれも欠損または不正日付なら null。
+ */
+export function computeLastActivityDate(
+  entryDate: string | null,
+  lastGitRefDate: string | null,
+  lastChangelogHelpfulDate: string | null,
+): string | null {
+  let latest: string | null = null;
+  for (const candidate of [entryDate, lastGitRefDate, lastChangelogHelpfulDate]) {
+    if (candidate !== null && parseIsoDateUtc(candidate) !== null) {
+      if (latest === null || candidate > latest) {
+        latest = candidate;
+      }
+    }
+  }
+  return latest;
 }
 
 /**

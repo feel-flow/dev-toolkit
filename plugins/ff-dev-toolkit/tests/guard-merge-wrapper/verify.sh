@@ -3,11 +3,13 @@
 # 直接 gh pr merge / GitHub MCP merge_pull_request を実行前に止めてラッパー利用を案内する。
 # gh は stub で、ネットワークへ出ない。
 # 空振り検出: 隔離コピーへの変異（hooks.json Bash/MCP 登録削除・ff_merge_wrapper_judge allow 固定・404 二段判別 ff_mw_repo_readable 固定・stop-block.sh 削除）のいずれも陽性対照つきで検出する（2026-11-28 macOS / Bash 3.2 実測）。
+# 空振り検出: 集約入口が ASDD 無効時に子を起動せず空出力を返すと asdd-off-bash-runner-denies-other-repo が赤になる（macOS / Bash 3.2 実測）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET="$ROOT/hooks/guard-merge-wrapper.sh"
+BASH_RUNNER="$ROOT/hooks/run-bash-hooks.sh"
 
 # shellcheck source=../lib/adapter-env-isolation.sh
 . "$SCRIPT_DIR/../lib/adapter-env-isolation.sh"
@@ -159,11 +161,12 @@ reset_state() {
   mkdir -p "$FF_DEV_TOOLKIT_STATE_DIR"
 }
 
-run_bash() { # <cmd> [<cwd>] [<hook>]
+run_bash() { # <cmd> [<cwd>] [<hook> [<hook-arg>...]]
   local cmd="$1" cwd_arg="${2:-$outside}" hook="${3:-$TARGET}"
   RC=0
   OUT="$(jq -nc --arg c "$cmd" --arg d "$cwd_arg" \
-    '{tool_name:"Bash",hook_event_name:"PreToolUse",tool_input:{command:$c},cwd:$d}' | bash "$hook" 2>"$tmp/stderr")" || RC=$?
+    '{tool_name:"Bash",hook_event_name:"PreToolUse",tool_input:{command:$c},cwd:$d}' \
+    | (cd "$cwd_arg" && bash "$hook" "${@:4}") 2>"$tmp/stderr")" || RC=$?
   DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null || true)"
   REASON="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
   MESSAGE="$(printf '%s' "$OUT" | jq -r '.systemMessage // empty' 2>/dev/null || true)"
@@ -816,6 +819,26 @@ DECISION="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecision /
 REASON="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true)"
 assert_deny "asdd-off-still-denies-other-repo-bash" "scripts/merge-pr.sh"
 
+# 実際の集約入口を通し、ローカル専用の子を起動した場合は exit 2 で検出する。
+local_only_hook="$tmp/local-only.sh"
+printf '%s\n' 'exit 2' > "$local_only_hook"
+
+reset_state
+run_bash 'gh pr merge --repo acme/guarded 902 --squash' "$asdd_proj_a" "$BASH_RUNNER" "$local_only_hook" "$TARGET"
+assert_deny "asdd-off-bash-runner-denies-other-repo" "scripts/merge-pr.sh"
+
+reset_state
+run_bash 'gh pr merge 901 --squash' "$asdd_proj_a" "$BASH_RUNNER" "$local_only_hook" "$TARGET"
+assert_allow "asdd-off-bash-runner-allows-same-repo-and-skips-local-hook"
+
+ff_asdd_fixture "$asdd_proj_a" true
+reset_state
+run_bash 'gh pr merge 901 --squash' "$asdd_proj_a" "$BASH_RUNNER" "$TARGET"
+assert_deny "asdd-on-bash-runner-checks-same-repo" "scripts/self-merge.sh"
+run_bash 'git status' "$asdd_proj_a" "$BASH_RUNNER" "$local_only_hook" "$TARGET"
+[ "$RC" -eq 2 ] && ok "asdd-on-bash-runner-invokes-local-hook" || bad "asdd-on-bash-runner-invokes-local-hook rc=$RC"
+ff_asdd_fixture "$asdd_proj_a" false
+
 reset_state
 RC=0
 OUT="$(cd "$asdd_proj_a" && jq -nc --arg d "$asdd_proj_a" \
@@ -845,9 +868,9 @@ if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.
   jq -e '."ff-dev-toolkit".PreToolUse[] | select(.matcher | contains("merge_pull_request")) | .hooks[] | select(.command | contains("guard-merge-wrapper.sh"))' "$tmp/agy-hooks.json" >/dev/null \
     && ok "agy-sync:mcp" || bad "agy-sync:mcp"
 
-  agy_deny="$(jq -nc --arg c 'gh pr merge --repo acme/guarded 701 --squash' --arg d "$outside" \
+  agy_deny="$(jq -nc --arg c 'gh pr merge --repo acme/guarded 701 --squash' --arg d "$asdd_proj_a" \
     '{conversationId:"conv-mw",workspacePaths:[$d],cwd:$d,toolCall:{name:"run_command",args:{CommandLine:$c,WaitMsBeforeAsync:5000}}}' \
-    | bash -c "$agy_cmd")"
+    | (cd "$asdd_proj_a" && bash -c "$agy_cmd"))"
   if printf '%s' "$agy_deny" | jq -e '.decision == "deny" and ((.reason // "") | contains("scripts/merge-pr.sh") and contains("止めた層: ガード"))' >/dev/null 2>&1; then
     ok "agy-generated-cmd:run_command-deny"
   else
@@ -870,9 +893,10 @@ if jq -e '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.
     && ok "grok-sync:bash" || bad "grok-sync:bash"
   jq -e '.hooks.PreToolUse[] | select(.matcher | contains("merge_pull_request")) | .hooks[] | select(.command | contains("guard-merge-wrapper.sh"))' "$tmp/grok-hooks.json" >/dev/null \
     && ok "grok-sync:mcp" || bad "grok-sync:mcp"
-  grok_out="$(jq -nc --arg c 'gh pr merge --repo acme/guarded 703 --squash' --arg d "$outside" \
+  grok_cmd="$(jq -er '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[] | select(.command | contains("guard-merge-wrapper.sh")) | .command' "$tmp/grok-hooks.json")"
+  grok_out="$(jq -nc --arg c 'gh pr merge --repo acme/guarded 703 --squash' --arg d "$asdd_proj_a" \
     '{tool_name:"run_terminal_command",hook_event_name:"PreToolUse",tool_input:{command:$c},cwd:$d}' \
-    | CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/grok/hook-shim.sh" bash -c 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/guard-merge-wrapper.sh"')"
+    | (cd "$asdd_proj_a" && CLAUDE_PLUGIN_ROOT="$ROOT" bash -c "$grok_cmd"))"
   if printf '%s' "$grok_out" | jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | contains("scripts/merge-pr.sh"))' >/dev/null 2>&1; then
     ok "grok-shim:run_terminal_command-deny"
   else

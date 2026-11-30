@@ -56,7 +56,6 @@ tests/docs-frontmatter-repo-selftest/verify.sh	1
 tests/github-input-precheck/verify.sh	1
 tests/github-input/verify.sh	1
 tests/guard-exit-code/consumer-resource-cases.sh	1
-tests/guard-review-in-flight/verify.sh	1
 tests/guard-shell-save/verify.sh	1
 tests/jev-adapter/verify.sh	1
 tests/knowledge-lookup/read-boundary.sh	1

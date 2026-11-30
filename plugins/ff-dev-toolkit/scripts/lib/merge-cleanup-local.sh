@@ -214,18 +214,17 @@ $(cat "$DRY_EXTRA_GONE_LIST")"
   fi
 fi
 
-# dry-run の `git branch -d` 相当の判定に使う基準コミット。実行時の -d は
-# **base へ switch して pull した後の HEAD** に対してマージ済みかを見る。dry-run は
-# switch も pull もしないので、現在の HEAD を基準にすると実行時と判定が食い違う
-# （受け入れ条件「dry-run だけ判定が緩まない」に直接抵触する。緩む向きにも厳しくなる
-# 向きにもずれる）。実行時が使う base 相当の commit を明示的に基準にする:
-#   - switch なし掃除モード = 実行時も HEAD のままなので HEAD
-#   - それ以外 = base の先端。pull 後に最も近い origin/<base> を優先し、無ければ
-#     ローカルの <base>、どちらも解決できなければ HEAD へ落として理由を出す
+# dry-run の `git branch -d` 相当の判定基準コミット（実行時の HEAD に揃える）:
+#   - 通常の switch なし掃除モード = HEAD のまま
+#   - PR linked worktree の自動 detach 予定 = ls-remote で得た origin/<base> OID（未取得なら警告して代替）
+#   - それ以外 = origin/<base> → ローカル <base> → HEAD
 DRY_MERGED_BASE_REF=""
 if [ "$DRY_RUN" = "1" ]; then
-  if [ "$NO_SWITCH_MODE" = "1" ]; then
+  if [ "$NO_SWITCH_MODE" = "1" ] && [ "${IN_PR_WORKTREE_DETACHED:-0}" != "1" ]; then
     DRY_MERGED_BASE_REF="HEAD"
+  elif [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ] && [ -n "${IN_PR_WORKTREE_DRY_BASE_OID:-}" ] \
+    && git cat-file -e "${IN_PR_WORKTREE_DRY_BASE_OID}^{commit}" 2>/dev/null; then
+    DRY_MERGED_BASE_REF="$IN_PR_WORKTREE_DRY_BASE_OID"
   elif git rev-parse --verify --quiet "refs/remotes/origin/$PR_BASE" >/dev/null 2>&1; then
     DRY_MERGED_BASE_REF="refs/remotes/origin/$PR_BASE"
   elif git rev-parse --verify --quiet "refs/heads/$PR_BASE" >/dev/null 2>&1; then
@@ -233,6 +232,10 @@ if [ "$DRY_RUN" = "1" ]; then
   else
     DRY_MERGED_BASE_REF="HEAD"
     echo "⚠️ (dry-run) ${PR_BASE} の先端を解決できないため、'git branch -d' 相当の判定を現在の HEAD で行います（実行時の判定と食い違う可能性があります）。"
+  fi
+  if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ] && [ -n "${IN_PR_WORKTREE_DRY_BASE_OID:-}" ] \
+    && [ "$DRY_MERGED_BASE_REF" != "$IN_PR_WORKTREE_DRY_BASE_OID" ]; then
+    echo "⚠️ (dry-run) リモート origin/${PR_BASE} (${IN_PR_WORKTREE_DRY_BASE_OID}) はローカルに未取得のため、'git branch -d' 相当の判定は ${DRY_MERGED_BASE_REF} で代替します（実行時の fetch + detach 後と判定が異なる可能性があります）。"
   fi
   echo "ℹ️ (dry-run) [gone] ブランチの 'git branch -d' 相当の判定は ${DRY_MERGED_BASE_REF} を基準に行います（実行時に base へ switch / pull した後の HEAD に相当）。"
 fi
@@ -246,7 +249,10 @@ else
   # switch なし掃除モードでは呼び出し元のブランチが [gone] のこともある。checkout 中の
   # ブランチは git 自身が削除を拒否するが、失敗（PARTIAL）ではなく名指しのスキップにする
   CURRENT_BRANCH_STEP5="$(git branch --show-current)"
-  if [ "$DRY_RUN" = "1" ] && [ "$NO_SWITCH_MODE" != "1" ]; then
+  if [ "$DRY_RUN" = "1" ] && [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
+    # 実行時は Step 2.6 で origin/<base> へ detach 済みのため、元の PR head は checkout 中ではない
+    CURRENT_BRANCH_STEP5=""
+  elif [ "$DRY_RUN" = "1" ] && [ "$NO_SWITCH_MODE" != "1" ]; then
     # 実行時はこの時点で既に base へ switch している。現在の checkout を基準にすると、
     # 実行時には切り替わって削除できるブランチを「呼び出し元がチェックアウト中」として
     # 予告から落とすことになる（-d の判定基準を base 相当に寄せるのと同じ理由で、

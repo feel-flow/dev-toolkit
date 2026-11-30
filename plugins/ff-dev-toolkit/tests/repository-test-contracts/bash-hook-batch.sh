@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     def stub(name, body):
         path = temp / (name + '.sh')
         # 早期終了する子でも親は先に大入力を読み終えている必要がある。
-        path.write_text('#!/usr/bin/env bash\n' + body + '\n', newline='\n')
+        path.write_bytes(('#!/usr/bin/env bash\n' + body + '\n').encode('utf-8'))
         return path
 
     def output(name, value):
@@ -319,10 +319,9 @@ with tempfile.TemporaryDirectory(prefix='ff-batch-test-') as temp:
     unreadable = temp / 'unreadable-result'
     unreadable.mkdir()
     cat_fixture = unreadable / 'cat'
-    cat_fixture.write_text('#!/usr/bin/env bash\n'
-                           'case "${1##*/}" in rechecked.json) exit 1 ;; esac\n'
-                           'exec ' + shlex.quote(Path(actual_cat).as_posix()) + ' "$@"\n',
-                           newline='\n')
+    cat_fixture.write_bytes(('#!/usr/bin/env bash\n'
+                             'case "${1##*/}" in rechecked.json) exit 1 ;; esac\n'
+                             'exec ' + shlex.quote(Path(actual_cat).as_posix()) + ' "$@"\n').encode('utf-8'))
     cat_fixture.chmod(0o700)
     old_path = env['PATH']
     env['PATH'] = str(unreadable) + os.pathsep + old_path

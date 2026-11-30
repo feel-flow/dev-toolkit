@@ -537,7 +537,7 @@ BODY
   local real_head="$HEAD_OID"
   PR_FILES_JSON="$(jq -cn '[range(0;100) | {path: "decoy/\(.).txt"}]')"
   HEAD_OID="$(printf '%040d' 7)"
-  write_pr_json "Closes #${PRN}" '[]'
+  PR_HEAD_REF="feature/#7-unfetched" write_pr_json "Closes #${PRN}" '[]'
   HEAD_OID="$real_head"
   FF_POST_MERGE_TERMS="$terms" FF_POST_MERGE_PATHS='x.txt' STUB_ISSUE_BODY_FILE="$pm/hit.md" run_finish "$WORK" precheck 7
   if _ff_pm_undetermined_no_merge && has_text "$ERR" "変更ファイル"; then
@@ -552,8 +552,9 @@ BODY
   : >"$STUB_LOG"
   FF_POST_MERGE_TERMS="$terms" FF_POST_MERGE_PATHS="$paths" STUB_ISSUE_BODY_FILE="$pm/hit.md" run_finish "$WORK" precheck 7 --subject 'work' --body "Refs #${PRN}"
   if _ff_pm_passed && has_line "$OUT" "REFS=owner/repo#7" && has_line "$OUT" "POST_MERGE_GATE=no-closes" \
-    && ! has_line "$OUT" "POST_MERGE_HIT" && ! has_text "$(cat "$STUB_LOG")" "issue view"; then
-    ok "P3: Refs へ変えると Issue を読まず止めない（AC2）"
+    && ! has_line "$OUT" "POST_MERGE_HIT" && has_line "$OUT" "EFFORT_REPORT_MISSING_COUNT=0" \
+    && ! has_text "$(cat "$STUB_LOG")" "--json comments"; then
+    ok "P3: Refs へ変えると post-merge 検査を行わず止めない（AC2）"
   else
     bad "P3: Refs で止まっている（rc=${RC}）: ${OUT} / ${ERR}"
   fi

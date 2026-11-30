@@ -283,56 +283,145 @@ elif [ -z "$CURRENT_BRANCH_BEFORE" ]; then
   fi
 fi
 
-# ---- Step 2.6: 対象 PR の worktree を cwd にした起動の検出 --------------------
+# ---- Step 2.6: 対象 PR の worktree を cwd にした起動の処理（Issue `#3054`） ---
 #
-# マージ直後に PR の worktree のまま cleanup を呼ぶ動線がある。この cwd では
-# 本スクリプトの主目的が 2 つとも達成できない:
-#   - 掃除対象であるこの worktree 自身は、そこに立っている以上 Step 5 で削除できない
-#   - base を別の worktree（多くは main tree）が保持していれば、Step 3 が base を
-#     取り戻すにはその worktree を detached HEAD へ退避することになる（呼び出し元を
-#     優先して他方の checkout を崩す）。base を誰も保持していなければこちらは起きない
-#     ので、案内では実際に保持している worktree を見つけたときだけ言及する
-# 前者だけでも「気付きにくい未完了」に化けるため、破壊的処理へ入る前に止める。
-# 案内は main tree のパスが取れれば再実行コマンド、取れない構成（bare リポジトリ）
-# では原因と対処を出す。パスが取れないことを理由に素通しはしない。
+# マージ直後に PR の linked worktree のまま cleanup を呼ぶ動線がある。
+# ここで無条件に中断して main tree へ案内すると、他セッションの checkout に触れるか、
+# 呼び出し側が毎回手動で退避・再実行する往復が生じる。
+# 次の 3 条件をすべて満たすときは中断せず、この worktree を origin/<base> の
+# detached HEAD へ切り替えてから switch なし掃除モードへ進む（他 worktree の checkout
+# は変更せず、この worktree 自体は残し、PR head のリモート・ローカルブランチを掃除する）:
+#   1. PR が MERGED（Step 2 で検証済み）
+#   2. 作業ツリーが clean（Step 1 と同じ未コミット変更ガード判定、かつ status 警告なし）
+#   3. git fetch origin <base>（および git switch --detach）に成功
+# どれかを満たさないときは破壊的処理の前に中断し、main tree への cd ではなく、
+# 「この worktree で detach してから再実行する」コマンドを案内する。
 #
 # 検出は「cwd が linked worktree」かつ「その worktree が対象 PR の head を保持」に
-# 限る。linked worktree からの実行そのものは正当な運用で、
-#   - base でも PR head でもないブランチ = 切り替えを伴わない掃除モード（下記）
-#   - detached = switch なし掃除モード / base 保持 = 通常モード
-# はいずれも完走できる。ここを「linked worktree なら一律中断」へ広げると、
-# それらの経路まで巻き添えで止まる。
+# 限る（main worktree・別ブランチ・detached HEAD の linked worktree は対象外）。
 IN_PR_WORKTREE=0
-MAIN_WORKTREE=""
-PR_BASE_WORKTREE=""
-if [ "$CURRENT_BRANCH_BEFORE" = "$PR_HEAD" ] && is_linked_worktree; then
-  IN_PR_WORKTREE=1
-  # main tree のパスは「どこでやり直せばよいか」の案内にだけ使う。取れなくても
-  # （bare リポジトリの main レコードは cd 先にできない）中断は取り消さない。
-  # ここを素通しさせると、下の 2 つの未完了を黙ったまま破壊的処理へ進むことになる。
-  MAIN_WORKTREE="$(main_worktree_path || true)"
-  PR_BASE_WORKTREE="$(find_worktree_for_branch "$PR_BASE" || true)"
+IN_PR_WORKTREE_DETACHED=0
+IN_PR_WORKTREE_ORIG_BRANCH=""
+IN_PR_WORKTREE_DRY_BASE_OID=""
+if [ "$CURRENT_BRANCH_BEFORE" = "$PR_HEAD" ]; then
+  _mc_lwt_rc=0
+  is_linked_worktree || _mc_lwt_rc=$?
+  if [ "$_mc_lwt_rc" -eq 0 ]; then
+    IN_PR_WORKTREE=1
+  elif [ "$_mc_lwt_rc" -ne 1 ]; then
+    die "呼び出し元の worktree 構成を取得できません。cleanup を中断します。"
+  fi
 fi
-if [ "$IN_PR_WORKTREE" = "1" ]; then
-  echo "❌ 対象 PR のワークツリーを cwd にして実行しています: ${REPO_ROOT}"
-  echo "   このまま続けると、掃除対象であるこのワークツリー自身は削除できません。"
-  if [ -n "$PR_BASE_WORKTREE" ]; then
-    echo "   さらに base (${PR_BASE}) を別のワークツリー (${PR_BASE_WORKTREE}) が保持しているため、"
-    echo "   base へ復帰するにはそのワークツリーを detached HEAD へ退避することになります。"
+
+print_in_pr_worktree_detach_guidance() {
+  local action_prefix="${1:-この worktree で detach してから同じコマンドを再実行してください:}"
+  local rerun_cmd="bash $(ff_shell_quote "$(script_self_path)")"
+  local extra_wt=""
+  if [ "$DRY_RUN" = "1" ]; then
+    rerun_cmd="${rerun_cmd} --dry-run"
   fi
-  echo "   破壊的処理の前に中断します（リモートブランチ・ローカルブランチ・worktree は何も削除していません）。"
+  if [ -n "${github_input:-}" ]; then
+    rerun_cmd="${rerun_cmd} --github-input $(ff_shell_quote "$github_input")"
+  fi
+  if [ "${#EXTRA_WORKTREE_BRANCHES[@]}" -gt 0 ]; then
+    for extra_wt in "${EXTRA_WORKTREE_BRANCHES[@]}"; do
+      rerun_cmd="${rerun_cmd} --worktree-branch $(ff_shell_quote "$extra_wt")"
+    done
+  fi
+  rerun_cmd="${rerun_cmd} ${PR_NUM}"
   echo ""
-  if [ -n "$MAIN_WORKTREE" ]; then
-    echo "main tree で実行し直してください:"
-    # パスに空白等が含まれていてもそのまま貼って実行できるよう %q で引用する。
-    printf '  cd %q && bash %q %s\n' "$MAIN_WORKTREE" "$(script_self_path)" "$PR_NUM"
-  else
-    echo "別のワークツリーで実行し直してください（main tree のパスを特定できませんでした）:"
-    echo "  原因: cwd が対象 PR のブランチ (${PR_HEAD}) を保持するリンクされたワークツリーです。"
-    echo "  対処: bare リポジトリなど main tree が checkout を持たない構成のため、"
-    echo "        'git worktree list' で対象 PR のブランチを保持しない作業ツリーを選び、そこで実行してください。"
+  echo "$action_prefix"
+  if [ "$DRY_RUN" = "1" ]; then
+    printf '  %s\n' "$rerun_cmd"
+    echo "（手動で detach してから --dry-run で確認する場合）"
   fi
-  exit 1
+  printf '  git fetch origin %s && git switch --no-overwrite-ignore --detach %s && %s\n' \
+    "$(ff_shell_quote "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}")" \
+    "$(ff_shell_quote "refs/remotes/origin/${PR_BASE}")" \
+    "$rerun_cmd"
+}
+
+if [ "$IN_PR_WORKTREE" = "1" ]; then
+  if [ "$CALLER_DIRTY" = "1" ] || [ -n "$DIRTY_STATUS_STDERR" ]; then
+    if [ "$CALLER_DIRTY" = "1" ]; then
+      DIRTY_ALL_STATUS=""
+      DIRTY_PLANS_ONLY=0
+      if [ -z "$DIRTY_STATUS_STDERR" ] && DIRTY_ALL_STATUS="$(guarded_status_untracked_plans_only "")"; then
+        DIRTY_PLANS_ONLY=1
+      fi
+      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を cwd にして実行していますが、未コミットの変更があるため自動で detach できません: ${REPO_ROOT}"
+      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
+      if [ "$DIRTY_PLANS_ONLY" = "1" ]; then
+        printf '%s\n' "$DIRTY_ALL_STATUS"
+        echo ""
+        print_untracked_plans_cleanup_guidance "$DIRTY_ALL_STATUS"
+      else
+        printf '%s\n' "$DIRTY_STATUS"
+        echo ""
+        echo "勝手に git restore / git clean は実行しません。"
+        if [ -z "$IGNORE_RAW" ]; then
+          echo "常駐ツールが書き続けるパスなら FF_MERGE_CLEANUP_IGNORE_PATHS で対象外にできます。"
+        else
+          echo "現在の FF_MERGE_CLEANUP_IGNORE_PATHS: '${IGNORE_RAW}' — 上の変更はこの指定に一致していません。"
+        fi
+      fi
+      print_in_pr_worktree_detach_guidance "未コミット変更を片付けたあと、この worktree で detach してから同じコマンドを再実行してください:"
+    else
+      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を cwd にして実行していますが、git status に警告が出たため clean 確認ができず自動で detach できません: ${REPO_ROOT}"
+      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
+      print_in_pr_worktree_detach_guidance "状態を確認したあと、この worktree で detach してから同じコマンドを再実行してください:"
+    fi
+    exit 1
+  fi
+
+  if [ "$DRY_RUN" = "1" ]; then
+    DETACH_LS_OUT=""
+    if ! DETACH_LS_OUT="$(LC_ALL=C git ls-remote --exit-code --heads origin "refs/heads/${PR_BASE}" 2>&1)"; then
+      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を detach する前の origin/${PR_BASE} 確認に失敗しました。"
+      echo "   原因:"
+      if [ -n "$DETACH_LS_OUT" ]; then
+        printf '%s\n' "$DETACH_LS_OUT" | sed 's/^/     /'
+      else
+        echo "     origin に refs/heads/${PR_BASE} が見つかりません。"
+      fi
+      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
+      print_in_pr_worktree_detach_guidance "ネットワーク・リモートを確認したあと、この worktree で同じコマンドを再実行してください:"
+      exit 1
+    fi
+    IN_PR_WORKTREE_DRY_BASE_OID="$(printf '%s\n' "$DETACH_LS_OUT" | awk 'NR == 1 && $1 ~ /^[0-9a-fA-F]{40,64}$/ { print $1 }')"
+    dry_run_skip "git fetch origin +refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE} && git switch --no-overwrite-ignore --detach refs/remotes/origin/${PR_BASE}"
+    IN_PR_WORKTREE_DETACHED=1
+    IN_PR_WORKTREE_ORIG_BRANCH="$CURRENT_BRANCH_BEFORE"
+    NO_SWITCH_MODE=1
+  else
+    DETACH_FETCH_OUT=""
+    # bare clone 等 remote.origin.fetch が未設定の構成でも refs/remotes/origin/<base> を確実に更新する refspec を使う
+    if ! DETACH_FETCH_OUT="$(git fetch origin "+refs/heads/${PR_BASE}:refs/remotes/origin/${PR_BASE}" 2>&1)"; then
+      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree を detach する前の git fetch origin ${PR_BASE} に失敗しました。"
+      echo "   原因:"
+      printf '%s\n' "$DETACH_FETCH_OUT" | sed 's/^/     /'
+      echo "   破壊的処理の前に中断します（detach・リモートブランチ・ローカルブランチ・worktree の変更は何も行っていません）。"
+      print_in_pr_worktree_detach_guidance "ネットワーク・リモートを確認したあと、この worktree で detach してから同じコマンドを再実行してください:"
+      exit 1
+    fi
+
+    DETACH_SWITCH_OUT=""
+    if ! DETACH_SWITCH_OUT="$(git switch --no-overwrite-ignore --detach "refs/remotes/origin/${PR_BASE}" 2>&1)"; then
+      echo "❌ 対象 PR (${PR_HEAD}) の linked worktree の detached HEAD への切り替えに失敗しました。"
+      echo "   原因:"
+      printf '%s\n' "$DETACH_SWITCH_OUT" | sed 's/^/     /'
+      echo "   破壊的処理の前に中断します（リモートブランチ・ローカルブランチ・worktree の削除は何も行っていません）。"
+      print_in_pr_worktree_detach_guidance "原因を取り除いたあと、この worktree で detach してから同じコマンドを再実行してください:"
+      exit 1
+    fi
+
+    IN_PR_WORKTREE_DETACHED=1
+    IN_PR_WORKTREE_ORIG_BRANCH="$CURRENT_BRANCH_BEFORE"
+    CURRENT_BRANCH_BEFORE=""
+    NO_SWITCH_MODE=1
+    echo "ℹ️ 対象 PR (${PR_HEAD}) の linked worktree を origin/${PR_BASE} の detached HEAD へ切り替えました（元のブランチ: ${IN_PR_WORKTREE_ORIG_BRANCH}）。"
+    echo "   他の worktree には触れず、switch なし掃除モードで続行します。"
+  fi
 fi
 
 if [ "$CALLER_DIRTY" = "1" ]; then
@@ -389,7 +478,7 @@ if [ -f "$HOOK" ]; then
       # ブランチを切り替えていたら、この契約を以降のステップで守れないため中断する
       HOOK_BRANCH_NOW="$(git branch --show-current)"
       if [ "$HOOK_BRANCH_NOW" != "$CURRENT_BRANCH_BEFORE" ]; then
-        die "pre-merge-cleanup hook が呼び出し元のブランチを '${CURRENT_BRANCH_BEFORE}' から '${HOOK_BRANCH_NOW:-（detached）}' へ切り替えました。switch なし掃除モードの契約（呼び出し元のブランチに触れない）を守れないため中断します。hook を修正するか、base か PR head のブランチから再実行してください。"
+        die "pre-merge-cleanup hook が呼び出し元のブランチを '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' から '${HOOK_BRANCH_NOW:-（detached）}' へ切り替えました。switch なし掃除モードの契約（呼び出し元のブランチに触れない）を守れないため中断します。hook を修正するか、base か PR head のブランチから再実行してください。"
       fi
     fi
   else

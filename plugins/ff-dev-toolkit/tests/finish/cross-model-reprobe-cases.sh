@@ -208,6 +208,7 @@ _ff_finish_cross_model_reprobe_cases() {
   fi
 
   # ── CM7: head 時刻の取得不能（手元 git になく API にも committedDate が無い）→ unknown で fail-closed ──
+  PR_HEAD_REF='feature/#7-cm-unfetched'
   HEAD_OID="$(printf '%040d' 8)"
   write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' "$skip_line" "$new_reprobe")" '[]'
   run_finish "$cm_work" precheck 7
@@ -235,6 +236,7 @@ _ff_finish_cross_model_reprobe_cases() {
   else
     bad "CM7c: API committedDate の stale 判定が効いていない（rc=${RC}）: ${OUT} / ${ERR}"
   fi
+  PR_HEAD_REF='feature/#7-cm'
   HEAD_OID="not-a-hex-oid"
   write_pr_json "$(printf '%s\n' "Closes #${PRN}" '' "$skip_line" "$new_reprobe")" '[]'
   run_finish "$cm_work" precheck 7

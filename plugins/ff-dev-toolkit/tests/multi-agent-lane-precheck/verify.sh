@@ -37,6 +37,7 @@
 # 空振り検出: lane_precheck_verdict_of で inert を unavailable に数えないと 1 件、refused-to-start / unsandboxed-start を数えないと 2 件、
 #             ログイン済み（authenticated）を available と読むと 3 件が赤になる（2026-11-25 実測）。
 # 空振り検出: MULTI_AGENT_LANE_PRECHECK=off を無視すると AC4 の 2 件、保存済みの main= を確かめずに飛ばすと 3 件が赤になる（2026-11-25 実測）。
+# 空振り検出: grok --probe-sandbox から eval_readonly_prelaunch を外す変異で write-granted 2 件と grants-unknown 2 件の計 4 件が赤（76/4、rc=1）、lane_precheck_verdict_of から write-granted を外す変異で 2 件が赤（78/2、rc=1）、probe_cli_sandbox の cd REPO_ROOT を外す変異でサブディレクトリ起動 1 件が赤（80/1、rc=1、2026-11-30 macOS 隔離コピー実測。無変異対照 81/0）。
 #
 # 実 CLI は 1 つも起動しない（全 CLI を stub で覆う）。書き込み不可の環境では skip。
 #
@@ -66,7 +67,15 @@ ma_sources_load "${MULTI_AGENT%/*}"
 build_isolate_env "MULTI_AGENT_CONFIG MULTI_AGENT_LANE_PRECHECK MULTI_AGENT_LANE_PRECHECK_TIMEOUT" \
   "${MA_SOURCES[@]}" "$PLUGIN_ROOT"/scripts/adapters/*.sh
 
-if _ff_mktemp_out="$(mktemp -d "$PLUGIN_ROOT/../../.ff-sandbox-probe.XXXXXX" 2>&1)" && [ -d "$_ff_mktemp_out" ]; then
+_ff_probe_parent="$(CDPATH='' cd "$PLUGIN_ROOT/../.." && pwd -P)"
+_ff_tmpdir_prefix="${TMPDIR:-/nonexistent-tmpdir}"
+_ff_tmpdir_prefix="${_ff_tmpdir_prefix%/}/"
+case "${_ff_probe_parent}/" in
+  /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/private/var/folders/*|"${_ff_tmpdir_prefix}"*)
+    _ff_probe_parent="${XDG_CACHE_HOME:-${HOME:-}/.cache}/ff-dev-toolkit"
+    mkdir -p "$_ff_probe_parent" 2>/dev/null || true ;;
+esac
+if _ff_mktemp_out="$(mktemp -d "$_ff_probe_parent/.ff-sandbox-probe.XXXXXX" 2>&1)" && [ -d "$_ff_mktemp_out" ]; then
   TMP="$(CDPATH='' cd "$_ff_mktemp_out" && pwd -P)" || exit 1
 else
   echo "○ skip: 一時ディレクトリを作成できない環境のためスキップ（検査は1件も実行されていません）"
@@ -185,6 +194,12 @@ if [ "\${1:-}" = --sandbox ] && [ "\${3:-}" = inspect ]; then
       exit 1 ;;
     unsandboxed)
       echo "Sandbox could not be applied, continuing without sandbox" >&2
+      exit 0 ;;
+    write-granted)
+      printf '{"event_type":"ProfileApplied","profile":"%s","enforced":true,"workspace":"%s","read_write_paths":["%s"]}\n' "\$2" "\$(pwd -P)" "\$(pwd -P)" >> "\${GROK_HOME:?}/sandbox-events.jsonl"
+      exit 0 ;;
+    grants-unknown)
+      printf '{"event_type":"ProfileApplied","profile":"%s","enforced":true,"workspace":"%s"}\n' "\$2" "\$(pwd -P)" >> "\${GROK_HOME:?}/sandbox-events.jsonl"
       exit 0 ;;
   esac
   printf '{"event_type":"ProfileApplied","profile":"%s","enforced":true,"workspace":"%s","read_write_paths":["/tmp"]}\n' "\$2" "\$(pwd -P)" >> "\${GROK_HOME:?}/sandbox-events.jsonl"
@@ -603,7 +618,7 @@ print_rev() {
   args=("$@")
   : > "$TMP/calls"; : > "$TMP/codex-runs"; : > "$TMP/claude-runs"; : > "$TMP/grok-runs"
   set +e
-  ( cd "$REPO" && run_isolated PATH="$STUB:/usr/bin:/bin" CODEX_HOME="$TMP/codex-home" GROK_HOME="$TMP/grok-home" \
+  ( cd "${PRINT_REV_CWD:-$REPO}" && run_isolated PATH="$STUB:/usr/bin:/bin" CODEX_HOME="$TMP/codex-home" GROK_HOME="$TMP/grok-home" \
       XDG_CONFIG_HOME="$TMP/xdg" HOME="$TMP/home" USERPROFILE="" \
       MULTI_AGENT_LANE_PRECHECK=on MULTI_AGENT_LANE_PRECHECK_TIMEOUT=3 FF_DEV_TOOLKIT_SKIP=codex-auto-update \
       env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY \
@@ -689,8 +704,9 @@ if each_available_has_one_line "$TMP/pr-ac2.out" \
 else
   bad "AC2: 確かめられない CLI に断定の語が付いた"; show_out "$TMP/pr-ac2.out"
 fi
-# grok が起動を拒否する形（macOS の docker.sock symlink の実測）と sandbox 無しで起動する形も unavailable
-for gmode in refused:refused-to-start unsandboxed:unsandboxed-start; do
+# grok が起動を拒否する形（macOS の docker.sock symlink の実測）と sandbox 無しで起動する形、
+# および作業ツリーへの書き込み許可が重なる write-granted も unavailable
+for gmode in refused:refused-to-start unsandboxed:unsandboxed-start write-granted:write-granted; do
   reset_modes
   printf '%s\n' "${gmode%%:*}" > "$TMP/grok-inspect"
   print_rev "$TMP/pr-grok.out" MULTI_AGENT_REVIEW_MAIN=claude-code
@@ -701,6 +717,48 @@ for gmode in refused:refused-to-start unsandboxed:unsandboxed-start; do
     bad "grok ${gmode%%:*}: '$(lane_line "$TMP/pr-grok.out" grok-cli)'"; show_out "$TMP/pr-grok.out"
   fi
 done
+# GROK_HOME が作業ツリーと重なる構成は inspect を起動せず unavailable sandbox=write-granted
+reset_modes
+mkdir -p "$REPO/.grok-inside"
+print_rev "$TMP/pr-grok-home-overlap.out" MULTI_AGENT_REVIEW_MAIN=claude-code GROK_HOME="$REPO/.grok-inside"
+if [ "$(lane_line "$TMP/pr-grok-home-overlap.out" grok-cli)" = "unavailable usage=not-probed sandbox=write-granted" ] \
+   && /usr/bin/grep -qF 'grok-cli の sandbox（write-granted）' "$TMP/pr-grok-home-overlap.out.err" \
+   && ! calls_has "grok --sandbox"; then
+  ok "grok GROK_HOME 重複: inspect を起動せず unavailable sandbox=write-granted を返す"
+else
+  bad "grok GROK_HOME 重複: '$(lane_line "$TMP/pr-grok-home-overlap.out" grok-cli)'"; show_out "$TMP/pr-grok-home-overlap.out"
+fi
+rm -rf "$REPO/.grok-inside"
+# サブディレクトリから --print-reviewers を呼んでも REPO_ROOT 基準で GROK_HOME 重複を検出する
+reset_modes
+mkdir -p "$REPO/sub-cwd" "$REPO/.grok-inside"
+PRINT_REV_CWD="$REPO/sub-cwd" print_rev "$TMP/pr-grok-sub.out" MULTI_AGENT_REVIEW_MAIN=claude-code GROK_HOME="$REPO/.grok-inside"
+if [ "$PRINT_RC" -eq 0 ] \
+   && [ "$(lane_line "$TMP/pr-grok-sub.out" grok-cli)" = "unavailable usage=not-probed sandbox=write-granted" ] \
+   && ! calls_has "grok --sandbox"; then
+  ok "grok サブディレクトリ起動: REPO_ROOT 基準で GROK_HOME 重複を検出し unavailable sandbox=write-granted を返す"
+else
+  bad "grok サブディレクトリ起動: rc=$PRINT_RC '$(lane_line "$TMP/pr-grok-sub.out" grok-cli)'"; show_out "$TMP/pr-grok-sub.out"
+fi
+rm -rf "$REPO/sub-cwd" "$REPO/.grok-inside"
+# read_write_paths 欠落や相対 GROK_HOME（grants-unknown）は unavailable にせず unknown sandbox=undetermined
+reset_modes
+printf '%s\n' grants-unknown > "$TMP/grok-inspect"
+print_rev "$TMP/pr-grok-gu.out" MULTI_AGENT_REVIEW_MAIN=claude-code
+if [ "$(lane_line "$TMP/pr-grok-gu.out" grok-cli)" = "unknown usage=not-probed sandbox=undetermined" ] \
+   && /usr/bin/grep -qF 'grok-cli の sandbox（undetermined）' "$TMP/pr-grok-gu.out.err"; then
+  ok "grok grants-unknown（read_write_paths 欠落）: unavailable にせず unknown sandbox=undetermined を返す"
+else
+  bad "grok grants-unknown（read_write_paths 欠落）: '$(lane_line "$TMP/pr-grok-gu.out" grok-cli)'"; show_out "$TMP/pr-grok-gu.out"
+fi
+reset_modes
+print_rev "$TMP/pr-grok-relhome.out" MULTI_AGENT_REVIEW_MAIN=claude-code GROK_HOME="relative-grok-home"
+if [ "$(lane_line "$TMP/pr-grok-relhome.out" grok-cli)" = "unknown usage=not-probed sandbox=undetermined" ] \
+   && ! calls_has "grok --sandbox"; then
+  ok "grok grants-unknown（相対 GROK_HOME）: inspect を起動せず unknown sandbox=undetermined を返す"
+else
+  bad "grok grants-unknown（相対 GROK_HOME）: '$(lane_line "$TMP/pr-grok-relhome.out" grok-cli)'"; show_out "$TMP/pr-grok-relhome.out"
+fi
 # ホスト委譲のレーンは CLI を起動しないので確かめない（取得も呼ばない）
 reset_modes
 printf '%s\n' exhausted > "$TMP/codex-quota"

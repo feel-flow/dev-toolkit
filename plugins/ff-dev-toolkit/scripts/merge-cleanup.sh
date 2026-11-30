@@ -68,11 +68,11 @@
 #   - base を保持する別 worktree は clean の場合だけ detached へ退避し、
 #     worktree と ignored ファイルを維持する。dirty なら変更せず中断する。
 #     detached HEAD の linked worktree からは switch なし掃除モードで、退避しない
-#   - 対象 PR のブランチを保持する linked worktree を cwd にして起動された場合は、
-#     破壊的処理の前に中断する。その cwd では掃除対象である worktree 自身を削除できず、
-#     base を別の worktree が保持していれば、その worktree を detached HEAD へ退避する
-#     ことになる。main tree のパスが取れれば再実行コマンドを、取れない構成（bare
-#     リポジトリ）では原因と対処を示す
+#   - 対象 PR（MERGED）のブランチを保持する linked worktree を cwd にして起動された場合は、
+#     作業ツリーが clean かつ git fetch origin <base> に成功するとき、その worktree を
+#     origin/<base> の detached HEAD へ切り替えて switch なし掃除モードで続行する（他 worktree
+#     の checkout には触れず、detach した事実と元のブランチ名をサマリーに出す）。未コミット変更や
+#     fetch 失敗時は破壊的処理の前に中断し、この worktree で detach して再実行するコマンドを示す
 #   - トランスクリプトの回収は「今回削除に成功した worktree の分」だけを対象にし、
 #     jsonl の cwd がその worktree を指すことを照合してから処理する。既定は削除では
 #     なく tar.gz へのアーカイブで、アーカイブに失敗したら元ディレクトリを残す
@@ -336,33 +336,9 @@ is_linked_worktree() {
   [ "$git_dir" != "$common_dir" ]
 }
 
-main_worktree_path() {
-  # main worktree のパスを stdout へ返す。`git worktree list --porcelain` の
-  # **先頭レコード**が main worktree で、linked worktree はそのあとに並ぶ。
-  # bare リポジトリ（先頭レコードに `bare` 行が付く）は cd 先として案内できない
-  # ので非 0 を返し、呼び出し元に「案内しない」を選ばせる。
-  local line="" path="" seen=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in
-      worktree\ *)
-        [ "$seen" = "0" ] || break
-        path="${line#worktree }"
-        seen=1
-        ;;
-      bare)
-        [ "$seen" = "1" ] || continue
-        return 1
-        ;;
-    esac
-  done < <(git worktree list --porcelain)
-
-  [ -n "$path" ] || return 1
-  printf '%s\n' "$path"
-}
-
 script_self_path() {
-  # 再実行コマンドへ載せる自分自身のパス。相対起動でも main tree へ cd したあとで
-  # 通用するよう絶対パスへ直す（解決できなければ起動時の値をそのまま使う）。
+  # 再実行コマンドへ載せる自分自身のパス。相対起動でも確実に通用するよう
+  # 絶対パスへ直す（解決できなければ起動時の値をそのまま使う）。
   local src="${BASH_SOURCE[0]}" dir=""
   case "$src" in
     /*) printf '%s\n' "$src"; return 0 ;;
@@ -1138,13 +1114,24 @@ if [ "$LEFTOVER_CHECK_DONE" = "1" ]; then
 else
   echo "- リモート取り残し検証: スキップ（ガード情報の取得失敗）"
 fi
-echo "- 現在のブランチ: $CURRENT_BRANCH"
+echo "- 現在のブランチ: ${CURRENT_BRANCH:-（detached HEAD）}"
+if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "- 呼び出し元 worktree の detach: （dry-run。実行時は元のブランチ ${IN_PR_WORKTREE_ORIG_BRANCH} から origin/${PR_BASE} の detached HEAD へ切り替えて続行）"
+  else
+    echo "- 呼び出し元 worktree の detach: origin/${PR_BASE} の detached HEAD へ切り替え済み（元のブランチ: ${IN_PR_WORKTREE_ORIG_BRANCH}）"
+  fi
+fi
 
 if [ "$NO_SWITCH_MODE" = "1" ]; then
   # 掃除モードで意図的に見送った項目は、失敗（PARTIAL）ではなく名指しの未実施として
   # 報告する（#749: 中断せず完遂しつつ、やらなかったことを報告から欠落させない）
   echo ""
-  echo "**ℹ️ switch なし掃除モードでの未実施項目（呼び出し元が '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持）**:"
+  if [ "${IN_PR_WORKTREE_DETACHED:-0}" = "1" ]; then
+    echo "**ℹ️ switch なし掃除モードでの未実施項目（対象 PR の linked worktree を元のブランチ '${IN_PR_WORKTREE_ORIG_BRANCH}' から origin/${PR_BASE} へ detach して続行）**:"
+  else
+    echo "**ℹ️ switch なし掃除モードでの未実施項目（呼び出し元が '${CURRENT_BRANCH_BEFORE:-（detached HEAD）}' を保持）**:"
+  fi
   echo "  - ${PR_BASE} への復帰と pull --ff-only（呼び出し元と別 worktree の HEAD を変更しないため）"
   echo "  - ${PR_BASE} の最新化: ${BASE_FF_NOTE:-未実施}"
 fi

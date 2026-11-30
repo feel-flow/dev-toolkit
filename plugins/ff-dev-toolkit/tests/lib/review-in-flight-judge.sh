@@ -156,13 +156,12 @@ is_delegated_review_prompt() { # <prompt 文字列>
   # マーカーの語がただ含まれるだけ（用語集・「レビューするな」という指示文など）で
   # 凍結すると、レビュー以外の委譲が最大 30 分止まる。次の 3 つをすべて要求する:
   #   (a) 行頭が `FF-REVIEW-DELEGATED: ` である行がある（散文中の言及を落とす）
-  #   (b) その行が名指すパスが、このリポジトリのレビュー出力先の `.delegated/` 配下の
-  #       `.prompt.md` である（出力先の外・別リポジトリの同名パスを落とす）
+  #   (b) その行が名指すパスが、このリポジトリのレビュー出力先（.review-results/ または
+  #       .review-results-precheck/）の `.delegated/` 配下の `.prompt.md` である
   #   (c) そのパスが**実在する通常ファイル**である（委譲が現に起きた回に限る）
   # パスだけを載せる書き方は拾わない。自由文字列との衝突を避けられる最小の形が
   # 「行頭アンカー + 実在検査」で、handoff もその形で出す（綴りの一致は suite が固定）。
-  local line path prefix
-  prefix="${ROOT}/${OUTPUT_DIR_NAME}/"
+  local line path od matched
   while IFS= read -r line; do
     case "$line" in
       "${REVIEW_DELEGATION_MARKER}: "*) : ;;
@@ -172,10 +171,13 @@ is_delegated_review_prompt() { # <prompt 文字列>
     # 前後の空白を落とす（handoff をそのまま貼ると字下げが付きうる）。
     path="${path#"${path%%[![:space:]]*}"}"
     path="${path%"${path##*[![:space:]]}"}"
-    case "$path" in
-      "${prefix}"*"/.delegated/"*".prompt.md") : ;;
-      *) continue ;;
-    esac
+    matched=0
+    for od in ${OUTPUT_DIR_NAMES:-${OUTPUT_DIR_NAME:-.review-results}}; do
+      case "$path" in
+        "${ROOT}/${od}/"*"/.delegated/"*".prompt.md") matched=1; break ;;
+      esac
+    done
+    [ "$matched" -eq 1 ] || continue
     [ -f "$path" ] || continue
     return 0
   done <<EOF
@@ -612,19 +614,21 @@ lane_scan_record() { # ff_lane_visit_recordsのローカルcallback。2はbody�
   return 0
 }
 
-scan_lanes() {
-  local f e lane_scan_now
-  [ "$LANE_SAFE" -eq 1 ] || return 0
-  [ -d "$LANE_DIR" ] || return 0
-  lane_scan_now="$(date -u +%s 2>/dev/null)"
-  case "$lane_scan_now" in
-    '' | *[!0-9]*) return 0 ;;
-  esac
-  ff_lane_visit_records "$LANE_DIR" lane_scan_record 1
-  # 中断された claim / tmp と、解放済み agent_id の記録も同じ上限で片づける。
-  # `started_epoch` が読めないものは**残す** — 書込み途中の tmp を消すと、書き手の
-  # rename が失敗してレーンが 1 本も立たなくなる（atomic publish が壊れる）。
-  for f in "$LANE_DIR"/*.claim.* "$LANE_DIR"/*.tmp.* "$LANE_DIR"/.done.*; do
+scan_lanes_in_dir() { # <out_dir> <lane_dir> <lane_scan_now>
+  local out_dir="$1" ldir="$2" lane_scan_now="$3" f e root_phys phys
+  [ -d "$ldir" ] || return 0
+  [ ! -L "$out_dir" ] && [ -d "$out_dir" ] || return 0
+  [ ! -L "$ldir" ] || return 0
+  root_phys="$(phys_dir "$ROOT")"
+  [ -n "$root_phys" ] || return 0
+  phys="$(phys_dir "$out_dir")"
+  [ -n "$phys" ] && path_within "$phys" "$root_phys" && [ "$phys" != "$root_phys" ] || return 0
+  phys="$(phys_dir "$ldir")"
+  [ -n "$phys" ] && path_within "$phys" "$root_phys" && [ "$phys" != "$root_phys" ] || return 0
+  ff_review_output_private "$out_dir" true >/dev/null 2>&1 || return 0
+  ff_review_output_private "$ldir" >/dev/null 2>&1 || return 0
+  ff_lane_visit_records "$ldir" lane_scan_record 1
+  for f in "$ldir"/*.claim.* "$ldir"/*.tmp.* "$ldir"/.done.*; do
     lane_file_is_safe "$f" || continue
     e="$(lane_field "$f" started_epoch)"
     case "$e" in
@@ -632,6 +636,57 @@ scan_lanes() {
     esac
     [ "$((lane_scan_now - e))" -gt "$LANE_MAX_AGE" ] && rm -f "$f" 2>/dev/null
   done
+  return 0
+}
+
+scan_lanes() {
+  local f e lane_scan_now _before_live _before_reclaimed
+  LANE_ACTIVE_DIRS=""
+  LANE_ACTIVE_DIR_PATHS=""
+  LANE_RECLAIMED_DIR_PATHS=""
+  lane_scan_now="$(date -u +%s 2>/dev/null)"
+  case "$lane_scan_now" in
+    '' | *[!0-9]*) return 0 ;;
+  esac
+  if [ "$LANE_SAFE" -eq 1 ] && [ -d "$LANE_DIR" ]; then
+    _before_live="$LANE_LIVE"
+    _before_reclaimed="$LANE_RECLAIMED"
+    ff_lane_visit_records "$LANE_DIR" lane_scan_record 1
+    # 中断された claim / tmp と、解放済み agent_id の記録も同じ上限で片づける。
+    # `started_epoch` が読めないものは**残す** — 書込み途中の tmp を消すと、書き手の
+    # rename が失敗してレーンが 1 本も立たなくなる（atomic publish が壊れる）。
+    for f in "$LANE_DIR"/*.claim.* "$LANE_DIR"/*.tmp.* "$LANE_DIR"/.done.*; do
+      lane_file_is_safe "$f" || continue
+      e="$(lane_field "$f" started_epoch)"
+      case "$e" in
+        '' | *[!0-9]*) continue ;;
+      esac
+      [ "$((lane_scan_now - e))" -gt "$LANE_MAX_AGE" ] && rm -f "$f" 2>/dev/null
+    done
+    if [ "$LANE_LIVE" -gt "$_before_live" ]; then
+      LANE_ACTIVE_DIRS="${LANE_ACTIVE_DIRS:+${LANE_ACTIVE_DIRS} }${OUTPUT_DIR_NAME}"
+      LANE_ACTIVE_DIR_PATHS="${LANE_ACTIVE_DIR_PATHS:+${LANE_ACTIVE_DIR_PATHS}
+}${LANE_DIR}"
+    fi
+    if [ "$LANE_RECLAIMED" -gt "$_before_reclaimed" ]; then
+      LANE_RECLAIMED_DIR_PATHS="${LANE_RECLAIMED_DIR_PATHS:+${LANE_RECLAIMED_DIR_PATHS}
+}${LANE_DIR}"
+    fi
+  fi
+  if [ -n "${PRECHECK_OUTPUT_DIR_NAME:-}" ] && [ -n "${PRECHECK_LANE_DIR:-}" ]; then
+    _before_live="$LANE_LIVE"
+    _before_reclaimed="$LANE_RECLAIMED"
+    scan_lanes_in_dir "${ROOT}/${PRECHECK_OUTPUT_DIR_NAME}" "$PRECHECK_LANE_DIR" "$lane_scan_now"
+    if [ "$LANE_LIVE" -gt "$_before_live" ]; then
+      LANE_ACTIVE_DIRS="${LANE_ACTIVE_DIRS:+${LANE_ACTIVE_DIRS} }${PRECHECK_OUTPUT_DIR_NAME}"
+      LANE_ACTIVE_DIR_PATHS="${LANE_ACTIVE_DIR_PATHS:+${LANE_ACTIVE_DIR_PATHS}
+}${PRECHECK_LANE_DIR}"
+    fi
+    if [ "$LANE_RECLAIMED" -gt "$_before_reclaimed" ]; then
+      LANE_RECLAIMED_DIR_PATHS="${LANE_RECLAIMED_DIR_PATHS:+${LANE_RECLAIMED_DIR_PATHS}
+}${PRECHECK_LANE_DIR}"
+    fi
+  fi
   # **空になっても LANE_DIR は rmdir しない。** 消すと、同時に走る acquire_lane が
   # mkdir 済みのはずの置き場を失い、一時ファイルを作れずにレーンを落とす（同時取得を
   # 走らせて実測した）。空ディレクトリは git の追跡対象にならず、dirty 判定からも
@@ -690,8 +745,8 @@ fi
 
 # 読み取り側（A・B・C の判定）は PreToolUse だけが使う。
 
-lock_field() { # <key>
-  sed -n "s/^$1=//p" "$LOCK" 2>/dev/null | head -n 1
+lock_field_from() { # <lock_path> <key>
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
 }
 
 lock_pid=""
@@ -703,49 +758,91 @@ lock_perspectives=""
 lock_elapsed_seconds=""
 lock_live=0          # 1 = 走行中とみなす
 lock_stale_reason="" # 非空 = ロックはあるが走行中とみなさない理由
+LOCK_ACTIVE_DIRS=""  # 生存ロックが見つかった出力先ディレクトリ名（空白区切り）
 
 LOCK_MAX_AGE="${FF_REVIEW_LOCK_MAX_AGE_SECONDS:-14400}"
 case "$LOCK_MAX_AGE" in
   '' | *[!0-9]*) LOCK_MAX_AGE=14400 ;;
 esac
 
-if [ -f "$LOCK" ]; then
-  lock_pid="$(lock_field pid)"
-  lock_head="$(lock_field head)"
-  lock_started="$(lock_field started)"
-  lock_started_epoch="$(lock_field started_epoch)"
-  lock_task="$(lock_field task)"
-  lock_perspectives="$(lock_field perspectives)"
-  # PID を読めないロックは判定材料が無い（fail-open）
-  case "$lock_pid" in
-    '' | *[!0-9]*) lock_pid="" ;;
+# 既定の .review-results と先行段の .review-results-precheck の両方を走査する。
+# 出力先またはロック本体が symlink でツリー外を指す場合は読まない（lane_dir_is_safe と同じ境界）。
+_ff_lock_root_phys="$(phys_dir "$ROOT")"
+for _ff_od in ${OUTPUT_DIR_NAMES:-${OUTPUT_DIR_NAME:-.review-results}}; do
+  _ff_cand_out="${ROOT}/${_ff_od}"
+  _ff_cand_lock="${_ff_cand_out}/.review-in-flight"
+  [ ! -L "$_ff_cand_out" ] && [ -d "$_ff_cand_out" ] || continue
+  [ ! -L "$_ff_cand_lock" ] && [ -f "$_ff_cand_lock" ] || continue
+  if [ -n "$_ff_lock_root_phys" ]; then
+    _ff_cand_phys="$(phys_dir "$_ff_cand_out")"
+    [ -n "$_ff_cand_phys" ] && path_within "$_ff_cand_phys" "$_ff_lock_root_phys" && [ "$_ff_cand_phys" != "$_ff_lock_root_phys" ] || continue
+  fi
+  _ff_pid="$(lock_field_from "$_ff_cand_lock" pid)"
+  case "$_ff_pid" in
+    '' | *[!0-9]*) _ff_pid="" ;;
   esac
-  if [ -n "$lock_pid" ]; then
-    now_epoch="$(date -u +%s 2>/dev/null)"
-    case "$lock_started_epoch" in
-      '' | *[!0-9]*) : ;;
-      *)
-        case "$now_epoch" in
-          '' | *[!0-9]*) : ;;
-          *) lock_elapsed_seconds="$((now_epoch - lock_started_epoch))" ;;
-        esac
-        ;;
-    esac
-    if ! kill -0 "$lock_pid" 2>/dev/null; then
-      lock_stale_reason="PID ${lock_pid} は生存していません"
-    elif [ -n "$lock_elapsed_seconds" ] && [ "$lock_elapsed_seconds" -gt "$LOCK_MAX_AGE" ]; then
-      # PID 再利用対策: 走行が終わったあとに PID が別プロセスへ再利用されると kill -0 は
-      # 通ってしまう。上限より古いロックは「走行中ではない」側へ倒す（警告のみ）。
-      lock_stale_reason="開始から ${lock_elapsed_seconds} 秒が経過しています（上限 ${LOCK_MAX_AGE} 秒。PID ${lock_pid} は生存していますが、再利用された PID の可能性があります）"
-    else
+  [ -n "$_ff_pid" ] || continue
+  _ff_head="$(lock_field_from "$_ff_cand_lock" head)"
+  _ff_started="$(lock_field_from "$_ff_cand_lock" started)"
+  _ff_started_epoch="$(lock_field_from "$_ff_cand_lock" started_epoch)"
+  _ff_task="$(lock_field_from "$_ff_cand_lock" task)"
+  _ff_perspectives="$(lock_field_from "$_ff_cand_lock" perspectives)"
+  _ff_elapsed=""
+  now_epoch="$(date -u +%s 2>/dev/null)"
+  case "$_ff_started_epoch" in
+    '' | *[!0-9]*) : ;;
+    *)
+      case "$now_epoch" in
+        '' | *[!0-9]*) : ;;
+        *) _ff_elapsed="$((now_epoch - _ff_started_epoch))" ;;
+      esac
+      ;;
+  esac
+  if ! kill -0 "$_ff_pid" 2>/dev/null; then
+    if [ -z "$lock_stale_reason" ]; then
+      [ "$lock_live" -eq 1 ] || LOCK="$_ff_cand_lock"
+      lock_stale_reason="PID ${_ff_pid} は生存していません"
+    fi
+  elif [ -n "$_ff_elapsed" ] && [ "$_ff_elapsed" -gt "$LOCK_MAX_AGE" ]; then
+    # PID 再利用対策: 走行が終わったあとに PID が別プロセスへ再利用されると kill -0 は
+    # 通ってしまう。上限より古いロックは「走行中ではない」側へ倒す（警告のみ）。
+    if [ -z "$lock_stale_reason" ]; then
+      [ "$lock_live" -eq 1 ] || LOCK="$_ff_cand_lock"
+      lock_stale_reason="開始から ${_ff_elapsed} 秒が経過しています（上限 ${LOCK_MAX_AGE} 秒。PID ${_ff_pid} は生存していますが、再利用された PID の可能性があります）"
+    fi
+  else
+    LOCK_ACTIVE_DIRS="${LOCK_ACTIVE_DIRS:+${LOCK_ACTIVE_DIRS} }${_ff_od}"
+    if [ "$lock_live" -ne 1 ]; then
       lock_live=1
+      LOCK="$_ff_cand_lock"
+      lock_pid="$_ff_pid"
+      lock_head="$_ff_head"
+      lock_started="$_ff_started"
+      lock_started_epoch="$_ff_started_epoch"
+      lock_task="$_ff_task"
+      lock_perspectives="$_ff_perspectives"
+      lock_elapsed_seconds="$_ff_elapsed"
     fi
   fi
-fi
+done
+unset _ff_lock_root_phys _ff_od _ff_cand_out _ff_cand_lock _ff_cand_phys _ff_pid _ff_head _ff_started _ff_started_epoch _ff_task _ff_perspectives _ff_elapsed
 
 # C のレーンを数える（A のロックを読んだあと・B の判定より前）。ここで数えた本数は
 # 「この呼び出しより前に開いたレーン」だけで、下で自分が取るレーンは含まない。
 scan_lanes
+# 走行中のロック・レーンが実際に属する出力先だけを書き込み免除対象にする。
+# 通常レビュー（.review-results のみ生存）走行中に未 ignore の .review-results-precheck/ へ
+# 書き込みを通すと通常レビューの前後スナップショットが変わり結果が破棄されるため、
+# 稼働中の出力先と免除範囲を一致させる。
+ACTIVE_OUTPUT_DIR_NAMES=""
+for _ff_aod in $LOCK_ACTIVE_DIRS $LANE_ACTIVE_DIRS; do
+  case " ${ACTIVE_OUTPUT_DIR_NAMES} " in
+    *" ${_ff_aod} "*) : ;;
+    *) ACTIVE_OUTPUT_DIR_NAMES="${ACTIVE_OUTPUT_DIR_NAMES:+${ACTIVE_OUTPUT_DIR_NAMES} }${_ff_aod}" ;;
+  esac
+done
+[ -n "$ACTIVE_OUTPUT_DIR_NAMES" ] || ACTIVE_OUTPUT_DIR_NAMES="$OUTPUT_DIR_NAME"
+unset _ff_aod
 # 別 worktree（レビューを起動したセッションの cwd）に置かれ、このツリーを対象とするレーンも数える
 # （Issue `#1935`。判定は tests/lib/review-lane-scope.sh。読めない回は従来どおり自分の置き場だけ）。
 if [ "$LANE_SAFE" -eq 1 ]; then
@@ -819,7 +916,7 @@ if [ "$tool" = "Agent" ] || [ "$tool" = "Task" ]; then
   # 出力先を監視から外しているのと同じで、利用者が出力先を gitignore しているかに依らない。
   dirty=""
   dirty_rc=0
-  dirty="$(git -C "$ROOT" status --porcelain -- . ":(exclude)${OUTPUT_DIR_NAME}" 2>/dev/null)" || dirty_rc=1
+  dirty="$(git -C "$ROOT" status --porcelain -- . ":(exclude)${OUTPUT_DIR_NAME}" ":(exclude)${PRECHECK_OUTPUT_DIR_NAME:-.review-results-precheck}" 2>/dev/null)" || dirty_rc=1
   # `git status` が読めなかった回は **fail-open**（無音で通す）。B が守っているのは
   # 「dirty かどうかを利用者に見せて選ばせる」ことなので、dirty かどうかを読めないまま
   # ask を出すと、判定材料が無い確認を毎回押し付けることになる。C のレーンは上で既に

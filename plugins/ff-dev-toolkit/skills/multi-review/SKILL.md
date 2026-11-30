@@ -139,7 +139,7 @@ fixへ着手する前に、[自動レビューbotの完了確認](../../docs-tem
 
 #### 3-7. fix ループの収束判定と打ち切り
 
-正本は[収束判定節](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの収束判定と打ち切り)。**上限は 2 巡**（PR 前起動も消費、3 巡目は巡回カウンタが停止）。2 巡目 fix は直読と suite 再実行で確認（1 巡目 fix が既存ロジックを再構成した回は同じ --base と出力先のクロスモデル 1 本を 2 巡目に回す）。停止条件は既出の Critical / Warning を全解消し新規が無いこと（green（全指摘ゼロ）を待たない）。3 巡目以降に `FF_REVIEW_ROUND_ACK=1` を使う前に AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し、根拠を欠く指摘は記録付き棄却、スコープ外は別 Issue 化、修正義務が残る連鎖は上位手段や設計見直しへ切り替えて収束させる。残件は `/out-of-scope-issue` へ（独立 Warning のパーキングはしない）。
+正本は[収束判定節](../../docs-template/05-operations/deployment/multi-cli-review-orchestration.md#fix-ループの収束判定と打ち切り)。**上限は 2 巡**（PR 前起動も消費、3 巡目は巡回カウンタが停止。収束済み `--continue-review` は除外）。2 巡目 fix は直読と suite 再実行で確認（1 巡目 fix が既存ロジックを再構成した回は同じ --base と出力先のクロスモデル 1 本を 2 巡目に回す）。停止条件は既出の Critical / Warning を全解消し新規が無いこと（green（全指摘ゼロ）を待たない）。3 巡目以降に `FF_REVIEW_ROUND_ACK=1` を使う前に AC 充足・実運用入力の到達性・同系統パッチ連鎖を点検し、根拠を欠く指摘は記録付き棄却、スコープ外は別 Issue 化、修正義務が残る連鎖は上位手段や設計見直しへ切り替えて収束させる。残件は `/out-of-scope-issue` へ（独立 Warning のパーキングはしない）。
 
 ## 重要ルール
 

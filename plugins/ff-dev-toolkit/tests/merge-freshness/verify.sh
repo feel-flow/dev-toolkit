@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: 鮮度赤の --checks 分岐（--checks none / passed / 不正値）。check-merge-freshness.sh の単独変異 2 種（drop-checks-none で --checks none 案内が赤、drop-checks-allowlist で --checks invalid 拒否が赤。SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: verify-gate の fixture で不一致のホスト実体・symlink の scripts を渡すと pnpm 起動前に exit 2。fixture を空にしても完了マーカー不在で赤。
 # 空振り検出: record-gate-head.sh のsource不在は検査対象不在を名指ししてrc1（2026-10-23 macOS実測）。
 # 空振り検出: 未追跡表示の明示を本判定だけ外す変異は4件赤、失敗診断だけ外す変異は1件赤。常時dirtyは48件赤、記録器を同名の空ファイルへ替えると119件赤。各bash-n rc0、無変異288件緑（2026-10-23 macOS実測）。
@@ -1154,6 +1155,58 @@ case "$STALE_REASON" in
   "") bad "鮮度赤だけの回の REASON を読めません" ;;
   *) ok "鮮度赤だけの REASON は finish.sh の部分実行判定に当たらない" ;;
 esac
+
+# --checks none / passed / 不正値の分岐（Issue `#3010`）
+STALE_NONE_RC=0
+STALE_NONE_OUT="$(cd "$SIM_REPO" && bash "$CHECK" --remote-head "$(git_q -C "$SIM_REPO" rev-parse HEAD)" --record "$SIM_REC" --checks none 2>&1)" || STALE_NONE_RC=$?
+STALE_NONE_ACTION="$(printf '%s\n' "$STALE_NONE_OUT" | sed -n 's/^ACTION=//p')"
+if [[ "$STALE_NONE_RC" -eq 2 ]] \
+  && [[ "$STALE_NONE_ACTION" == *"通常 PR と同じモード"* ]] \
+  && [[ "$STALE_NONE_ACTION" == *"通しで 1 回回し直す"* ]] \
+  && [[ "$STALE_NONE_ACTION" != *"部分実行の記録になり"* ]] \
+  && [[ "$STALE_NONE_ACTION" != *"ゲート全体を回し直さずに進める"* ]]; then
+  ok "--checks none の鮮度赤は通常 PR と同じモードでの通し回し直しを案内し、部分再実行で進めると書かない"
+else
+  bad "--checks none の鮮度赤案内が不正（rc=${STALE_NONE_RC} action=${STALE_NONE_ACTION}）"
+fi
+STALE_PASSED_RC=0
+STALE_PASSED_OUT="$(cd "$SIM_REPO" && bash "$CHECK" --remote-head "$(git_q -C "$SIM_REPO" rev-parse HEAD)" --record "$SIM_REC" --checks passed 2>&1)" || STALE_PASSED_RC=$?
+STALE_PASSED_ACTION="$(printf '%s\n' "$STALE_PASSED_OUT" | sed -n 's/^ACTION=//p')"
+if [[ "$STALE_PASSED_RC" -eq 2 ]] \
+  && [[ "$STALE_PASSED_ACTION" == *"赤だった suite だけを"* ]] \
+  && [[ "$STALE_PASSED_ACTION" == *"PR の checks が全件成功していればゲート全体を回し直さずに進める"* ]]; then
+  ok "--checks passed の鮮度赤は従来どおり部分再実行を案内する"
+else
+  bad "--checks passed の鮮度赤案内が変わった（rc=${STALE_PASSED_RC} action=${STALE_PASSED_ACTION}）"
+fi
+STALE_BAD_CHK_RC=0
+STALE_BAD_CHK_OUT="$(cd "$SIM_REPO" && bash "$CHECK" --remote-head "$(git_q -C "$SIM_REPO" rev-parse HEAD)" --record "$SIM_REC" --checks invalid 2>&1)" || STALE_BAD_CHK_RC=$?
+if [[ "$STALE_BAD_CHK_RC" -eq 3 && "$STALE_BAD_CHK_OUT" == *"FRESHNESS=ERROR"* ]]; then
+  ok "--checks に未知の値を渡すと exit 3（FRESHNESS=ERROR）で拒否する"
+else
+  bad "--checks の不正値を拒否できていない（rc=${STALE_BAD_CHK_RC} out=${STALE_BAD_CHK_OUT}）"
+fi
+STALE_EMPTY_CHK_RC=0
+STALE_EMPTY_CHK_OUT="$(cd "$SIM_REPO" && bash "$CHECK" --remote-head "$(git_q -C "$SIM_REPO" rev-parse HEAD)" --record "$SIM_REC" --checks "" 2>&1)" || STALE_EMPTY_CHK_RC=$?
+if [[ "$STALE_EMPTY_CHK_RC" -eq 3 && "$STALE_EMPTY_CHK_OUT" == *"FRESHNESS=ERROR"* ]]; then
+  ok "--checks に空文字列を渡すと exit 3（FRESHNESS=ERROR）で拒否する（passed 相当へ倒さない）"
+else
+  bad "--checks の空文字列を拒否できていない（rc=${STALE_EMPTY_CHK_RC} out=${STALE_EMPTY_CHK_OUT}）"
+fi
+STALE_DUP_CHK_RC=0
+STALE_DUP_CHK_OUT="$(cd "$SIM_REPO" && bash "$CHECK" --remote-head "$(git_q -C "$SIM_REPO" rev-parse HEAD)" --record "$SIM_REC" --checks none --checks passed 2>&1)" || STALE_DUP_CHK_RC=$?
+if [[ "$STALE_DUP_CHK_RC" -eq 3 && "$STALE_DUP_CHK_OUT" == *"FRESHNESS=ERROR"* ]]; then
+  ok "--checks の重複指定は exit 3（FRESHNESS=ERROR）で拒否する"
+else
+  bad "--checks の重複指定を拒否できていない（rc=${STALE_DUP_CHK_RC} out=${STALE_DUP_CHK_OUT}）"
+fi
+STALE_PR_CHK_RC=0
+STALE_PR_CHK_OUT="$(cd "$SIM_REPO" && bash "$CHECK" --print-record --record "$SIM_REC" --checks none 2>&1)" || STALE_PR_CHK_RC=$?
+if [[ "$STALE_PR_CHK_RC" -eq 3 && "$STALE_PR_CHK_OUT" == *"FRESHNESS=ERROR"* ]]; then
+  ok "--print-record と --checks の併用は exit 3（FRESHNESS=ERROR）で拒否する"
+else
+  bad "--print-record と --checks の併用を拒否できていない（rc=${STALE_PR_CHK_RC} out=${STALE_PR_CHK_OUT}）"
+fi
 
 stale_case partial SIM_STALE="f0"
 contains "$SIM_REC" "STALE_ONLY_FAILED=" "STALE_ONLY_FAILED 行は値が無くても書かれる"

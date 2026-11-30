@@ -20,6 +20,46 @@
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-11-30
+
+### 追加
+
+- 時間予算の判定（`tests/time-budget/budget.sh judge --tests-dir` および `tests/run-all.sh` の呼び出し）で、ゲート 1 周の測定で上限を超えた suite だけを単独で最大 2 回測り直し、成功かつ丸ごと skip でない測定の最小値で判定するようにした。測り直しで上限内に収まれば元の値と測り直しの値の両方を `time-budget-remeasure:` 観測行へ出して緑とし、測り直しても超過または失敗/skip/実行不能な場合は従来どおり赤とする
+- `tests/run-all.sh` の `FF_RUN_ALL_WAIT=1` 待機明けで、待機中に base ブランチが `HEAD` より先行していれば suite を 1 本も実行せず終了コード 1 で鮮度停止し、`git merge` / `git rebase` による取り込みと再実行コマンドを案内するようにした（`FF_RUN_ALL_CHANGED` 指定時および鮮度 suite 実行時が対象。CI では `git fetch` せず既取得参照で照合し、ローカルの fetch 失敗時は URL 認証情報を伏せた警告を出して既存参照で照合する）。
+- `hooks/guard-issue-collision.sh`: `gh pr reopen` の実行前に、PR の最後の close コメント要約と同じ Issue を参照する別の open PR を止めずに通知するよう拡張（区間先頭の `FF_ISSUE_COLLISION_ACK=1` で抑止可能、照会失敗・打ち切り時は「未確認」を明示）
+- `scripts/finish.sh precheck`: 同じ Issue を参照する別の open PR の一覧を `OTHER_OPEN_PRS_STATUS` / `OTHER_OPEN_PR` 等で出力し、照会失敗・上限到達・`--github-input` 未提供時は「未確認」を明示して 0 件へ倒さないよう拡張
+- `multi-agent` の起動前出力境界（`prepare_output_namespace`）で、`--output-dir` に symlink を経由せず組み込みの既定出力先（`.review-results` 等）と同一の物理パスを明示した場合も、所有 marker の無い旧出力ディレクトリを未読のまま `.prev-タイムスタンプ-legacy` へ安全に退避して起動できるよう拡張（既定外パス・symlink 経由・project 設定の `output_dir`・単独 hook は引き続き拒否）
+- `grok-cli-adapter.sh` の `--probe-sandbox` を実行時の read-only 起動前ガード（`verify_readonly_prelaunch`）と同一の判定関数へ統合し、`GROK_HOME` や `read_write_paths` と作業ツリーの重複を `--print-reviewers`（`unavailable sandbox=write-granted`）および `--dry-run` の段階で事前検出、`grants-unknown` は `undetermined` として判定不能表示するよう改善
+- ハーネスの責務を「不可逆な安全境界（C）・外部環境の非自明な罠（B）・決定論的ヘルパ」へ絞り、上位原則＋推論で補える細部監視や軽微な遠回り対策は足さず段階的に削る方針を `AGENTS.md` / `CLAUDE.md`・`workflow-principles.md` 原則 4・起票 3 スキル（`/create-issue`・`/out-of-scope-issue`・`/retrospective`）へ組み込み、振り返りの許容範囲 `mitigated` 見送り基準と `Kind: keep` からの卒業（削除）Issue 提案回路を追加した
+- `ace-reuse-report.ts` に Playbook Changelog（本体または分割側 `CHANGELOG.md` / `playbook/CHANGELOG.md`）の `Helpful +1` 記録日を含めた最終活動日算出ヘルパを追加し、`ace-refine-report.ts` に長期無活動の休眠在庫アーカイブ候補枠（Helpful 1 以上かつ昇格閾値未満、`ACE_HELPFUL_STALE_DAYS` 既定 90 日、統合先・live 参照・未反映 `domain` は安全除外）を追加。
+- `/ace-refine` スキル（`SKILL.md` / `references/operations.md`）と配布テンプレート（`docs-template/08-knowledge/PLAYBOOK.md`・`docs-template/scripts/ace/README.md`）へ、休眠在庫候補の dry-run 提示と A〜D 卒業基準（上位原則＋推論で導出可能になった細部 A・手続き D を `playbook/archive/` へ verbatim 保全）を追加。
+
+### 変更
+
+- 部分ゲートで文書だけを変更したときは、ネイティブセルフレビューの文書照合を独立して実行します。重量テストでは、ランナーと横断走査を分離し、委譲状態と書き込みの判定を本番と同じ関数で直接検査して、入口スクリプトの起動回数を減らします。
+- 工数乖離の乗法対称帯（0.50 / 2.00）を 33 リポジトリ合算 2,366 件の実測分布（p25 0.50・中央値 0.75・p75 1.07・帯内率 71%）で再較正して据え置きを確認し、3 箇所の較正記録と次回発火点（合算 4,732 件・単一リポジトリ確認目安 1,010 件および定期確認）を更新した。あわせて `/create-issue` の工数目安表へ、最小値 1.0h の小変更と固定費式の非重複、多件変異実測・並行マージ下再ゲートの除外と別計上、および 4.0〜7.9h 帯の過大点検ルールを追記した
+- `merge-cleanup`（`scripts/lib/merge-cleanup-pre.sh` / `merge-cleanup-remote.sh` / `merge-cleanup-local.sh` / `merge-cleanup.sh`）で、マージ済み対象 PR の head を保持する clean な linked worktree から起動したとき、中断して main tree へ案内する代わりに `origin/base` の detached HEAD へ自動で切り替えて switch なし掃除モードで続行するように変更しました（detach した事実と元のブランチ名をサマリーに出力。未コミット変更や `git fetch` 失敗時は破壊処理前に中断し、同じ worktree で detach・再実行するコマンドを案内）。
+- `skills/merge-cleanup/SKILL.md` および `skills/merge-cleanup/references/worktree-session.md` の手動使い捨てブランチ手順を、スクリプト自動 detach の記述へ置き換えました。
+- レビュー巡回上限（`FF_REVIEW_ROUND_LIMIT` / 決定 A）で、収束済みの親証跡からの `--continue-review` 継続再レビュー（先行証跡・通常証跡の両方）を `review-evidence.py check-continue` で検証のうえ上限カウントから除外し、未解消 Critical や未収束の Warning 連鎖は従来どおり止めるよう改定
+
+### 修正
+
+- 終了コードガード（`guard-exit-code.sh` / `exit-code-guard.sh`）で 1 行の引用符付き `exit "$rc"` / `exit "${rc}"` と診断付き fail-fast グループ `|| { echo ...; exit N; }` / `|| { printf ...; exit N; }` の誤拒否を解消し、別変数・上書き・再捕獲の 1 行握り潰しは引き続き拒否するように修正しました。
+- 背景実行での名簿外コマンドに対する過剰な字面検査を縮小し、閉じたトップレベル `if ... fi` ガード後の準備行、ファイル出力を伴う名簿外の heredoc 準備行、および `rc=$?` 保持中のログ要約行の誤拒否を防止しました。
+- 全件ゲート走行中ガード（`hooks/guard-gate-in-flight.sh`）で、別 worktree のみでゲートが稼働中かつコマンドの参照候補ツリー（CWD・明示パス・ファイル symlink 解決先）が保護対象ツリー（`PROTECT_TREES`）と交差しない場合は、重い `ff_heredoc_strip` / `ff_worktree_git_write_scan` / `ff_write_scan` を省略して早期通過するように修正しました（別 worktree への直接・相対・symlink 経由の書き込みは引き続き deny）。
+- 共有書き込み走査ライブラリ（`tests/lib/review-write-scan.sh`）で同一パスへの `git check-ignore` 結果のキャッシュ、区間先頭 ACK（`FF_GATE_IN_FLIGHT_ACK=1` / `FF_REVIEW_LOCK_ACK=1`）付きの最上位区間での 256 KiB スクリプト本文走査の短絡、および置換・heredoc を含まない入力での不要な `awk` 起動削減を行い、高負荷時の 30 秒タイムアウト（`signal: killed`）を解消しました。
+- `tests/run-all/bash-hook-batch.sh` と `tests/markdown-patch-discipline-refs/literal-cases.py` のテスト用ファイル書き出しを `Path.write_text(..., newline=...)` から `Path.write_bytes((...).encode("utf-8"))` へ変更し、Python 3.9 環境でも LF 終端 UTF-8 で書き出されて通過するようにした。
+- 専用セキュリティゲートの既定判定で画像・PDF を除外し、名前の途中にある `rbac` を拾って紙版の表紙差し替えを止める誤検知を解消しました。媒体もレビュー対象に含めたい場合は、プロジェクトの `review.security_glob_extra` で指定できます。
+- Bash の集約フックで、呼び出し元の ASDD 設定が `features.hooks=false` の場合も、別リポジトリのマージラッパー宣言を適用するよう修正。同一リポジトリとローカル専用フックには引き続き無効化設定が適用されます。
+- Windows の Git Bash で、Python が CRLF で出力した証跡の照合値と担当一覧を読み取れるようにし、`--continue-review` で前回の担当 CLI を引き継げるようにした。[報告](https://github.com/feel-flow/ff-dev-toolkit/issues/174)
+- Git が表示用に引用するファイル名でも、専用セキュリティゲートのカスタム glob を実ファイル名に照合するよう修正しました。改行を含むファイル名の証跡は 1 行で出力します。
+- ホスト委譲レビューの `--extract-subagent-response` と `multi-agent.sh` / `multi-review.sh --resume` の複合呼び出し・動的変数経由の連続抽出を `tests/lib/review-write-scan.sh` で厳格かつ高速に通過させ、`scripts/lib/multi-agent-delegation-state.sh` と `scripts/lib/multi-agent-execute.sh` で先行段出力先を含む完了済み委譲レーンの自動解放を揃えた
+- 先行レビュー出力先（`.review-results-precheck/`）を `hooks/guard-review-in-flight.sh`・`tests/lib/review-in-flight-judge.sh`・`tests/lib/review-lane-scope.sh`・`tests/lib/review-write-scan.sh` のロック・レーン探索、稼働出力先に応じた書き込み免除、復旧案内、symlink 検査対象へ追加した
+- `tests/lib/review-write-scan.sh` が算術展開内の比較・シフト演算子をリダイレクトと誤読しないようにし、同一呼び出し内のリダイレクト・コマンド置換内のサブシェルリダイレクト・算術展開内の入れ子コマンド置換は従来どおり deny を維持した
+- `finish.sh precheck` の Refs 対象判定（`closingIssuesReferences` が空で Refs 対象がある PR）で、`guard-effort-actual.sh` と共有のライブラリ（`scripts/lib/effort-actual-check.sh`）を使い、実績未記入かつ継続報告コメントが無い `ff-effort` 付き OPEN Issue を全件 `EFFORT_REPORT_MISSING=` で列挙して `PRECHECK=blocked`（rc 1）で止めるように修正。
+- `finish.sh precheck` の初回判定前に PR の `headRefOid` と `git ls-remote origin refs/heads/headRefName` を照合し、push 直後の反映遅れ時は上限付きで再読込待機、上限超過時は両方の SHA と次の一手を出して停止するように修正（`ls-remote` 失敗・fork PR は従来どおり続行）。
+- `check-merge-freshness.sh` に `--checks passed|none` を追加し、PR に checks が無い回の鮮度赤案内（`FRESH_ACTION`）を通常 PR と同じモードでの通し回し直し案内へ揃えるように修正。
+
 ## [2.4.0] - 2026-11-28
 
 ### 追加

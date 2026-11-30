@@ -6,7 +6,7 @@
 # --- usage:start ---
 #   check-merge-freshness.sh --remote-head <SHA40> [--measured <SHA40>] [--base <SHA40>]
 #                            [--record <パス> [--record-from-other-checkout]]
-#                            [--fetch] [--remote <名前>]
+#                            [--checks passed|none] [--fetch] [--remote <名前>]
 #   check-merge-freshness.sh --print-record [--record <パス>]
 #
 #   --remote-head  マージ対象 PR の先端（`gh pr view --json headRefOid --jq .headRefOid`）
@@ -27,6 +27,9 @@
 #                  40 桁の小文字 16 進でない値は検査不成立（exit 3）。`COVERS_DIFF` がこの値と
 #                  同じ 40 桁のときだけ、部分実行の理由に「導入先の判定で差分を覆っている」
 #                  を添え、`DIFF_COVERED=yes` を出す。終了コードは 2 のまま（全件緑へ昇格しない）
+#   --checks       PR の checks 状態（`passed` または `none`）。鮮度赤だけの回の `ACTION` 分岐に使う。
+#                  `none` のときは部分再実行ではマージの根拠にならないため、通常 PR と同じモードで
+#                  通しを 1 回回し直す案内を返す。省略時は `passed` 相当（従来互換）。未知の値は exit 3
 #   --print-record 照合せず、記録の中身（ゲート名・モード・結果・時刻）を出力する。
 #                  一致時の無出力を崩さずに、報告へ実測の素性を載せるための入口
 # --- usage:end ---
@@ -299,6 +302,8 @@ REMOTE_HEAD=""
 MEASURED=""
 BASE_OID=""
 RECORD_PATH=""
+CHECKS_STATE=""
+HAVE_CHECKS=0
 DO_FETCH=0
 PRINT_RECORD=0
 REMOTE_NAME="origin"
@@ -324,7 +329,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 usage_error() {
   printf 'FRESHNESS=ERROR\n'
   printf 'REASON=%s\n' "$*"
-  printf 'ACTION=%s\n' "使い方: check-merge-freshness.sh --remote-head <SHA40> [--measured <SHA40>] [--base <SHA40>] [--record <パス> [--record-from-other-checkout]] [--fetch]。検査は成立していないので一致として扱わないこと"
+  printf 'ACTION=%s\n' "使い方: check-merge-freshness.sh --remote-head <SHA40> [--measured <SHA40>] [--base <SHA40>] [--record <パス> [--record-from-other-checkout]] [--checks passed|none] [--fetch]。検査は成立していないので一致として扱わないこと"
   exit 3
 }
 
@@ -334,6 +339,14 @@ while [[ $# -gt 0 ]]; do
     --measured)    [[ $# -ge 2 ]] || usage_error "--measured に値がありません"; MEASURED="$2"; shift 2 ;;
     --base)        [[ $# -ge 2 ]] || usage_error "--base に値がありません"; BASE_OID="$2"; shift 2 ;;
     --record)      [[ $# -ge 2 ]] || usage_error "--record に値がありません"; RECORD_PATH="$2"; shift 2 ;;
+    --checks)
+      [[ $# -ge 2 ]] || usage_error "--checks に値がありません"
+      [[ "$HAVE_CHECKS" -eq 0 ]] || usage_error "--checks が複数回指定されています（${CHECKS_STATE} と ${2:-（空）}）"
+      case "$2" in
+        passed|none) CHECKS_STATE="$2"; HAVE_CHECKS=1 ;;
+        *) usage_error "--checks は passed または none を指定してください（受領: ${2:-（空）}）" ;;
+      esac
+      shift 2 ;;
     --remote)      [[ $# -ge 2 ]] || usage_error "--remote に値がありません"; REMOTE_NAME="$2"; shift 2 ;;
     --fetch)       DO_FETCH=1; shift ;;
     --record-from-other-checkout) OTHER_CHECKOUT=1; shift ;;
@@ -357,6 +370,9 @@ is_sha40() {
 # （宣言が効いたと読み違えた呼び出し側を検査不成立で止める）。
 if [[ "$PRINT_RECORD" -eq 1 && "$OTHER_CHECKOUT" -eq 1 ]]; then
   usage_error "--print-record と --record-from-other-checkout は併用できません（--print-record は照合せず、宣言は効きません。--print-record --record <パス> で読み出すこと）"
+fi
+if [[ "$PRINT_RECORD" -eq 1 && "$HAVE_CHECKS" -eq 1 ]]; then
+  usage_error "--print-record と --checks は併用できません（--print-record は照合せず、--checks は効きません）"
 fi
 if [[ "$PRINT_RECORD" -eq 1 ]]; then
   command -v git >/dev/null 2>&1 || usage_error "git が見つかりません"
@@ -508,6 +524,10 @@ if [[ -z "$MEASURED" ]]; then
       stale_only_re='^[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*$'
       if [[ "$RECORD_STALE_ONLY" =~ $stale_only_re \
             && "$RECORD_COMMIT" == "$REMOTE_HEAD" && "$RECORD_DIRTY" == "no" ]]; then
+        if [[ "$CHECKS_STATE" == "none" ]]; then
+          undetermined "直近のゲートの赤は base の先行による鮮度赤だけです（${RECORD_STALE_ONLY} / ${RECORD_GATE:-gate} / ${RECORD_AT:-時刻不明}）" \
+                       "base を取り込み、この PR に checks は無いため取り込んだ HEAD で通常 PR と同じモードのゲート（${RECORD_GATE:-gate}、ff-dev-toolkit では FF_RUN_ALL_CHANGED=1）を通しで 1 回回し直すこと（全件モードへ上げない。赤だった suite の確認先: ${RECORD_STALE_ONLY}）。取り込んでも赤いままなら変更起因の赤"
+        fi
         undetermined "直近のゲートの赤は base の先行による鮮度赤だけです（${RECORD_STALE_ONLY} / ${RECORD_GATE:-gate} / ${RECORD_AT:-時刻不明}）" \
                      "base を取り込み、赤だった suite だけを ${RECORD_GATE:-gate} へ verify.sh のパスで名指しして回し直すこと（${RECORD_STALE_ONLY}）。緑なら部分実行の記録になり、PR の checks が全件成功していればゲート全体を回し直さずに進める。取り込んでも赤いままなら変更起因の赤"
       fi

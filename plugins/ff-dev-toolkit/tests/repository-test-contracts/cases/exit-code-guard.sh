@@ -195,6 +195,58 @@ bash tests/run-all.sh || exit 1
 ;;
 esac | cat
 echo done'
+# Issue `#2837`: 1 行形の引用符付き `exit "$rc"` / `exit "${rc}"` を通し、欠落・別変数・上書きは止める
+EXITCODE_PROBE_GATE_1LINE_QUOTED_EXIT='bash tests/run-all.sh > log 2>&1; rc=$?; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_BRACE_QUOTED_EXIT='bash tests/run-all.sh > log 2>&1; rc=$?; exit "${rc}"'
+EXITCODE_PROBE_GATE_1LINE_ECHO_QUOTED_EXIT='bash tests/run-all.sh > log 2>&1; rc=$?; echo "EXIT=$rc"; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_MISSING_EXIT='bash tests/run-all.sh > log 2>&1; rc=$?; echo "EXIT=$rc"'
+EXITCODE_PROBE_GATE_1LINE_OTHER_VAR='bash tests/run-all.sh > log 2>&1; rc=$?; exit "$other"'
+EXITCODE_PROBE_GATE_1LINE_OTHER_VAR_BARE='bash tests/run-all.sh > log 2>&1; rc=$?; exit $other'
+EXITCODE_PROBE_GATE_1LINE_OVERWRITE='bash tests/run-all.sh > log 2>&1; rc=$?; rc=0; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_OVERWRITE_ECHO='bash tests/run-all.sh > log 2>&1; rc=$?; echo "$rc"; rc=0; exit "$rc"'
+# Issue `#2816` / `#2907`: 診断を出して非ゼロで終わる限定的な fail-fast グループ `|| { echo/printf ...; exit N; }`
+EXITCODE_PROBE_GATE_OR_BRACE_ECHO='bash tests/run-all.sh > log 2>&1 || { echo "failed" >&2; exit 1; }'
+EXITCODE_PROBE_GATE_OR_BRACE_PRINTF='bash tests/run-all.sh > log 2>&1 || { printf "%s\n" "failed" >&2; exit 2; }'
+EXITCODE_PROBE_GATE_OR_BRACE_EXIT0='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 0; }'
+EXITCODE_PROBE_GATE_OR_BRACE_EXIT256='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 256; }'
+EXITCODE_PROBE_GATE_OR_BRACE_WRAPPER='bash tests/run-all.sh > log 2>&1 || { echo "failed"; env exit 1; }'
+EXITCODE_PROBE_GATE_OR_SUBSHELL_GROUP='bash tests/run-all.sh > log 2>&1 || ( echo "failed"; exit 1 )'
+EXITCODE_PROBE_GATE_OR_BRACE_OTHER_CMD='bash tests/run-all.sh > log 2>&1 || { echo "failed"; touch /tmp/x; exit 1; }'
+EXITCODE_PROBE_GATE_OR_BRACE_OR_SEP='bash tests/run-all.sh > log 2>&1 || { echo "failed" || exit 1; }'
+EXITCODE_PROBE_GATE_OR_BRACE_BG='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 1; } &'
+EXITCODE_PROBE_GATE_OR_BRACE_PIPE='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 1; } | cat'
+EXITCODE_PROBE_GATE_IF_BODY_PIPE_OR_EXIT1='if [ -n "$RUN" ]; then
+bash tests/run-all.sh || exit 1
+fi | cat
+echo done'
+EXITCODE_PROBE_GATE_CLOSED_IF_THEN_OR_BRACE='if [ -z "$ROOT" ]; then echo "missing" >&2; exit 2; fi
+bash tests/run-all.sh > log 2>&1 || { echo "failed" >&2; exit 1; }'
+# 2-lane レビューで検出された 1 行握り潰し・グループリダイレクト・入れ子 if の境界ケース
+EXITCODE_PROBE_GATE_1LINE_RECAPTURE='bash tests/run-all.sh > log 2>&1; rc=$?; rc=$?; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_TEST_ECHO='bash tests/run-all.sh > log 2>&1; rc=$?; [ "$rc" -ne 0 ] && echo "FAIL"'
+EXITCODE_PROBE_GATE_1LINE_TEST_OTHER='bash tests/run-all.sh > log 2>&1; rc=$?; [ "$rc" -ne 0 ] && echo "FAIL"; exit "$other"'
+EXITCODE_PROBE_GATE_1LINE_TEST_OVERWRITE='bash tests/run-all.sh > log 2>&1; rc=$?; [ "$rc" -ne 0 ]; rc=0; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_ECHO_SUBST='bash tests/run-all.sh > log 2>&1; rc=$?; echo $(true; exit "$rc")'
+EXITCODE_PROBE_GATE_1LINE_AND_CAPTURE='rc=0; bash tests/run-all.sh > log 2>&1 && rc=$?; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_OR_ZERO='bash tests/run-all.sh > log 2>&1 || rc=0; exit "$rc"'
+EXITCODE_PROBE_GATE_1LINE_OR_OTHER_EXIT='bash tests/run-all.sh > log 2>&1 || exit "$other"'
+EXITCODE_PROBE_GATE_1LINE_OR_SUBSHELL_EXIT='bash tests/run-all.sh > log 2>&1 || ( echo "fail"; exit "$rc" )'
+EXITCODE_PROBE_GATE_1LINE_BG_EXIT='bash tests/run-all.sh > log 2>&1; rc=$?; exit "$rc" &'
+EXITCODE_PROBE_GATE_PIPE_GREP_QUOTED_EXIT='bash tests/run-all.sh | grep -F FAILED; rc=$?; exit "$rc"'
+EXITCODE_PROBE_GATE_PIPE_SED_QUOTED_EXIT='bash tests/run-all.sh | sed -n "1,5p"; rc=$?; exit "$rc"'
+EXITCODE_PROBE_GATE_BRACE_REDIR_OK='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 1; } >&2
+bash tests/run-all.sh > log 2>&1 || exit 1'
+EXITCODE_PROBE_GATE_BRACE_REDIR_EXIT0='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 0; } >&2'
+EXITCODE_PROBE_GATE_BRACE_REDIR_ECHO='bash tests/run-all.sh > log 2>&1; { echo done; } >/dev/null'
+EXITCODE_PROBE_GATE_BRACE_PIPE_TRUE='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 1; } | true'
+EXITCODE_PROBE_GATE_BRACE_PIPE_SED='bash tests/run-all.sh > log 2>&1 || { echo "failed"; exit 1; } | sed "s/a/b/"'
+EXITCODE_PROBE_GATE_NESTED_IF_PIPE='if if true; then false; fi; then
+bash tests/run-all.sh || exit 1
+fi | cat
+echo done'
+EXITCODE_PROBE_GATE_1LINE_BRACE_STATUS='bash tests/run-all.sh > log 2>&1; rc=${?}; exit "$rc"'
+EXITCODE_PROBE_GATE_FI_REDIR_THEN_OR='if [ -z "$ROOT" ]; then echo missing; exit 2; fi>/dev/null
+bash tests/run-all.sh > log 2>&1 || exit 1'
 EXITCODE_PROBE_GATE_ELIF="if [ x = y ]; then
   bash tests/run-all.sh > log 2>&1
 elif [ a = b ]; then
@@ -534,6 +586,126 @@ exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_CASE_PIPE_OR_EXIT1" hit gat
 exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_CASE_THEN_OR_EXIT1" hit gate-exit-swallowed \
   "終了コード検出器が ブロック（case）の後の行の \`|| exit 1\` を fail-fast の例外にしない（単位の中で一度ブロックが出たら以降は止める側。self-test）" \
   "終了コード検出器が ブロックの後の行を例外にしている — 深さを数えずに、最初のブロックより前の行だけを例外にする"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_QUOTED_EXIT" nohit "" \
+  "終了コード検出器が 1 行の引用符付き \`rc=\$?; exit \"\$rc\"\` を誤検出しない（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の引用符付き \`exit \"\$rc\"\` を誤検出する"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_BRACE_QUOTED_EXIT" nohit "" \
+  "終了コード検出器が 1 行の引用符付き \`rc=\$?; exit \"\${rc}\"\` を誤検出しない（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の引用符付き \`exit \"\${rc}\"\` を誤検出する"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_ECHO_QUOTED_EXIT" nohit "" \
+  "終了コード検出器が 1 行の \`rc=\$?; echo \"EXIT=\$rc\"; exit \"\$rc\"\` を誤検出しない（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の診断付き \`exit \"\$rc\"\` を誤検出する"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_MISSING_EXIT" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`rc=\$?; echo \"EXIT=\$rc\"\`（exit 欠落）を検出できる（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の exit 欠落を取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OTHER_VAR" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の別変数 \`rc=\$?; exit \"\$other\"\` を検出できる（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の別変数引用符付き exit を取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OTHER_VAR_BARE" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の別変数 \`rc=\$?; exit \$other\` を検出できる（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の別変数 exit を取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OVERWRITE" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`rc=\$?; rc=0; exit \"\$rc\"\`（上書き）を検出できる（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の rc 上書きを取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OVERWRITE_ECHO" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`rc=\$?; echo \"\$rc\"; rc=0; exit \"\$rc\"\`（診断後に上書き）を検出できる（self-test。Issue \`#2837\`）" \
+  "終了コード検出器が 1 行の診断後 rc 上書きを取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_ECHO" nohit "" \
+  "終了コード検出器が fail-fast グループ \`|| { echo …; exit 1; }\` を誤検出しない（self-test。Issue \`#2816\`）" \
+  "終了コード検出器が \`|| { echo …; exit 1; }\` を握り潰しと見ている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_PRINTF" nohit "" \
+  "終了コード検出器が fail-fast グループ \`|| { printf …; exit 2; }\` を誤検出しない（self-test。Issue \`#2816\`）" \
+  "終了コード検出器が \`|| { printf …; exit 2; }\` を握り潰しと見ている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_EXIT0" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 0; }\` を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がグループ内の exit 0 を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_EXIT256" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 256; }\` を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がグループ内の exit 256 を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_WRAPPER" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; env exit 1; }\`（ラッパ越し exit）を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がグループ内のラッパ越し exit を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_SUBSHELL_GROUP" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| ( echo …; exit 1 )\`（サブシェル）を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がサブシェルグループを fail-fast と見ている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_OTHER_CMD" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; touch …; exit 1; }\`（echo/printf 以外のコマンド）を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がグループ内の echo/printf 以外のコマンドを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_OR_SEP" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo … || exit 1; }\`（|| 区切り）を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がグループ内の || 区切りを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_BG" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 1; } &\`（末尾 &）を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器が末尾 & 付きグループを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OR_BRACE_PIPE" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 1; } | cat\`（パイプ付き）を検出できる（self-test。Issue \`#2816\`）" \
+  "終了コード検出器がパイプ付きグループを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_IF_BODY_PIPE_OR_EXIT1" hit gate-exit-swallowed \
+  "終了コード検出器が パイプに繋いだ if 本体内の \`|| exit 1\` を検出できる（self-test。Issue \`#2907\`）" \
+  "終了コード検出器が未閉鎖 if 本体内の \`|| exit 1\` を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_CLOSED_IF_THEN_OR_BRACE" nohit "" \
+  "終了コード検出器が 閉じた 1 行 \`if … fi\` の後の \`|| { echo …; exit 1; }\` を誤検出しない（self-test。Issue \`#2907\`）" \
+  "終了コード検出器が閉じた if ガードの後の fail-fast グループを誤検出する"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_RECAPTURE" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の再捕獲 \`rc=\$?; rc=\$?; exit \"\$rc\"\` を検出できる（self-test）" \
+  "終了コード検出器が 1 行の再捕獲による 0 上書きを取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_TEST_ECHO" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の途中参照後 echo 終端 \`[ \"\$rc\" -ne 0 ] && echo\` を検出できる（self-test）" \
+  "終了コード検出器が途中の参照で echo 終端を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_TEST_OTHER" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の途中参照後別変数 exit \`exit \"\$other\"\` を検出できる（self-test）" \
+  "終了コード検出器が途中の参照で別変数 exit を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_TEST_OVERWRITE" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の途中参照後上書き \`[ \"\$rc\" -ne 0 ]; rc=0; exit \"\$rc\"\` を検出できる（self-test）" \
+  "終了コード検出器が途中の参照後の rc=0 上書きを取りこぼす"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_ECHO_SUBST" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`echo \$(true; exit \"\$rc\")\`（置換内 ;）を検出できる（self-test）" \
+  "終了コード検出器がコマンド置換内の exit を消費と誤認している"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_AND_CAPTURE" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`&& rc=\$?; exit \"\$rc\"\`（失敗時スキップ）を検出できる（self-test）" \
+  "終了コード検出器が && 後ろの rc=\$? を失敗時の捕獲と誤認している"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OR_ZERO" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`|| rc=0; exit \"\$rc\"\`（0 代入）を検出できる（self-test）" \
+  "終了コード検出器が || rc=0 を失敗の捕獲と誤認している"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OR_OTHER_EXIT" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`|| exit \"\$other\"\`（未捕獲の別変数）を検出できる（self-test）" \
+  "終了コード検出器が || 後ろの未捕獲変数 exit を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_OR_SUBSHELL_EXIT" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`|| ( echo \"fail\"; exit \"\$rc\" )\` を検出できる（self-test）" \
+  "終了コード検出器がサブシェル内の変数 exit を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_BG_EXIT" hit gate-exit-swallowed \
+  "終了コード検出器が 1 行の \`rc=\$?; exit \"\$rc\" &\`（背景化 exit）を検出できる（self-test）" \
+  "終了コード検出器が背景化した exit を伝播と誤認している"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_PIPE_GREP_QUOTED_EXIT" hit gate-exit-swallowed \
+  "終了コード検出器が パイプ手前段 + \`| grep ...; rc=\$?; exit \"\$rc\"\` を検出できる（self-test）" \
+  "終了コード検出器がパイプ手前段ゲートの引用符付き exit を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_PIPE_SED_QUOTED_EXIT" hit gate-exit-swallowed \
+  "終了コード検出器が パイプ手前段 + \`| sed ...; rc=\$?; exit \"\$rc\"\` を検出できる（self-test）" \
+  "終了コード検出器がパイプ手前段 + sed の引用符付き exit を素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_BRACE_REDIR_OK" nohit "" \
+  "終了コード検出器が \`|| { echo …; exit 1; } >&2\` と続く \`|| exit 1\` を誤検出しない（self-test）" \
+  "終了コード検出器が } >&2 付き fail-fast グループまたは後続行を誤検出する"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_BRACE_REDIR_EXIT0" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 0; } >&2\` を検出できる（self-test）" \
+  "終了コード検出器が } >&2 付きの exit 0 グループを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_BRACE_REDIR_ECHO" hit gate-exit-swallowed \
+  "終了コード検出器が \`; { echo done; } >/dev/null\` を検出できる（self-test）" \
+  "終了コード検出器が >/dev/null 付きの echo グループを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_BRACE_PIPE_TRUE" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 1; } | true\` を検出できる（self-test）" \
+  "終了コード検出器が非フィルタへのパイプ付きグループを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_BRACE_PIPE_SED" hit gate-exit-swallowed \
+  "終了コード検出器が \`|| { echo …; exit 1; } | sed …\` を検出できる（self-test）" \
+  "終了コード検出器が sed へのパイプ付きグループを素通しにしている"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_NESTED_IF_PIPE" hit gate-exit-swallowed \
+  "終了コード検出器が 条件部入れ子 \`if if …; fi; then\` 内の \`|| exit 1\` を検出できる（self-test）" \
+  "終了コード検出器が条件部入れ子 if の深さを誤って 0 に戻している"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_1LINE_BRACE_STATUS" nohit "" \
+  "終了コード検出器が \`rc=\${?}; exit \"\$rc\"\` を誤検出しない（self-test）" \
+  "終了コード検出器が \${?} 記法の捕獲を誤検出する"
+exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_FI_REDIR_THEN_OR" nohit "" \
+  "終了コード検出器が \`fi>/dev/null\` で閉じた if 後の \`|| exit 1\` を誤検出しない（self-test）" \
+  "終了コード検出器が空白なしリダイレクト付き fi で if_depth を閉じられていない"
 exitcode_expect exit_code_scan "$EXITCODE_PROBE_GATE_OVERWRITE_SAMELINE" hit gate-exit-dropped \
   "終了コード検出器が 同じ行の診断参照 + 無条件上書き を検出できる（self-test）" \
   "終了コード検出器が 上書き判定を論理行全体へ当てている — 同居する診断参照で上書きを見逃す"

@@ -754,6 +754,7 @@ else
 
     # 重い suite を先に投入し、最後の 1 本だけを待つ時間を減らす。検査対象は変えない。
     "$SCRIPT_DIR/run-all/verify.sh"
+    "$SCRIPT_DIR/repository-test-contracts/verify.sh"
     # 起動時の負荷・独立並走・unknownを成功/失敗の実runnerで検証する。
     "$SCRIPT_DIR/run-all-startup-load/verify.sh"
     # 統合レポートの CRITICAL_BLOCK 判定の構造検査（Issue `#272`）と観点別段階化の
@@ -1433,6 +1434,7 @@ else
     # 既定の挙動が変わっていないことを stub CLI の起動回数で実測する。
     # 一時 git リポジトリ + stub CLI（〜20 秒）。実 CLI・ネットワーク・課金は伴わない。
     "$SCRIPT_DIR/multi-agent-host-delegation/verify.sh"
+    "$SCRIPT_DIR/native-self-review-docs/verify.sh"
     # レビュー本文を含まない捕捉結果の fail-loud 契約（Issue #893）: 受理条件
     # （正は scripts/adapters/adapter-common.sh の review_body_present ヘッダ —
     # ここに列挙を複製しない）の両方向 + アダプタ実走での INCOMPLETE 降格 +
@@ -1724,6 +1726,7 @@ REQUIRED_SUITES=(
   ace-scripts-mirror-selftest
   mcp-state-selftest
   run-all
+  repository-test-contracts
   # 一時領域が無いと、以下が単独で守る実行時契約が丸ごと消える。単体 suite は
   # 環境都合を ○ skip として区別するが、run-all では明示許可なしの skip を通さない
   # （Issue #436 / #440）。「TMPDIR 書込不可でも全体を緑」は目標にしない。
@@ -1768,6 +1771,7 @@ REQUIRED_SUITES=(
   # (a) 委譲指定なのに CLI を起動する (b) 委譲待ちを成功として返す (c) 別入力への応答を
   # 今回の結果として受理する、のどれが退行しても緑で通る。skip 条件は一時領域の有無だけ。
   multi-agent-host-delegation
+  native-self-review-docs
   review-diff-scope
   # base 解決が「古くないほうの ref」を採る契約はこの suite だけが見ており、一時領域
   # 不足で消えると、stale なローカル base 経由で他ブランチの差分がレビュー対象へ混入
@@ -2853,9 +2857,9 @@ CHANGED_DOC_REPO_PATHS=(
 # claim と変更一覧の突き合わせ・公開同期対象の走査。字面の交差で既に選ばれる suite も入れてある
 # （交差は suite が token を書き換えると黙って外れるので、文書契約面では名指しで下限を固定する）。
 # 名前は登録一覧に実在しなければならない: 改名・削除で 1 つでも欠けた回は全件へ倒す（少なく回す
-# 側へ倒さない）。束の全要素が登録一覧に在ることは tests/run-all/cases/changed-selection.sh が固定する。
+# 側へ倒さない）。束の全要素が登録一覧に在ることは tests/run-all/cases/changed-selection-live.sh が固定する。
 CHANGED_DOC_SUITES=(
-  "run-all"
+  "repository-test-contracts"
   "docs-gates"
   "section-ref-existence"
   "root-instructions-parity"
@@ -2879,13 +2883,14 @@ CHANGED_DOC_SUITES=(
 #    依存の不在など環境都合で skip する suite は入れない — 回せる環境では回るので、skip の
 #    fail-closed を保つ。明示起動の指定がある回は、suite が回りうるので外さない（判定は
 #    ff_changed_never_runs。CI などで suite が別の理由で skip した回は、従来どおり印が付かない）。
-#    名簿と suite 側の分岐の対応は tests/run-all/cases/changed-selection.sh（47-P）が固定する。
+#    名簿と suite 側の分岐の対応は tests/run-all/cases/changed-selection-live.sh（47-P）が固定する。
 CHANGED_NEVER_RUN_SUITES=(
   "public-layout"
 )
 
 CHANGED_MODE=0              # 1 = 変更ベースの選択で SCRIPTS を絞った
 CHANGED_REQUESTED=0         # 1 = 変更ベースの選択を試みた（全件へ倒した回も含む）。回し直しの案内の前置に使う
+PRE_CHANGED_SCRIPTS=()      # ff_changed_select 実行前の SCRIPTS 退避（待機明け再選択用）
 CHANGED_FALLBACK_REASON=""  # 空でなければ全件へ倒した理由
 CHANGED_BASE_LABEL=""
 CHANGED_BASE_SHA=""         # 解決済みの base コミット SHA（40 桁小文字 16 進。全件フォールバック時は空）
@@ -3264,6 +3269,7 @@ if [[ -n "${FF_RUN_ALL_CHANGED:-}" && "${FF_RUN_ALL_CHANGED}" != "0" ]]; then
     echo "⚠️  FF_RUN_ALL_FAST=1 と FF_RUN_ALL_CHANGED が同時に指定されています（矛盾）。除外の少ない側の高速モードを採ります" >&2
   else
     CHANGED_REQUESTED=1
+    PRE_CHANGED_SCRIPTS=("${SCRIPTS[@]}")
     ff_changed_select "$FF_RUN_ALL_CHANGED"
   fi
 fi
@@ -3370,6 +3376,410 @@ ff_scripts_include_run_all_verify() {
   return 1
 }
 
+# 鮮度検査 suite の名簿（origin/<default> の先行で `✗ 鮮度:` を出して落ちる suite）。
+# 待機明けの base 鮮度停止（ff_post_wait_check_base_freshness。Issue `#3041`）が対象判定に使う。
+# 実体（tests/lib/stale-base.sh を読み込む suite 集合）との一致は tests/run-all/cases/wait-base-freshness.sh が固定する。
+FRESHNESS_SUITES=(
+  "changelog-fragments"
+  "shared-version-convergence"
+)
+
+ff_scripts_include_freshness_suite() {
+  local script_dir_phys="" target_dir="" target="" s="" s_dir="" s_base="" f=""
+  [[ ${#SCRIPTS[@]} -gt 0 ]] || return 1
+  script_dir_phys="$(CDPATH='' cd -P -- "$SCRIPT_DIR" 2>/dev/null && pwd -P)" || script_dir_phys="$SCRIPT_DIR"
+  for s in "${SCRIPTS[@]}"; do
+    s_base="${s##*/}"
+    [[ "$s_base" == "verify.sh" ]] || continue
+    s_dir="$(CDPATH='' cd -P -- "$(dirname -- "$s")" 2>/dev/null && pwd -P)" || s_dir=""
+    for f in "${FRESHNESS_SUITES[@]}"; do
+      if [[ "$s" == "$SCRIPT_DIR/${f}/verify.sh" ]]; then
+        return 0
+      fi
+      target_dir="$(CDPATH='' cd -P -- "$SCRIPT_DIR/${f}" 2>/dev/null && pwd -P)" || target_dir="${script_dir_phys}/${f}"
+      target="${target_dir}/verify.sh"
+      if [[ -n "$s_dir" && "${s_dir}/verify.sh" == "$target" ]]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
+ff_post_wait_build_rerun_cmd() {
+  local prefix="" cmd="" a=""
+  if [[ "${ALLOW_TMPDIR_ROOT:-0}" == "1" ]]; then
+    prefix="${prefix}FF_RUN_ALL_ALLOW_TMPDIR_ROOT=1 "
+  fi
+  if [[ "${ALLOW_MISSING_MCP_DEPS:-0}" == "1" ]]; then
+    prefix="${prefix}FF_RUN_ALL_ALLOW_MISSING_MCP_DEPS=1 "
+  fi
+  prefix="${prefix}FF_RUN_ALL_WAIT=1 "
+  if [[ "$CHANGED_REQUESTED" == "1" ]]; then
+    prefix="${prefix}FF_RUN_ALL_CHANGED=$(printf '%q' "$_ff_orig_changed") "
+  elif [[ "$FULL_EXPLICIT" == "1" ]]; then
+    prefix="${prefix}FF_RUN_ALL_FULL=1 "
+  elif [[ "${FF_RUN_ALL_FAST:-}" == "0" ]]; then
+    prefix="${prefix}FF_RUN_ALL_FAST=0 "
+  fi
+  cmd="${prefix}bash $(printf '%q' "$SELF_PATH")"
+  if [[ "$USING_DEFAULT_SCRIPTS" != "1" && ${#_ff_orig_args[@]} -gt 0 ]]; then
+    for a in "${_ff_orig_args[@]}"; do
+      cmd="${cmd} $(printf '%q' "$a")"
+    done
+  fi
+  printf '%s' "$cmd"
+}
+
+# 呼び出し元から継承した GIT_DIR / GIT_WORK_TREE 等に引きずられずに対象リポジトリの git を実行する。
+ff_pw_git() { # <repo_dir> <git-args...>
+  local _pw_dir="$1"
+  shift
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX \
+    git -C "$_pw_dir" "$@"
+}
+
+# 比較対象 ref を remote 追跡参照またはローカル参照へ分解する。
+# 出力変数: PW_REMOTE / PW_REMOTE_BRANCH / PW_DISPLAY_REF / PW_VERIFY_REF
+ff_post_wait_resolve_remote_ref() { # <repo_root> <raw_ref>
+  local repo_root="$1" raw="$2" full="" sym="" rest="" cand_remote="" cand_branch=""
+  PW_REMOTE=""
+  PW_REMOTE_BRANCH=""
+  PW_DISPLAY_REF=""
+  PW_VERIFY_REF=""
+  [[ -n "$raw" && "$raw" != -* ]] || return 1
+
+  case "$raw" in
+    refs/remotes/*/HEAD)
+      sym="$(ff_pw_git "$repo_root" symbolic-ref --quiet "$raw" 2>/dev/null)" || return 1
+      raw="$sym"
+      ;;
+    */HEAD)
+      if sym="$(ff_pw_git "$repo_root" symbolic-ref --quiet "refs/remotes/${raw}" 2>/dev/null)" && [[ -n "$sym" ]]; then
+        raw="$sym"
+      fi
+      ;;
+  esac
+
+  case "$raw" in
+    refs/remotes/*/*)
+      rest="${raw#refs/remotes/}"
+      ;;
+    refs/*)
+      ;;
+    */*)
+      cand_remote="${raw%%/*}"
+      cand_branch="${raw#*/}"
+      if [[ -n "$cand_remote" && -n "$cand_branch" && "$cand_branch" != "HEAD" && "$cand_branch" != -* ]] \
+        && ff_pw_git "$repo_root" check-ref-format "refs/heads/${cand_branch}" >/dev/null 2>&1 \
+        && ! ff_pw_git "$repo_root" show-ref --verify --quiet "refs/heads/${raw}" 2>/dev/null \
+        && ff_pw_git "$repo_root" config --get "remote.${cand_remote}.url" >/dev/null 2>&1; then
+        rest="$raw"
+      else
+        full="$(ff_pw_git "$repo_root" rev-parse --symbolic-full-name --verify --quiet "$raw" 2>/dev/null)" || full=""
+        case "$full" in
+          refs/remotes/*/*) rest="${full#refs/remotes/}" ;;
+        esac
+      fi
+      ;;
+    *)
+      full="$(ff_pw_git "$repo_root" rev-parse --symbolic-full-name --verify --quiet "$raw" 2>/dev/null)" || full=""
+      case "$full" in
+        refs/remotes/*/*) rest="${full#refs/remotes/}" ;;
+      esac
+      ;;
+  esac
+
+  if [[ -n "$rest" && "$rest" == */* ]]; then
+    cand_remote="${rest%%/*}"
+    cand_branch="${rest#*/}"
+    if [[ -n "$cand_remote" && -n "$cand_branch" && "$cand_branch" != "HEAD" && "$cand_branch" != -* ]] \
+      && ff_pw_git "$repo_root" check-ref-format "refs/heads/${cand_branch}" >/dev/null 2>&1 \
+      && ff_pw_git "$repo_root" config --get "remote.${cand_remote}.url" >/dev/null 2>&1; then
+      PW_REMOTE="$cand_remote"
+      PW_REMOTE_BRANCH="$cand_branch"
+      PW_DISPLAY_REF="${cand_remote}/${cand_branch}"
+      PW_VERIFY_REF="refs/remotes/${cand_remote}/${cand_branch}"
+      return 0
+    fi
+  fi
+
+  PW_DISPLAY_REF="$raw"
+  PW_VERIFY_REF="${full:-$raw}"
+  return 0
+}
+
+# remote.<remote>.fetch の refspec 設定から、追跡先 verify_ref に対応するリモート側ソース refspec を逆引きする。
+# 別名追跡（例: +refs/heads/release:refs/remotes/origin/integration）環境で別ブランチを誤上書きしないための解決器。
+# 出力変数: PW_FETCH_SPEC（0=解決済み / 1=remote.<remote>.fetch が設定済みだが verify_ref への対応なし）
+ff_post_wait_resolve_fetch_spec() { # <repo_root> <remote> <verify_ref> <remote_branch>
+  local repo_root="$1" remote="$2" verify_ref="$3" remote_branch="$4"
+  local line="" spec="" lhs="" rhs="" lhs_pre="" lhs_suf="" rhs_pre="" rhs_suf="" mid="" cand_src=""
+  local has_any=0 exact_spec="" wild_spec=""
+  PW_FETCH_SPEC=""
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    has_any=1
+    case "$line" in
+      ^*) continue ;;
+      *:*) ;;
+      *) continue ;;
+    esac
+    spec="${line#+}"
+    lhs="${spec%%:*}"
+    rhs="${spec#*:}"
+    [[ -n "$lhs" && -n "$rhs" ]] || continue
+    case "$lhs" in *'*'*'*'*) continue ;; esac
+    case "$rhs" in *'*'*'*'*) continue ;; esac
+
+    if [[ "$rhs" == "$verify_ref" && "$lhs" != *'*'* ]]; then
+      cand_src="$lhs"
+      case "$cand_src" in
+        refs/*) ;;
+        *) cand_src="refs/heads/${cand_src}" ;;
+      esac
+      if ff_pw_git "$repo_root" check-ref-format "$cand_src" >/dev/null 2>&1; then
+        exact_spec="+${cand_src}:${verify_ref}"
+        break
+      fi
+    elif [[ "$rhs" == *'*'* && "$lhs" == *'*'* && -z "$wild_spec" ]]; then
+      rhs_pre="${rhs%%\**}"
+      rhs_suf="${rhs#*\*}"
+      lhs_pre="${lhs%%\**}"
+      lhs_suf="${lhs#*\*}"
+      if [[ "$verify_ref" == "${rhs_pre}"*"${rhs_suf}" ]]; then
+        mid="${verify_ref#"$rhs_pre"}"
+        mid="${mid%"$rhs_suf"}"
+        if [[ -n "$mid" ]]; then
+          cand_src="${lhs_pre}${mid}${lhs_suf}"
+          case "$cand_src" in
+            refs/*) ;;
+            *) cand_src="refs/heads/${cand_src}" ;;
+          esac
+          if ff_pw_git "$repo_root" check-ref-format "$cand_src" >/dev/null 2>&1; then
+            wild_spec="+${cand_src}:${verify_ref}"
+          fi
+        fi
+      fi
+    fi
+  done < <(ff_pw_git "$repo_root" config --get-all "remote.${remote}.fetch" 2>/dev/null || true)
+
+  if [[ -n "$exact_spec" ]]; then
+    PW_FETCH_SPEC="$exact_spec"
+    return 0
+  fi
+  if [[ -n "$wild_spec" ]]; then
+    PW_FETCH_SPEC="$wild_spec"
+    return 0
+  fi
+  if [[ "$has_any" -eq 0 ]]; then
+    PW_FETCH_SPEC="+refs/heads/${remote_branch}:${verify_ref}"
+    return 0
+  fi
+  return 1
+}
+
+# 待機明け（GATE_DID_WAIT=1）に比較対象 base の先行を照合し、先行していれば suite 開始前に
+# 鮮度停止する（Issue `#3041` / OBS-635）。
+# 戻り値: 0 = 続行可（非先行 / 対象外 / CI・オフラインで未確定は後段へ委ねる）/ 1 = 先行確定
+# 出力変数: POST_WAIT_BASE_MOVED=1 ... CHANGED_MODE=1 の base SHA が進んだ（HEAD の祖先のため停止はせず再評価する）
+POST_WAIT_BASE_MOVED=0
+ff_post_wait_eval_single_ref() { # <repo_root> <head_sha> <raw_ref> <src:changed|freshness>
+  local repo_root="$1" head_sha="$2" raw="$3" src="$4"
+  local already=0 existing="" false_bin="" fetch_err="" base_sha="" anc_rc=0 cmd_ref=""
+  local sha_re='^[0-9a-fA-F]{7,64}$'
+  local -a fetch_env=()
+
+  if ! ff_post_wait_resolve_remote_ref "$repo_root" "$raw"; then
+    return 0
+  fi
+
+  # 移動し得ない固定コミット SHA 指定（ref へ解決されない 16 進 SHA）は待機中に先行し得ないため
+  # changed 基準自身の鮮度停止対象から外す（別ブランチの固定 SHA を待機なしと同様に扱う）。
+  if [[ "$src" == "changed" && -z "$PW_REMOTE" && "$PW_VERIFY_REF" == "$raw" && "$raw" =~ $sha_re ]]; then
+    return 0
+  fi
+
+  # 解決後の実参照（PW_VERIFY_REF）で重複排除する（ローカル同名ブランチとリモート追跡参照は別扱い、
+  # remotes/origin/<default> と refs/remotes/origin/<default> の別名表現は 1 回に畳む）。
+  for existing in ${_pw_seen_verify_refs[@]+"${_pw_seen_verify_refs[@]}"}; do
+    if [[ "$existing" == "$PW_VERIFY_REF" ]]; then
+      already=1
+      break
+    fi
+  done
+  if [[ "$already" -eq 1 ]]; then
+    return 0
+  fi
+  _pw_seen_verify_refs+=("$PW_VERIFY_REF")
+
+  if [[ -n "$PW_REMOTE" ]]; then
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+      # CI（GITHUB_ACTIONS=true）は fetch せず、job 開始時点の remote-tracking ref のみで照合する
+      # （check-version-claims.sh / changelog-fragments と同方針）。
+      :
+    elif ! ff_post_wait_resolve_fetch_spec "$repo_root" "$PW_REMOTE" "$PW_VERIFY_REF" "$PW_REMOTE_BRANCH"; then
+      echo "⚠️  待機明けの base 鮮度確認: remote.${PW_REMOTE}.fetch に ${PW_DISPLAY_REF} の対応 refspec が無いため fetch を省略し、ローカル参照で照合します" >&2
+    else
+      false_bin="$(command -v false 2>/dev/null || echo /bin/false)"
+      fetch_env=(
+        -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR
+        -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX
+        GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=""
+        "SSH_ASKPASS=${false_bin}" SSH_ASKPASS_REQUIRE=force
+      )
+      if [[ -z "${GIT_SSH_COMMAND:-}" && -z "${GIT_SSH:-}" ]] \
+        && ! ff_pw_git "$repo_root" config --get core.sshCommand >/dev/null 2>&1; then
+        fetch_env+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+      fi
+      if ! fetch_err="$(env "${fetch_env[@]}" git -C "$repo_root" -c core.askPass= -c gc.auto=0 fetch --no-tags --no-write-fetch-head "$PW_REMOTE" "$PW_FETCH_SPEC" </dev/null 2>&1 >/dev/null)"; then
+        fetch_err="$(printf '%s\n' "${fetch_err:-}" \
+          | LC_ALL=C sed -E 's#(://)[^/[:space:]]*@#\1***@#g' \
+          | LC_ALL=C tr '\r\n' '  ' \
+          | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
+          | LC_ALL=C sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+        if [[ -z "$fetch_err" ]]; then
+          fetch_err="（原因は出力されませんでした）"
+        fi
+        echo "⚠️  待機明けの base 鮮度確認: ${PW_DISPLAY_REF} を fetch できませんでした（${fetch_err}）。ローカル参照で照合し、最新の鮮度検証は後段の suite に委ねて続行します" >&2
+      fi
+    fi
+  fi
+
+  base_sha="$(ff_pw_git "$repo_root" rev-parse --verify --quiet "${PW_VERIFY_REF}^{commit}" 2>/dev/null)" || base_sha=""
+  if [[ -z "$base_sha" ]]; then
+    echo "⚠️  待機明けの base 鮮度確認: ${PW_DISPLAY_REF} のコミットを解決できないため後段の suite に委ねて続行します" >&2
+    return 0
+  fi
+
+  anc_rc=0
+  ff_pw_git "$repo_root" merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null || anc_rc=$?
+  if [[ "$anc_rc" -eq 0 ]]; then
+    if [[ "$src" == "changed" && "$CHANGED_MODE" == "1" && -n "${CHANGED_BASE_SHA:-}" && "$base_sha" != "$CHANGED_BASE_SHA" ]]; then
+      POST_WAIT_BASE_MOVED=1
+    fi
+  elif [[ "$anc_rc" -eq 1 ]]; then
+    cmd_ref="$PW_DISPLAY_REF"
+    if [[ -n "$PW_REMOTE" ]] && {
+      ff_pw_git "$repo_root" show-ref --verify --quiet "refs/heads/${PW_DISPLAY_REF}" 2>/dev/null \
+      || ff_pw_git "$repo_root" show-ref --verify --quiet "refs/tags/${PW_DISPLAY_REF}" 2>/dev/null
+    }; then
+      cmd_ref="$PW_VERIFY_REF"
+    fi
+    _pw_stale_refs+=("$PW_DISPLAY_REF")
+    _pw_stale_cmd_refs+=("$cmd_ref")
+    _pw_stale_lines+=("  待機明けの比較: base=${PW_DISPLAY_REF} (${base_sha:0:12}) / HEAD=${head_sha:0:12}")
+  else
+    echo "⚠️  待機明けの base 鮮度確認: ${PW_DISPLAY_REF} と HEAD の祖先照合に失敗したため（rc=${anc_rc}）後段の suite に委ねて続行します" >&2
+  fi
+  return 0
+}
+
+ff_post_wait_check_base_freshness() {
+  local has_freshness=0 repo_root="" head_sha="" default_ref=""
+  local -a _pw_seen_verify_refs=() _pw_stale_lines=() _pw_stale_refs=() _pw_stale_cmd_refs=()
+  local idx=0 rerun_cmd="" first_ref="" first_cmd_q="" extra_cmd_q="" merge_hint=""
+
+  POST_WAIT_BASE_MOVED=0
+
+  # FF_RELEASE_GATE_HEAD 指定時は固定 release HEAD を基準にするため、live origin/<default> 鮮度停止の対象外
+  # （check-version-claims.sh / changelog-fragments の判定条件と揃える）。
+  if [[ -n "${FF_RELEASE_GATE_HEAD:-}" ]]; then
+    return 0
+  fi
+
+  if ff_scripts_include_freshness_suite; then
+    has_freshness=1
+  fi
+  if [[ "$CHANGED_REQUESTED" != "1" && "$has_freshness" != "1" ]]; then
+    return 0
+  fi
+
+  repo_root="$(ff_pw_git "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null)" || repo_root=""
+  if [[ -z "$repo_root" ]]; then
+    echo "⚠️  待機明けの base 鮮度確認: git リポジトリを解決できないため待機明け照合をスキップして続行します" >&2
+    return 0
+  fi
+  head_sha="$(ff_pw_git "$repo_root" rev-parse --verify --quiet "HEAD^{commit}" 2>/dev/null)" || head_sha=""
+  if [[ -z "$head_sha" ]]; then
+    echo "⚠️  待機明けの base 鮮度確認: HEAD コミットを解決できないため待機明け照合をスキップして続行します" >&2
+    return 0
+  fi
+
+  # 1) 変更ベースの比較対象を先に照合する。
+  if [[ "$CHANGED_REQUESTED" == "1" ]]; then
+    if [[ "$_ff_orig_changed" == "1" ]]; then
+      default_ref="$(ff_pw_git "$repo_root" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" || default_ref=""
+      if [[ -n "$default_ref" && "$default_ref" == refs/remotes/origin/* ]]; then
+        ff_post_wait_eval_single_ref "$repo_root" "$head_sha" "$default_ref" "changed"
+      else
+        echo "⚠️  待機明けの base 鮮度確認: origin/HEAD を解決できないため待機明け照合をスキップして続行します" >&2
+      fi
+    elif [[ "$CHANGED_MODE" == "1" || ( -n "$_ff_orig_changed" && "$_ff_orig_changed" != -* ) ]]; then
+      if [[ "$CHANGED_MODE" == "1" ]] || ff_pw_git "$repo_root" rev-parse --verify --quiet "${_ff_orig_changed}^{commit}" >/dev/null 2>&1; then
+        ff_post_wait_eval_single_ref "$repo_root" "$head_sha" "$_ff_orig_changed" "changed"
+      fi
+    fi
+  fi
+
+  # 2) 変更ベースが祖先のまま前進したか HEAD が進み、changed 側で先行停止していない場合は、
+  #    新しい base / HEAD で suite 一覧を再選択してから鮮度 suite の有無を再判定する
+  #    （古い SCRIPTS のみに基づく誤停止を防ぐ）。
+  if [[ ${#_pw_stale_refs[@]} -eq 0 && "$CHANGED_REQUESTED" == "1" && ${#PRE_CHANGED_SCRIPTS[@]} -gt 0 ]]; then
+    if [[ "$POST_WAIT_BASE_MOVED" -eq 1 ]] || [[ -n "${FF_GATE_START_HEAD:-}" && "$head_sha" != "$FF_GATE_START_HEAD" ]]; then
+      SCRIPTS=("${PRE_CHANGED_SCRIPTS[@]}")
+      CHANGED_MODE=0
+      CHANGED_FALLBACK_REASON=""
+      CHANGED_EVIDENCE=()
+      CHANGED_NEVER_RUN_DROPPED=()
+      ff_changed_select "$_ff_orig_changed"
+      has_freshness=0
+      if ff_scripts_include_freshness_suite; then
+        has_freshness=1
+      fi
+    fi
+  fi
+
+  # 3) 実行対象に鮮度 suite が含まれる場合は origin/<default> を照合する。
+  if [[ "$has_freshness" == "1" ]]; then
+    if [[ -z "$default_ref" ]]; then
+      default_ref="$(ff_pw_git "$repo_root" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" || default_ref=""
+    fi
+    if [[ -n "$default_ref" && "$default_ref" == refs/remotes/origin/* ]]; then
+      ff_post_wait_eval_single_ref "$repo_root" "$head_sha" "$default_ref" "freshness"
+    elif [[ "$CHANGED_REQUESTED" != "1" || "$_ff_orig_changed" != "1" ]]; then
+      echo "⚠️  待機明けの base 鮮度確認: origin/HEAD を解決できないため待機明け照合をスキップして続行します（後段の鮮度 suite で検証します）" >&2
+    fi
+  fi
+
+  if [[ ${#_pw_stale_refs[@]} -gt 0 ]]; then
+    first_ref="${_pw_stale_refs[0]}"
+    first_cmd_q="$(printf '%q' "${_pw_stale_cmd_refs[0]}")"
+    rerun_cmd="$(ff_post_wait_build_rerun_cmd)"
+    if [[ ${#_pw_stale_refs[@]} -eq 1 ]]; then
+      echo "✗ 鮮度: 待機中に base（${first_ref}）が HEAD より先行したため停止しました（suite は 1 つも実行していません。変更起因の赤ではありません）" >&2
+    else
+      echo "✗ 鮮度: 待機中に base（${_pw_stale_refs[*]}）が HEAD より先行したため停止しました（suite は 1 つも実行していません。変更起因の赤ではありません）" >&2
+    fi
+    for merge_hint in "${_pw_stale_lines[@]}"; do
+      echo "$merge_hint" >&2
+    done
+    echo "  取り込んでから再実行してください: git merge ${first_cmd_q}（履歴を畳んでよいなら git rebase ${first_cmd_q}）" >&2
+    if [[ ${#_pw_stale_refs[@]} -gt 1 ]]; then
+      for ((idx = 1; idx < ${#_pw_stale_refs[@]}; idx++)); do
+        extra_cmd_q="$(printf '%q' "${_pw_stale_cmd_refs[$idx]}")"
+        echo "  併せて先行している base: git merge ${extra_cmd_q}（履歴を畳んでよいなら git rebase ${extra_cmd_q}）" >&2
+      done
+    fi
+    echo "  取り込み後の再実行コマンド:" >&2
+    echo "    ${rerun_cmd}" >&2
+    return 1
+  fi
+  return 0
+}
+
 ff_startup_stop_if_concurrent() {
   local wait_rc=0 _post_dirty_rc=0 _post_dirty_out="" _post_all_out="" _post_plans_only=0 _post_n=0
   local _rest="" line="" pid="" known_pids=" " combined="" has_other=0 has_unknown=0 unknown_markers=""
@@ -3430,16 +3840,24 @@ ff_startup_stop_if_concurrent() {
             exit 1
           fi
         fi
+        if ! ff_post_wait_check_base_freshness; then
+          ff_wait_cleanup_state
+          exit 1
+        fi
         local _post_head="" _post_fp=""
         _post_head="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
         _post_fp="$(ff_self_fingerprint 2>/dev/null || true)"
-        if [[ -n "$_post_head" && "$_post_head" != "$FF_GATE_START_HEAD" ]] || [[ -n "$_post_fp" && "$_post_fp" != "$FF_SELF_FINGERPRINT_START" ]]; then
+        if [[ -n "$_post_head" && "$_post_head" != "$FF_GATE_START_HEAD" ]] || [[ -n "$_post_fp" && "$_post_fp" != "$FF_SELF_FINGERPRINT_START" ]] || [[ "${POST_WAIT_BASE_MOVED:-0}" -eq 1 ]]; then
           if [[ ! -r "$SELF_PATH" ]]; then
             echo "✗ 待機中にランナーが更新されましたが最新版を読み込めません（suite は 1 つも実行していません）" >&2
             ff_wait_cleanup_state
             exit 1
           fi
-          echo "ℹ️  待機中にリビジョンまたはランナーが更新されたため、最新 HEAD で再評価して開始します" >&2
+          if [[ "${POST_WAIT_BASE_MOVED:-0}" -eq 1 && "$_post_head" == "$FF_GATE_START_HEAD" && "$_post_fp" == "$FF_SELF_FINGERPRINT_START" ]]; then
+            echo "ℹ️  待機中に比較対象 base が更新されたため、最新 base で再評価して開始します" >&2
+          else
+            echo "ℹ️  待機中にリビジョンまたはランナーが更新されたため、最新 HEAD で再評価して開始します" >&2
+          fi
           if [[ "$FF_ENTERED_NESTED" == "0" ]]; then
             unset FF_RUN_ALL_NESTED
           fi
@@ -4938,8 +5356,9 @@ ff_time_budget() {
   fi
   # 較正値の差し込み口（fixture 用）は落としてから呼ぶ。export したままのシェルで、ゲートの
   # 判定が測っていない較正値で正規化され、予算を素通りするのを防ぐ。
+  # --tests-dir を渡し、超過した suite だけを単独で測り直した最小値で判定する（Issue `#3026`）。
   rc=0
-  out="$(env -u FF_TIME_BUDGET_CALIBRATION_MS bash "$cli" judge --baseline "$dir/baseline.tsv" \
+  out="$(env -u FF_TIME_BUDGET_CALIBRATION_MS bash "$cli" judge --baseline "$dir/baseline.tsv" --tests-dir "$SCRIPT_DIR" \
     < <(printf '%s\n' "${lines[@]}"))" || rc=$?
   [[ -z "$out" ]] || ff_stdout_write "$out"
   if [[ "$rc" -ne 0 ]]; then

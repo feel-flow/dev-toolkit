@@ -528,59 +528,65 @@ def release_completed_delegated_lane(output_path, out_mtime_ns):
     out_dir = cli_dir.parent
     if out_dir == cli_dir:
         return
-    lane_dir = out_dir / ".review-in-flight.d"
-    try:
-        out_st = os.lstat(str(out_dir))
-        lane_st = os.lstat(str(lane_dir))
-    except OSError:
-        return
-    if stat.S_ISLNK(out_st.st_mode) or not stat.S_ISDIR(out_st.st_mode):
-        return
-    if stat.S_ISLNK(lane_st.st_mode) or not stat.S_ISDIR(lane_st.st_mode):
-        return
-    try:
-        if pathlib.Path(os.path.realpath(str(lane_dir))) != pathlib.Path(os.path.realpath(str(out_dir))) / ".review-in-flight.d":
-            return
-        entries = list(os.scandir(str(lane_dir)))
-    except OSError:
-        return
+    candidate_out_dirs = [out_dir]
+    if out_dir.name == ".review-results-precheck":
+        candidate_out_dirs.append(out_dir.parent / ".review-results")
+    elif out_dir.name == ".review-results":
+        candidate_out_dirs.append(out_dir.parent / ".review-results-precheck")
     out_mtime_sec = out_mtime_ns // 1_000_000_000
-    for entry in entries:
-        if not entry.name.endswith(".lane"):
-            continue
-        lane_path = entry.path
+    for cand_out_dir in candidate_out_dirs:
+        lane_dir = cand_out_dir / ".review-in-flight.d"
         try:
-            st = os.lstat(lane_path)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                continue
-            # Match guard-review-in-flight (-nt): release only when the written response
-            # is strictly newer than the lane file so a same-timestamp or newer relaunch stays intact.
-            if st.st_mtime_ns >= out_mtime_ns:
-                continue
-            with open(lane_path, "r", encoding="utf-8", errors="replace") as lf:
-                lines = lf.read().splitlines()
+            out_st = os.lstat(str(cand_out_dir))
+            lane_st = os.lstat(str(lane_dir))
         except OSError:
             continue
-        if "perspectives=delegated-review" not in lines:
+        if stat.S_ISLNK(out_st.st_mode) or not stat.S_ISDIR(out_st.st_mode):
             continue
-        lane_of = ""
-        started_epoch = None
-        for line in lines:
-            if line.startswith("output_file="):
-                lane_of = line[len("output_file="):]
-            elif line.startswith("started_epoch="):
-                raw_ep = line[len("started_epoch="):]
-                if raw_ep.isdigit():
-                    started_epoch = int(raw_ep)
-        if not lane_of:
-            continue
-        if started_epoch is not None and started_epoch > out_mtime_sec:
+        if stat.S_ISLNK(lane_st.st_mode) or not stat.S_ISDIR(lane_st.st_mode):
             continue
         try:
-            if pathlib.Path(os.path.realpath(lane_of)) == resolved_out:
-                os.unlink(lane_path)
+            if pathlib.Path(os.path.realpath(str(lane_dir))) != pathlib.Path(os.path.realpath(str(cand_out_dir))) / ".review-in-flight.d":
+                continue
+            entries = list(os.scandir(str(lane_dir)))
         except OSError:
             continue
+        for entry in entries:
+            if not entry.name.endswith(".lane"):
+                continue
+            lane_path = entry.path
+            try:
+                st = os.lstat(lane_path)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    continue
+                # Match guard-review-in-flight (-nt): release only when the written response
+                # is strictly newer than the lane file so a same-timestamp or newer relaunch stays intact.
+                if st.st_mtime_ns >= out_mtime_ns:
+                    continue
+                with open(lane_path, "r", encoding="utf-8", errors="replace") as lf:
+                    lines = lf.read().splitlines()
+            except OSError:
+                continue
+            if "perspectives=delegated-review" not in lines:
+                continue
+            lane_of = ""
+            started_epoch = None
+            for line in lines:
+                if line.startswith("output_file="):
+                    lane_of = line[len("output_file="):]
+                elif line.startswith("started_epoch="):
+                    raw_ep = line[len("started_epoch="):]
+                    if raw_ep.isdigit():
+                        started_epoch = int(raw_ep)
+            if not lane_of:
+                continue
+            if started_epoch is not None and started_epoch > out_mtime_sec:
+                continue
+            try:
+                if pathlib.Path(os.path.realpath(lane_of)) == resolved_out:
+                    os.unlink(lane_path)
+            except OSError:
+                continue
 
 
 def extract_claude(rows):

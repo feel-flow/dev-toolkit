@@ -10,6 +10,24 @@ MCP: 取得値: MCP の同じ PR の title/body/全 commits/closingIssuesReferen
 - コード span・コードブロック・HTML コメント内の closing keyword 引用（`CLOSES_TEXT_ONLY_KIND=quoted`）は `CLOSES=` や `AC_UNCHECKED=` へ混ぜず、案内用の info を出してそのまま継続する。
 - 散文や引用ブロック（`blockquote`）内の意図しない closing keyword 参照（`CLOSES_TEXT_ONLY_KIND=prose` / `both`）も `CLOSES=` や `AC_UNCHECKED=` へ混ぜない一方、書き誤りまたは独立行宣言の書き漏れとして `PRECHECK=blocked`（rc 1）で止める。閉じる対象なら独立行の `Closes #N` へ移し、非対象なら closing keyword を外すか `Refs` 形式へ直してから再実行する。
 
+### 1c. 同じ Issue を参照する別の open PR の一覧出力（`OTHER_OPEN_PRS_STATUS=`）
+
+同じ Issue に対して別 PR に一本化済み・並行作業中の PR が残っている状態を見落とさないため、precheck は対象 Issue（`CLOSES` ∪ `REFS`）を参照する**自分以外の open PR** を照会して一覧出力する（実体: `scripts/lib/finish-precheck-other-open-prs.sh`）。
+
+| 出力 | 意味 |
+| --- | --- |
+| `OTHER_OPEN_PRS_STATUS=none / found / unverified` | 照会結果。`none` は 0 件確認済み、`found` は 1 件以上検出、`unverified` は照会失敗・不正応答・上限 100 件到達・`--github-input` 側の未提供または未完（`last:false` / 非 200） |
+| `OTHER_OPEN_PRS_COUNT=<件数>` | 検出件数（`none` / `found` / 上限到達や `last:false` で一部検出できた回） |
+| `OTHER_OPEN_PR=#<PR番号>\t<参照Issue,...>\t<headRefName>\t<件名>` | 検出した別 open PR ごとに 1 行（PR 番号昇順） |
+| `OTHER_OPEN_PRS_REASON=<理由>` / `OTHER_OPEN_PRS_REPORT=<報告行>` | `found` / `unverified` の要約。`unverified` は stdout・stderr の両方に「未確認」を明示し、0 件として黙って通さない |
+
+`gh pr list` が GraphQL 利用不可（HTTP 403）で失敗した回は REST API の open PR 一覧へフォールバックし、本文・タイトル・ブランチ名から検出できた PR を出しつつ、サイドバー手動リンク（`closingIssuesReferences`）が取得できないため `OTHER_OPEN_PRS_STATUS=unverified`（「未確認」）にする（REST も失敗した回、および一覧に不正要素が含まれる回も `unverified`）。
+
+<!--8ccb441a4c83640d-->
+MCP: 取得値: MCPのopen PR配列（number/title/body/headRefName/closingIssuesReferences）。形式: `finish.precheck.open-prs`（`state:"open"`）raw JSON。渡し先: `finish.sh precheck --github-input /absolute/index.json`。不足時: 未提供・未完は `OTHER_OPEN_PRS_STATUS=unverified`（「未確認」）として 0 件へ倒さない。
+
+なお、閉じられた PR を開き直す直前にも、`hooks/guard-issue-collision.sh` が最後の close コメントの要約と同じ Issue を参照する別の open PR を止めずに通知する（区間先頭の `FF_ISSUE_COLLISION_ACK=1` で抑止可能。照会失敗・解析不能・上限到達時は「未確認」と出す）。
+
 ### 2. closing keyword 抵触検査の分岐（Refs 運用の Issue がある場合）
 
 `gh pr view --json closingIssuesReferences` は PR 本文しか見ない（コミットメッセージは見ない）ため、`Refs #N` を本文に書いた PR でもコミット件名の `fix: #N` でマージ時に Issue が閉じる。検出されるのは **closing keyword と Issue 参照が隣接している場合のみ**（「どこかに keyword、どこかに番号」で判定すると、ほぼ全ての PR で発火してゲートが無視されるようになる）。2a と 2b の両方が要るのは、コミット件名・本文は**書き換えられない**からで、2a だけを条件にするとコミット由来の抵触は改題では解消できず永久に赤になる。
@@ -103,7 +121,7 @@ MCP: 取得値: MCP の同じ PR の title/body/全 commits/closingIssuesReferen
 
 比較の材料には **API の値（`headRefOid`）を照合直前に読み直して使う**。`git fetch` + `git rev-parse origin/<branch>` を比較に使ってはいけない — remote-tracking ref は前回 fetch 時点のスナップショットで、fetch を忘れた回に「古い先端 == 古い実測対象」で一致してしまう。`--fetch` は関係の分類（祖先か / 未 push か / 分岐か）にだけ使う。
 
-実測対象は自己申告ではなく**記録**から取ります。`scripts/record-gate-head.sh` がゲートの通過時に HEAD・作業ツリーの汚れ・モードを書き、`tests/run-all.sh` は既定一覧の実行でも明示引数の実行でもこれを呼びます。ただし**明示引数の実行は `STATUS=partial`（部分実行）として記録されます** — 名指しした suite しか回っていない記録は、リモート先端と一致していても全件緑へは昇格せず、判定不能（exit 2）として報告されます。**例外: 同じコミットに全件緑（`STATUS=pass`）の記録が既にあるときは、部分実行で上書きしません**（`pass@X` は `partial@X` の上位互換の証拠。全件ゲートの後に名指し 1 本を回す並びは一致のまま。差分を覆う印 `COVERS_DIFF` を付けた部分実行も、この例外を広げない）。赤い実行（`STATUS=fail`）と、環境起因で未確認の記録（`STATUS=unverified`）は同じコミットでも前回の緑を無効化します。赤の原因がすべて base の先行による鮮度赤（run-all が stale と分類した suite）だけで説明できる回は、記録にその suite 名が残り（`STALE_ONLY_FAILED`）、照合は判定不能のまま「base を取り込み、赤だった suite だけを verify.sh のパスで名指しして回し直す」を案内します — 緑なら部分実行の記録になり、PR の checks が全件成功していればゲート全体を回し直さずに進めます（鮮度の分類は suite 単位の「含む」判定なので、取り込み後の実測を省きません）。
+実測対象は自己申告ではなく**記録**から取ります。`scripts/record-gate-head.sh` がゲートの通過時に HEAD・作業ツリーの汚れ・モードを書き、`tests/run-all.sh` は既定一覧の実行でも明示引数の実行でもこれを呼びます。ただし**明示引数の実行は `STATUS=partial`（部分実行）として記録されます** — 名指しした suite しか回っていない記録は、リモート先端と一致していても全件緑へは昇格せず、判定不能（exit 2）として報告されます。**例外: 同じコミットに全件緑（`STATUS=pass`）の記録が既にあるときは、部分実行で上書きしません**（`pass@X` は `partial@X` の上位互換の証拠。全件ゲートの後に名指し 1 本を回す並びは一致のまま。差分を覆う印 `COVERS_DIFF` を付けた部分実行も、この例外を広げない）。赤い実行（`STATUS=fail`）と、環境起因で未確認の記録（`STATUS=unverified`）は同じコミットでも前回の緑を無効化します。赤の原因がすべて base の先行による鮮度赤（run-all が stale と分類した suite）だけで説明できる回は、記録にその suite 名が残り（`STALE_ONLY_FAILED`）、照合は判定不能のまま案内を checks の有無で分けます — checks がある回（`--checks passed` または省略時）は「base を取り込み、赤だった suite だけを verify.sh のパスで名指しして回し直す」を案内し（緑なら部分実行の記録になり、PR の checks が全件成功していればゲート全体を回し直さずに進めます）、checks が無い回（`--checks none`）は「base を取り込み、取り込んだ HEAD で通常 PR と同じモードのゲート（ff-dev-toolkit では `FF_RUN_ALL_CHANGED=1`）を通しで 1 回回し直す（全件モードへ上げない）」を案内します（鮮度の分類は suite 単位の「含む」判定なので、取り込み後の実測を省きません）。
 
 終了コード（`FRESH_STATUS`。個別の原因ではなく終了コードで分岐する）:
 
@@ -131,7 +149,7 @@ gh 経路の生成コマンドは書き写さず、単独の Bash 呼び出し�
 <!--c7dde901684380e5-->
 MCP: 取得値: MCP の同じ最終 headRefOid と元 subject/body。形式: 既存 merge_pull_request の6引数。渡し先: TARGET_REPO/PR/head/MERGE_METHOD/元subject/元body を直接渡し fresh merged/state 後読。shell parse 禁止。不足時: MCP 必須不足は operation / field / page を示して停止。
 
-Closes 対象の Issue 本文に未チェックの `- [ ]` が残る回は `PRECHECK=blocked`（rc 1）で merge コマンドを出さない。見るのは行頭の空白のあとの `- [ ]` だけで、`* [ ]`、三連のバッククォートまたは `~~~` のフェンス、HTML コメントの中は数えない。対象は Closes 群の本文だけ（Refs 群は取得しない）。各行は `AC_UNCHECKED=` に残し、`AC_UNCHECKED_COUNT` を出す。取得失敗は未チェック 0 件と読まず rc 2。`--ack-unchecked` は繰り返し指定でき、`owner/repo#N`、`#N`、数値、Issue の URL を対象リポジトリの小文字 `owner/repo#N` へ揃えて `AC_ACKED=` を出す。ack した対象は止めないが、未チェック行は隠さない。別 Issue の ack は対象を消さない。先に keyword 抵触などで止まっている回は、その停止理由を上書きせず併記する。Closes 対象があれば停止の有無に関わらず `EFFORT_ACTUAL_MISSING_COUNT=`（0 を含む）を出し、整った `ff-effort` ブロックの `effort_ai_actual` が空・欠落・`(未記入)` の対象があれば `EFFORT_ACTUAL_MISSING=` を出す。未チェックで止まる回に未記入対象が 1 件以上あれば、同じ停止で各対象 Issue ごとに未チェックと `effort_ai_actual` を 1 回の本文編集でまとめ全対象を直してから再実行するよう案内する。ブロックが無い対象と書式不正のブロックは未記入に数えず、未チェックが 0 件または全未チェックが ack 済みで実績だけが未記入の回は、この理由では止めない。
+Closes 対象の Issue 本文に未チェックの `- [ ]` が残る回は `PRECHECK=blocked`（rc 1）で merge コマンドを出さない。見るのは行頭の空白のあとの `- [ ]` だけで、`* [ ]`、三連のバッククォートまたは `~~~` のフェンス、HTML コメントの中は数えない。未チェック検査の対象は Closes 群の本文だけ（Refs 群の本文は未チェック検査には使わない）。各行は `AC_UNCHECKED=` に残し、`AC_UNCHECKED_COUNT` を出す。取得失敗は未チェック 0 件と読まず rc 2。`--ack-unchecked` は繰り返し指定でき、`owner/repo#N`、`#N`、数値、Issue の URL を対象リポジトリの小文字 `owner/repo#N` へ揃えて `AC_ACKED=` を出す。ack した対象は止めないが、未チェック行は隠さない。別 Issue の ack は対象を消さない。先に keyword 抵触などで止まっている回は、その停止理由を上書きせず併記する。Closes 対象があれば停止の有無に関わらず `EFFORT_ACTUAL_MISSING_COUNT=`（0 を含む）を出し、整った `ff-effort` ブロックの `effort_ai_actual` が空・欠落・`(未記入)` の対象があれば `EFFORT_ACTUAL_MISSING=` を出す。未チェックで止まる回に未記入対象が 1 件以上あれば、同じ停止で各対象 Issue ごとに未チェックと `effort_ai_actual` を 1 回の本文編集でまとめ全対象を直してから再実行するよう案内する。ブロックが無い対象と書式不正のブロックは未記入に数えず、未チェックが 0 件または全未チェックが ack 済みで実績だけが未記入の回は、この理由では止めない。一方、`closingIssuesReferences` が空で Refs 対象がある回（Refs だけの PR、および非デフォルト base 向けの Refs 併用 PR。`hooks/guard-effort-actual.sh` と同じ対象条件）では、OPEN な各 Refs 対象について共有判定（`scripts/lib/effort-actual-check.sh`）で `ff-effort` 未記入かつ対象 PR の継続報告（`<!-- close-issue-report:PR-<PR番号> -->`）が無い Issue を全件 `EFFORT_REPORT_MISSING=` と `EFFORT_REPORT_MISSING_COUNT=` へ出し、1 件以上あれば `PRECHECK=blocked`（rc 1）で止める（列挙した全 Issue へ継続報告を投稿してから再実行する。CLOSED・ブロック不在・記入済み・書式不正は列挙しない）。また、OPEN かつ同一リポジトリでローカルに `refs/heads/<headRefName>` を持つ checkout では、初回判定の前に PR の `headRefOid` と `git ls-remote --heads origin refs/heads/<headRefName>` を比べ、push 直後で食い違うときは上限付きで PR を読み直して一致を待ち、上限を超えても一致しなければ両方の SHA と次の一手（`PR_HEAD_SYNC=mismatch` / `REMOTE_REF_OID=` / `PRECHECK=blocked`、rc 1）を出して止める（`ls-remote` 失敗・不在・ローカル head ブランチ不在時は従来どおり続行）。
 
 <a id="post-merge-gate"></a>
 
@@ -252,8 +270,9 @@ repository raw の決定的写像は REST `full_name` → `nameWithOwner`、`htm
 | 操作 | scope / phase / position | 必要な応答と不足時 |
 | --- | --- | --- |
 | `finish.precheck.pr` | repository / pr、`initial` と `after-threads`、`{}` | `number` / state / head・base / title / body / draft / fork / closing refs / commits / rollup / files / additions / deletions。最初と最後を別取得し、最後の head が欠落すれば rc 2、変われば既存の snapshot 検査で停止する |
-| `finish.precheck.issue-body` | repository / issue（`owner/repo#N`）、`initial`、`{}` | JSON の `body`（文字列または null。null は空）。Closes 対象があるときだけ読む。非文字列・欠落・取得不能は rc 2 で、未チェック 0 件にしない。Refs だけの回は要らない |
-| `finish.precheck.issue-comments` | repository / issue（`owner/repo#N`）、`initial`、`page:1..` | [マージ後工程の判定](#post-merge-gate)を設定し、パスが一致した回だけ読む。各 page は REST の raw 配列（要素は `body` が文字列または null のオブジェクト）で、非終端は `last:false`、終端は `last:true` の空ページ。欠落・配列でない・`last` なし・`http_status` が 200 以外は rc 2 で、一致なしにしない |
+| `finish.precheck.issue-body` | repository / issue（`owner/repo#N`）、`initial`、`{}` | JSON の `body`（文字列または null。null は空）と、Refs 対象では `state`（`OPEN`/`CLOSED`。省略・null は非 CLOSED 扱い）。Closes 対象がある回、または `closingIssuesReferences` が空で Refs 対象がある回に読む。非文字列・欠落・取得不能は rc 2 で、未チェック 0 件や継続報告ありにしない |
+| `finish.precheck.issue-comments` | repository / issue（`owner/repo#N`）、`initial`、`page:1..` | [マージ後工程の判定](#post-merge-gate)を設定しパスが一致した Closes 対象、または `closingIssuesReferences` が空の Refs 対象のうち OPEN かつ `ff-effort` の `effort_ai_actual` が未記入の対象だけ読む。各 page は REST の raw 配列（要素は `body` が文字列または null のオブジェクト）で、非終端は `last:false`、終端は `last:true` の空ページ。欠落・配列でない・`last` なし・`http_status` が 200 以外は rc 2 で、一致なし・継続報告ありにしない |
+| `finish.precheck.open-prs` | repository / `state:"open"`、`initial`、`{}` | 同じ Issue を参照する別の open PR 一覧（`number` / `title` / `body` / `headRefName` / `closingIssuesReferences` の配列）。未提供・非 200・`last:false`・100 件上限到達は `OTHER_OPEN_PRS_STATUS=unverified`（「未確認」）とし、0 件へ倒さない |
 | `finish.precheck.repo` | repository、`initial`、`{}` | `nameWithOwner` / `url` を Git の対象と照合する |
 | `finish.precheck.checks-retry` | repository / pr、`checks-retry`、`attempt: 1..3` | 非空 checks を再検査する各回の raw rollup。file 入力では watch 成功を代用せず、未取得・解釈不能・3 回後も pending は rc 2 |
 | `finish.precheck.threads` | repository / pr / first:100 / comments_first:100、`after-checks`、最初 `{}`、以降 `cursor` | GraphQL `author` / reviewThreads の nodes・各 comments・pageInfo。`hasNextPage=true` は非空 cursor と次の raw page が必須。`author:null`、コメントの path / line / originalLine の null は合法のまま判定する |

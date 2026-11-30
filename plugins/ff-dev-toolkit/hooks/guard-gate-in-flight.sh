@@ -278,6 +278,151 @@ find_dotgit_ancestor() { # <dir>
   return 2
 }
 
+# symlink 連鎖を最大 32 ホップまで辿る（解決成功時は標準出力へ実体パスを返し rc=0 — 未作成ファイルへのリンクも親探索用に rc=0 で返す。循環・32 ホップ超・readlink 失敗は rc=1）。
+resolve_symlink_path() { # <path>
+  local cur="${1:-}" hops=0 dst="" pd=""
+  [ -n "$cur" ] || return 1
+  while [ -L "$cur" ] && [ "$hops" -lt 32 ]; do
+    dst="$(readlink "$cur" 2>/dev/null || true)"
+    [ -n "$dst" ] || return 1
+    case "$dst" in
+      /*) cur="$dst" ;;
+      *)
+        pd="${cur%/*}"
+        [ "$pd" != "$cur" ] || pd="."
+        cur="${pd}/${dst}"
+        ;;
+    esac
+    hops=$((hops + 1))
+  done
+  [ ! -L "$cur" ] && [ -n "$cur" ] || return 1
+  printf '%s' "$cur"
+  return 0
+}
+
+# 保護対象ツリー <tree_phys> を現在ツリー <cwd_root_phys> から区別できる最短の末尾パス接尾辞を返す（0-fork）。
+tree_distinguishing_suffix() { # <tree_phys> <cwd_root_phys>
+  local pt="${1%/}" ref="${2%/}" suffix="" rest="" comp=""
+  [ -n "$pt" ] || return 1
+  rest="$pt"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      */*) comp="${rest##*/}"; rest="${rest%/*}" ;;
+      *) comp="$rest"; rest="" ;;
+    esac
+    [ -n "$comp" ] || continue
+    suffix="${suffix:+${comp}/${suffix}}"
+    [ -n "$suffix" ] || suffix="$comp"
+    if [ -z "$ref" ]; then
+      printf '%s' "$suffix"
+      return 0
+    fi
+    case "$ref" in
+      "$suffix" | *"/${suffix}") : ;;
+      *) printf '%s' "$suffix"; return 0 ;;
+    esac
+  done
+  printf '%s' "$pt"
+  return 0
+}
+
+# 文字列 <haystack> 内にパス要素 <key> がパス境界（前後が [A-Za-z0-9_.-] 以外）で出現するかを 0-fork で判定する。
+text_mentions_path_key() { # <haystack> <key>
+  local hay="${1:-}" key="${2:-}" before="" after="" prev="" next=""
+  [ -n "$hay" ] && [ -n "$key" ] || return 1
+  while :; do
+    case "$hay" in
+      *"$key"*) : ;;
+      *) return 1 ;;
+    esac
+    before="${hay%%"$key"*}"
+    after="${hay#*"$key"}"
+    prev=""
+    next=""
+    [ -n "$before" ] && prev="${before:${#before}-1:1}"
+    [ -n "$after" ] && next="${after:0:1}"
+    case "$prev" in
+      '' | [!A-Za-z0-9_.-])
+        case "$next" in
+          '' | [!A-Za-z0-9_.-]) return 0 ;;
+        esac
+        ;;
+    esac
+    hay="$after"
+  done
+}
+
+# 物理パス <path> が保護対象ツリー <tree> と一致または配下かを判定する（MSYS/Cygwin は大小文字無視）。
+path_within_tree() { # <phys_path> <tree_phys>
+  local p="${1:-}" r="${2:-}"
+  [ -n "$p" ] && [ -n "$r" ] || return 1
+  if [ "${WS_IS_MSYS:-0}" -eq 1 ]; then
+    p="$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
+    r="$(printf '%s' "$r" | tr '[:upper:]' '[:lower:]')"
+  fi
+  case "$p" in
+    "$r" | "$r"/*) return 0 ;;
+  esac
+  return 1
+}
+
+# Bash コマンド内から抽出したパス候補の既存祖先ディレクトリを探索し、所属 git ツリーを ge_* へ積む。
+bash_probe_candidate_dir() { # <abs_or_rel_path>
+  local probe="${1:-}" _resolve_dir="" _dg_rc=0
+  while [ -n "$probe" ] && [ ! -d "$probe" ] && [ "$probe" != "/" ]; do
+    case "$probe" in
+      [A-Za-z]:) probe="${probe}/"; break ;;
+      */*) probe="${probe%/*}"; [ -n "$probe" ] || probe="/" ;;
+      *) probe="" ;;
+    esac
+  done
+  [ -n "$probe" ] && [ -d "$probe" ] && [ "$probe" != "/" ] || return 0
+  probe="${probe%/}"
+  [ -n "$probe" ] || return 0
+  if [ "$probe" = "$CWD" ] || [ "$probe" = "${CWD_ROOT:-}" ]; then
+    return 0
+  fi
+  if line_in_list "$probe" "$seen_cands"; then
+    return 0
+  fi
+  seen_cands="${seen_cands:+${seen_cands}
+}${probe}"
+
+  # GIT_DIR / GIT_WORK_TREE / GIT_COMMON_DIR が設定されると git はディレクトリ構造と無関係に解決するため 0-fork 探索を使わない
+  if [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ]; then
+    _dg_rc=0
+    find_dotgit_ancestor "$probe" || _dg_rc=$?
+    case "$_dg_rc" in
+      0)
+        if line_in_list "$_DG_DIR" "$seen_dotgit"; then
+          return 0
+        fi
+        seen_dotgit="${seen_dotgit:+${seen_dotgit}
+}${_DG_DIR}"
+        _resolve_dir="$_DG_DIR"
+        ;;
+      1)
+        return 0
+        ;;
+      *)
+        _resolve_dir="$probe"
+        ;;
+    esac
+  else
+    _resolve_dir="$probe"
+  fi
+
+  if resolve_git_meta "$_resolve_dir"; then
+    if ! line_in_list "$_GM_TOP" "$seen_roots"; then
+      seen_roots="${seen_roots:+${seen_roots}
+}${_GM_TOP}"
+      ge_tops+=("$_GM_TOP")
+      ge_gdirs+=("$_GM_GDIR")
+      ge_cdirs+=("$_GM_CDIR")
+    fi
+  fi
+}
+
 PROTECT_TREES=""
 LIVE_SUMMARY=""
 MARKER_DIRS_NOTE=""
@@ -302,23 +447,8 @@ case "$tool" in
     target_probe=""
     probe_target="$edit_path"
     if [ -n "$probe_target" ] && [ -L "$probe_target" ]; then
-      _lk_hops=0
-      _lk_cur="$probe_target"
-      while [ -L "$_lk_cur" ] && [ "$_lk_hops" -lt 32 ]; do
-        _lk_dst="$(readlink "$_lk_cur" 2>/dev/null || true)"
-        [ -n "$_lk_dst" ] || break
-        case "$_lk_dst" in
-          /*) _lk_cur="$_lk_dst" ;;
-          *)
-            _lk_pd="${_lk_cur%/*}"
-            [ "$_lk_pd" != "$_lk_cur" ] || _lk_pd="."
-            _lk_cur="${_lk_pd}/${_lk_dst}"
-            ;;
-        esac
-        _lk_hops=$((_lk_hops + 1))
-      done
-      if [ ! -L "$_lk_cur" ] && [ -n "$_lk_cur" ]; then
-        probe_target="$_lk_cur"
+      if _lk_resolved="$(resolve_symlink_path "$probe_target")"; then
+        probe_target="$_lk_resolved"
       else
         probe_target=""
       fi
@@ -434,11 +564,14 @@ ${_DG_DIR}"
       fi
     fi
 
-    # cd / git -C / リダイレクト等で別リポジトリ / 別 worktree（絶対・相対・引用/括弧内パス）を指す場合も候補へ加える
+    # cd / git -C / リダイレクト等で別リポジトリ / 別 worktree（絶対・相対・引用/括弧内・symlink パス）を指す場合も候補へ加える
+    cand_unresolved_link=0
+    cand_files=""
     case "$cmd" in
-      */* | *..* | *' '* | *$'\t'* | *$'\n'*)
+      */* | *..* | *' '* | *$'\t'* | *$'\n'* | *'>'* | *'<'*)
         _cand_norm="${cmd//\"/ }"
         _cand_norm="${_cand_norm//\'/ }"
+        _cand_norm="${_cand_norm//\`/ }"
         _cand_norm="${_cand_norm//\(/ }"
         _cand_norm="${_cand_norm//\)/ }"
         _cand_norm="${_cand_norm//,/ }"
@@ -450,68 +583,45 @@ ${_DG_DIR}"
         _cand_norm="${_cand_norm//|/ }"
         set -f
         for tok in $_cand_norm; do
+          case "$tok" in '{'*) tok="${tok#\{}" ;; esac
+          case "$tok" in *'${'*) : ;; *'}') tok="${tok%\}}" ;; esac
           [ -n "$tok" ] || continue
+          _tok_unbs="$tok"
+          case "$tok" in *\\*) _tok_unbs="${tok//\\/}" ;; esac
+          if [ "$WS_IS_MSYS" -eq 1 ]; then
+            case "$tok" in [A-Za-z]:\\*) tok="${tok//\\//}" ;; esac
+          fi
+          # shellcheck disable=SC2088 # リテラル '~/' の一致
           case "$tok" in
             -*) continue ;;
-            .. | ../* | */.. | */../* | '~/'* | /* | */*) : ;;
-            *) [ -d "${CWD}/${tok}" ] || continue ;;
+            .. | ../* | */.. | */../* | '~/'* | '$HOME/'* | '${HOME}/'* | /* | */*) : ;;
+            *)
+              if [ -d "${CWD}/${_tok_unbs}" ] || [ -L "${CWD}/${_tok_unbs}" ] || [ -f "${CWD}/${_tok_unbs}" ]; then
+                tok="$_tok_unbs"
+              else
+                continue
+              fi
+              ;;
           esac
+          # shellcheck disable=SC2088 # リテラル '~/' の展開
           case "$tok" in
             '~/'*) [ -n "${HOME:-}" ] && tok="${HOME}${tok#\~}" ;;
+            '$HOME/'*) [ -n "${HOME:-}" ] && tok="${HOME}${tok#\$HOME}" ;;
+            '${HOME}/'*) [ -n "${HOME:-}" ] && tok="${HOME}${tok#\$\{HOME\}}" ;;
             /*) : ;;
+            [A-Za-z]:/*) [ "$WS_IS_MSYS" -eq 1 ] || tok="${CWD}/${tok}" ;;
             *) tok="${CWD}/${tok}" ;;
           esac
-          probe="$tok"
-          while [ -n "$probe" ] && [ ! -d "$probe" ] && [ "$probe" != "/" ]; do
-            case "$probe" in
-              */*) probe="${probe%/*}"; [ -n "$probe" ] || probe="/" ;;
-              *) probe="" ;;
-            esac
-          done
-          [ -n "$probe" ] && [ -d "$probe" ] && [ "$probe" != "/" ] || continue
-          probe="${probe%/}"
-          [ -n "$probe" ] || continue
-          if [ "$probe" = "$CWD" ] || [ "$probe" = "${CWD_ROOT:-}" ]; then
-            continue
+          if [ -f "$tok" ] && [ -r "$tok" ] && ! line_in_list "$tok" "$cand_files"; then
+            cand_files="${cand_files:+${cand_files}
+}${tok}"
           fi
-          if line_in_list "$probe" "$seen_cands"; then
-            continue
-          fi
-          seen_cands="${seen_cands:+${seen_cands}
-}${probe}"
-
-          _resolve_dir=""
-          # GIT_DIR / GIT_WORK_TREE / GIT_COMMON_DIR が設定されると git はディレクトリ構造と無関係に解決するため 0-fork 探索を使わない
-          if [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ]; then
-            _dg_rc=0
-            find_dotgit_ancestor "$probe" || _dg_rc=$?
-            case "$_dg_rc" in
-              0)
-                if line_in_list "$_DG_DIR" "$seen_dotgit"; then
-                  continue
-                fi
-                seen_dotgit="${seen_dotgit:+${seen_dotgit}
-}${_DG_DIR}"
-                _resolve_dir="$_DG_DIR"
-                ;;
-              1)
-                continue
-                ;;
-              *)
-                _resolve_dir="$probe"
-                ;;
-            esac
-          else
-            _resolve_dir="$probe"
-          fi
-
-          if resolve_git_meta "$_resolve_dir"; then
-            if ! line_in_list "$_GM_TOP" "$seen_roots"; then
-              seen_roots="${seen_roots:+${seen_roots}
-}${_GM_TOP}"
-              ge_tops+=("$_GM_TOP")
-              ge_gdirs+=("$_GM_GDIR")
-              ge_cdirs+=("$_GM_CDIR")
+          bash_probe_candidate_dir "$tok"
+          if [ -L "$tok" ]; then
+            if _lk_resolved="$(resolve_symlink_path "$tok")"; then
+              bash_probe_candidate_dir "$_lk_resolved"
+            else
+              cand_unresolved_link=1
             fi
           fi
         done
@@ -527,6 +637,7 @@ ${_DG_DIR}"
     all_live=""
     all_unknown=""
     all_unsafe=0
+    cand_unresolved_tree=0
     marker_dirs=""
     scanned_cdirs=""
     _ge_idx=0
@@ -547,6 +658,9 @@ ${_DG_DIR}"
 }${cd_dir}"
       ff_gate_scan_repo_worktree_markers "$r" 0 "$gd" "$cd_dir" "$r"
       [ "${GATE_DIR_UNSAFE:-0}" -eq 1 ] && all_unsafe=1
+      if { [ "${GATE_DIR_UNSAFE:-0}" -eq 1 ] || [ -n "$GATE_UNKNOWN_LINES" ]; } && [ -z "$GATE_UNKNOWN_TREES" ]; then
+        cand_unresolved_tree=1
+      fi
       [ -z "$GATE_LIVE_TREES" ] || all_trees="${all_trees:+${all_trees}
 }${GATE_LIVE_TREES}"
       [ -z "$GATE_UNKNOWN_TREES" ] || all_trees="${all_trees:+${all_trees}
@@ -558,30 +672,158 @@ ${_DG_DIR}"
     done
 
     [ -n "$all_live$all_unknown" ] || [ "$all_unsafe" -eq 1 ] || exit 0
-    PROTECT_TREES="$(printf '%s\n' "$all_trees" | awk 'NF && !seen[$0]++')"
+    PROTECT_TREES=""
+    _pt_rest="$all_trees"
+    while [ -n "$_pt_rest" ]; do
+      case "$_pt_rest" in
+        *$'\n'*) _pt_line="${_pt_rest%%$'\n'*}"; _pt_rest="${_pt_rest#*$'\n'}" ;;
+        *) _pt_line="$_pt_rest"; _pt_rest="" ;;
+      esac
+      [ -n "$_pt_line" ] || continue
+      if ! line_in_list "$_pt_line" "$PROTECT_TREES"; then
+        PROTECT_TREES="${PROTECT_TREES:+${PROTECT_TREES}
+}${_pt_line}"
+      fi
+    done
+    ROOT_PHYS=""
     if [ -z "$PROTECT_TREES" ] && [ -n "$CWD_ROOT" ]; then
-      PROTECT_TREES="$(ff_gate_phys_dir "$CWD_ROOT" || printf '%s' "$CWD_ROOT")"
+      ROOT_PHYS="$(ff_gate_phys_dir "$CWD_ROOT" || printf '%s' "$CWD_ROOT")"
+      PROTECT_TREES="$ROOT_PHYS"
     fi
-    LIVE_SUMMARY="$(format_live_summary "$all_live" "$all_unknown" "$marker_dirs")"
-    MARKER_DIRS_NOTE="$(printf '%s\n' "$marker_dirs" | awk 'NF && !seen[$0]++' | tr '\n' ' ')"
+
+    # 抽出した参照候補ツリー（CWD・コマンド内パス・symlink 解決先）が PROTECT_TREES と交差しない場合は
+    # 重い heredoc 除去・書き込み走査を省略して早期通過する（別 worktree のみでゲート稼働中の時間切れ防止）。
+    intersects_protect=0
+    if [ "$cand_unresolved_link" -eq 1 ] || [ "$cand_unresolved_tree" -eq 1 ] || [ -z "$PROTECT_TREES" ]; then
+      intersects_protect=1
+    else
+      _ge_idx=0
+      _ge_cnt="${#ge_tops[@]}"
+      while [ "$_ge_idx" -lt "$_ge_cnt" ]; do
+        r="${ge_tops[$_ge_idx]}"
+        _ge_idx=$((_ge_idx + 1))
+        [ -n "$r" ] || continue
+        if [ -n "$CWD_ROOT" ] && [ "$r" = "$CWD_ROOT" ]; then
+          [ -n "$ROOT_PHYS" ] || ROOT_PHYS="$(ff_gate_phys_dir "$r" || printf '%s' "$r")"
+          _r_phys="$ROOT_PHYS"
+        else
+          _r_phys="$(ff_gate_phys_dir "$r" || printf '%s' "$r")"
+        fi
+        _pt_rest="$PROTECT_TREES"
+        while [ -n "$_pt_rest" ]; do
+          case "$_pt_rest" in
+            *$'\n'*) _pt_line="${_pt_rest%%$'\n'*}"; _pt_rest="${_pt_rest#*$'\n'}" ;;
+            *) _pt_line="$_pt_rest"; _pt_rest="" ;;
+          esac
+          [ -n "$_pt_line" ] || continue
+          if path_within_tree "$_r_phys" "$_pt_line"; then
+            intersects_protect=1
+            break
+          fi
+        done
+        [ "$intersects_protect" -eq 1 ] && break
+      done
+      # 2 段階相対 cd・変数組立・クオート連結・バックスラッシュエスケープ・空白/| 入りパス・MSYS パスを
+      # 取りこぼさないよう、保護対象ツリーのパスと識別接尾辞を境界付きで 0-fork 照合する。
+      if [ "$intersects_protect" -eq 0 ]; then
+        _cmd_unq="${cmd//\"/}"
+        _cmd_unq="${_cmd_unq//\'/}"
+        _cmd_unq="${_cmd_unq//\\/}"
+        _cmd_msys=""
+        if [ "$WS_IS_MSYS" -eq 1 ]; then
+          _cmd_msys="${cmd//\\//}"
+          _cmd_msys="${_cmd_msys//\"/}"
+          _cmd_msys="${_cmd_msys//\'/}"
+          _cmd_msys="$(printf '%s' "$_cmd_msys" | tr '[:upper:]' '[:lower:]')"
+        fi
+        _pt_keys=""
+        _pt_rest="$PROTECT_TREES"
+        while [ -n "$_pt_rest" ]; do
+          case "$_pt_rest" in
+            *$'\n'*) _pt_line="${_pt_rest%%$'\n'*}"; _pt_rest="${_pt_rest#*$'\n'}" ;;
+            *) _pt_line="$_pt_rest"; _pt_rest="" ;;
+          esac
+          [ -n "$_pt_line" ] || continue
+          _pt_key="$(tree_distinguishing_suffix "$_pt_line" "$ROOT_PHYS")"
+          if [ -n "$_pt_key" ] && ! line_in_list "$_pt_key" "$_pt_keys"; then
+            _pt_keys="${_pt_keys:+${_pt_keys}
+}${_pt_key}"
+          fi
+          if text_mentions_path_key "$cmd" "$_pt_line" \
+            || text_mentions_path_key "$_cmd_unq" "$_pt_line" \
+            || text_mentions_path_key "$cmd" "$_pt_key" \
+            || text_mentions_path_key "$_cmd_unq" "$_pt_key"; then
+            intersects_protect=1
+            break
+          fi
+          case "$_pt_line" in
+            /private/*)
+              _pt_nopriv="${_pt_line#/private}"
+              if text_mentions_path_key "$cmd" "$_pt_nopriv" || text_mentions_path_key "$_cmd_unq" "$_pt_nopriv"; then
+                intersects_protect=1
+                break
+              fi
+              ;;
+          esac
+          if [ "$WS_IS_MSYS" -eq 1 ]; then
+            _pt_lc="$(printf '%s' "$_pt_line" | tr '[:upper:]' '[:lower:]')"
+            _pt_key_lc="$(printf '%s' "$_pt_key" | tr '[:upper:]' '[:lower:]')"
+            if text_mentions_path_key "$_cmd_msys" "$_pt_lc" || text_mentions_path_key "$_cmd_msys" "$_pt_key_lc"; then
+              intersects_protect=1
+              break
+            fi
+          fi
+        done
+        # 既存スクリプト実行（`bash helper.sh` 等）の本文に保護対象ツリーの識別接尾辞が現れる場合は
+        # 従来の本文走査へ回す（256 KiB の固定文字列 grep のみで数 ms・awk 0 回）。
+        if [ "$intersects_protect" -eq 0 ] && [ -n "$cand_files" ] && [ -n "$_pt_keys" ]; then
+          _cf_rest="$cand_files"
+          while [ -n "$_cf_rest" ]; do
+            case "$_cf_rest" in
+              *$'\n'*) _cf_path="${_cf_rest%%$'\n'*}"; _cf_rest="${_cf_rest#*$'\n'}" ;;
+              *) _cf_path="$_cf_rest"; _cf_rest="" ;;
+            esac
+            [ -f "$_cf_path" ] && [ -r "$_cf_path" ] || continue
+            _gf_rc=0
+            LC_ALL=C grep -Fq -- "$_pt_keys" <(LC_ALL=C head -c 262144 "$_cf_path" 2>/dev/null) 2>/dev/null || _gf_rc=$?
+            if [ "$_gf_rc" -ne 1 ]; then
+              intersects_protect=1
+              break
+            fi
+          done
+        fi
+      fi
+    fi
+    [ "$intersects_protect" -eq 1 ] || exit 0
 
     HEREDOC_STATE=unavailable
     HEREDOC_BODIES=""
     if [ -r "$HEREDOC_HELPER" ] && . "$HEREDOC_HELPER" 2>/dev/null; then
-      code_only="$(ff_heredoc_strip "$cmd")"
-      case $? in
-        0) HEREDOC_STATE=ok; HEREDOC_BODIES="$(ff_heredoc_bodies "$cmd" 2>/dev/null)" || HEREDOC_BODIES="" ;;
-        3) HEREDOC_STATE=unterminated ;;
-        *) code_only="$cmd" ;;
+      _need_hstrip=0
+      case "$cmd" in
+        *'<<'* | *'\'$'\n'*) _need_hstrip=1 ;;
       esac
+      [ -n "${FF_HEREDOC_AWK:-}" ] && _need_hstrip=1
+      if [ "$_need_hstrip" -eq 1 ]; then
+        code_only="$(ff_heredoc_strip "$cmd")"
+        case $? in
+          0) HEREDOC_STATE=ok ;;
+          3) HEREDOC_STATE=unterminated ;;
+          *) code_only="$cmd" ;;
+        esac
+      else
+        code_only="$cmd"
+        HEREDOC_STATE=ok
+      fi
     else
       code_only="$cmd"
     fi
     [ -n "$code_only" ] || exit 0
     HEREDOC_CODE="$code_only"
 
-    ROOT_PHYS=""
-    [ -z "$CWD_ROOT" ] || ROOT_PHYS="$(ff_gate_phys_dir "$CWD_ROOT" || printf '%s' "$CWD_ROOT")"
+    if [ -z "$ROOT_PHYS" ] && [ -n "$CWD_ROOT" ]; then
+      ROOT_PHYS="$(ff_gate_phys_dir "$CWD_ROOT" || printf '%s' "$CWD_ROOT")"
+    fi
     CWD_PHYS="$(ff_gate_phys_dir "$CWD" || printf '%s' "$CWD")"
     first_tree="${PROTECT_TREES%%
 *}"
@@ -620,6 +862,8 @@ ${_DG_DIR}"
     if [ "${cmd_override:-0}" -eq 1 ]; then
       exit 0
     fi
+    LIVE_SUMMARY="$(format_live_summary "$all_live" "$all_unknown" "$marker_dirs")"
+    MARKER_DIRS_NOTE="$(printf '%s\n' "$marker_dirs" | awk 'NF && !seen[$0]++' | tr '\n' ' ')"
     ;;
 esac
 

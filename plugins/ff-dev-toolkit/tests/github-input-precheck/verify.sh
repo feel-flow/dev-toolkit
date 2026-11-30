@@ -16,7 +16,7 @@
 # run-all-depends: scripts/check-closing-keywords.sh scripts/check-merge-freshness.sh scripts/effort-report.sh
 # run-all-depends: scripts/review-route.sh scripts/decision-tree/
 # run-all-depends: scripts/lib/github-input.sh tests/lib/git-fixture.sh
-# run-all-depends: scripts/lib/finish-precheck*.sh scripts/lib/abs-path*.sh scripts/lib/merge-message*.sh scripts/lib/shell-quote*.sh
+# run-all-depends: scripts/lib/finish-precheck*.sh scripts/lib/effort-actual-check*.sh scripts/lib/abs-path*.sh scripts/lib/merge-message*.sh scripts/lib/shell-quote*.sh
 # run-all-depends: scripts/ace-pending.sh scripts/knowledge-commit.sh scripts/workflow-doctor.sh hooks/guard-merge-closing-keyword.sh
 # run-all-depends: scripts/lib/adapter-common-git*.sh scripts/lib/finish-knowledge-commit-functions*.sh
 # run-all-not-depends: tests/run-all.sh ゲート記録に書く gate 名の文字列（ランナーは実行しない）
@@ -60,7 +60,7 @@ PLUGIN="$2"; CASES="$3"; TMP="$4"; EVIDENCE="${5:-}"
 PASS=0; FAIL=0; READY=0
 ok() { printf '  ✓ %s\n' "$1"; PASS=$((PASS + 1)); }
 bad() { printf '  ✗ %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
-for file in scripts/finish.sh scripts/lib/finish-precheck.sh scripts/lib/finish-precheck-post-merge.sh scripts/lib/finish-precheck-security-record.sh scripts/lib/finish-precheck-cross-model-reprobe.sh scripts/lib/abs-path.sh scripts/lib/github-input.sh scripts/lib/merge-message.sh scripts/lib/shell-quote.sh scripts/link-sub-issues.sh scripts/merge-cleanup.sh tests/lib/git-fixture.sh; do
+for file in scripts/finish.sh scripts/lib/finish-precheck.sh scripts/lib/finish-precheck-post-merge.sh scripts/lib/finish-precheck-security-record.sh scripts/lib/finish-precheck-cross-model-reprobe.sh scripts/lib/finish-precheck-other-open-prs.sh scripts/lib/finish-precheck-refs-and-head.sh scripts/lib/effort-actual-check.sh scripts/lib/abs-path.sh scripts/lib/github-input.sh scripts/lib/merge-message.sh scripts/lib/shell-quote.sh scripts/link-sub-issues.sh scripts/merge-cleanup.sh tests/lib/git-fixture.sh; do
   [ -s "$PLUGIN/$file" ] && [ -r "$PLUGIN/$file" ] || { bad "source missing/unreadable/empty: $file"; exit 1; }
 done
 if ! jq -e 'type == "array" and length > 0 and (map(.name) | unique | length) == length and
@@ -118,6 +118,7 @@ printf '%s\n' "$*" >>"$t/gh-calls"
 [ "$(cat "$t/mode")" != file ] || { echo 'gh leaked in file mode' >&2; exit 97; }
 case "$1 $2" in
   'pr view') cat "$t/pr.json" ;;
+  'pr list') if [ -f "$t/open-prs.json" ]; then cat "$t/open-prs.json"; else printf '[]\n'; fi ;;
   'repo view') cat "$t/repo.json" ;;
   'pr checks') exit 0 ;;
   'issue view') case "$*" in *'--json comments'*) cat "$t/issue-comments-gh.json" ;; *) cat "$t/issue-body.json" ;; esac ;;
@@ -151,12 +152,15 @@ run() { # mode / output prefix / script / arguments
   cp "$TMP/gh-calls" "$TMP/$prefix.gh-calls"
   if [ "$mode" = file ] && [ -s "$TMP/gh-calls" ]; then bad "$prefix: gh call leak"; fi
 }
+printf '[]\n' >"$TMP/open-prs.json"
 index_base() {
   jq -n --arg repository "$URL" --arg dir "$TMP" '{version:1,responses:[
     {operation:"finish.precheck.pr",scope:{repository:$repository,pr:7},phase:"initial",body:($dir+"/pr.json")},
     {operation:"finish.precheck.pr",scope:{repository:$repository,pr:7},phase:"after-threads",body:($dir+"/pr.json")},
     {operation:"finish.precheck.repo",scope:{repository:$repository},phase:"initial",body:($dir+"/repo.json")},
     {operation:"finish.precheck.issue-body",scope:{repository:$repository,issue:"owner/repo#7"},phase:"initial",body:($dir+"/issue-body.json")},
+    {operation:"finish.precheck.issue-body",scope:{repository:$repository,issue:"owner/repo#9"},phase:"initial",body:($dir+"/issue-body.json")},
+    {operation:"finish.precheck.open-prs",scope:{repository:$repository,state:"open"},phase:"initial",body:($dir+"/open-prs.json")},
     {operation:"finish.precheck.threads",scope:{repository:$repository,pr:7,first:100,comments_first:100},phase:"after-checks",body:($dir+"/threads1.json")},
     {operation:"finish.precheck.checks-retry",scope:{repository:$repository,pr:7},phase:"checks-retry",attempt:1,body:($dir+"/pr.json")}
   ]}' >"$TMP/index.json"
@@ -380,6 +384,129 @@ jq '.mergeable="UNKNOWN" | .mergeStateStatus="UNKNOWN"' "$TMP/pr.json" >"$TMP/fi
 jq --arg body "$TMP/final.json" '(.responses[] | select(.phase=="after-threads") | .body)=$body' "$TMP/base-index.json" >"$TMP/bad.json"
 negative mergeable-unknown-undetermined 2 "$TMP/bad.json" "mergeable / mergeStateStatus を含む最新の PR JSON"
 if grep -qxF 'PRECHECK=undetermined' "$TMP/negative.out"; then ok "mergeable-unknown-undetermined emits PRECHECK=undetermined"; else bad "mergeable-unknown-undetermined missing PRECHECK=undetermined"; fi
+
+# 同じ Issue を参照する別の open PR: gh / file 一致と、欠落・未完・非 200 時の「未確認」
+op_other=41
+op_h='#'
+jq -n --argjson n "$op_other" --arg b "Refs ${op_h}7" \
+  '[{number:$n,title:"parallel PR",body:$b,headRefName:"feat/parallel",closingIssuesReferences:[]}]' >"$TMP/open-prs.json"
+run gh op-gh "$PLUGIN/scripts/finish.sh" precheck 7
+op_gh_rc="$RC"
+run file op-file "$PLUGIN/scripts/finish.sh" precheck 7 --github-input "$TMP/base-index.json"
+grep -E '^OTHER_OPEN_PR' "$TMP/op-gh.out" >"$TMP/op-gh.lines"
+grep -E '^OTHER_OPEN_PR' "$TMP/op-file.out" >"$TMP/op-file.lines"
+if [ "$op_gh_rc" -eq 0 ] && [ "$RC" -eq 0 ] && [ -s "$TMP/op-file.lines" ] \
+  && grep -qxF 'OTHER_OPEN_PRS_STATUS=found' "$TMP/op-file.out" \
+  && cmp -s "$TMP/op-gh.lines" "$TMP/op-file.lines"; then
+  ok 'other-open-prs gh/file parity'
+else
+  bad "other-open-prs gh/file differ rc=$op_gh_rc/$RC"
+  cat "$TMP/op-gh.lines" "$TMP/op-file.lines" >&2
+fi
+jq '.responses |= map(select(.operation!="finish.precheck.open-prs"))' "$TMP/base-index.json" >"$TMP/bad.json"
+run file op-miss "$PLUGIN/scripts/finish.sh" precheck 7 --github-input "$TMP/bad.json"
+if [ "$RC" -eq 0 ] && grep -qxF 'OTHER_OPEN_PRS_STATUS=unverified' "$TMP/op-miss.out" \
+  && grep -F '未確認' "$TMP/op-miss.out" >/dev/null && grep -F '未確認' "$TMP/op-miss.err" >/dev/null \
+  && ! grep -qxF 'OTHER_OPEN_PRS_STATUS=none' "$TMP/op-miss.out"; then
+  ok 'other-open-prs missing operation emits unverified without gh leak'
+else
+  bad "other-open-prs missing operation rc=$RC"; cat "$TMP/op-miss.out" "$TMP/op-miss.err" >&2
+fi
+jq '(.responses[] | select(.operation=="finish.precheck.open-prs") | .last)=false' "$TMP/base-index.json" >"$TMP/bad.json"
+run file op-last "$PLUGIN/scripts/finish.sh" precheck 7 --github-input "$TMP/bad.json"
+if [ "$RC" -eq 0 ] && grep -qxF 'OTHER_OPEN_PRS_STATUS=unverified' "$TMP/op-last.out" \
+  && grep -F '未確認' "$TMP/op-last.out" >/dev/null && grep -F "OTHER_OPEN_PR=${op_h}${op_other}" "$TMP/op-last.out" >/dev/null; then
+  ok 'other-open-prs last:false emits detected PR and unverified'
+else
+  bad "other-open-prs last:false rc=$RC"; cat "$TMP/op-last.out" "$TMP/op-last.err" >&2
+fi
+jq '(.responses[] | select(.operation=="finish.precheck.open-prs") | .http_status)=503' "$TMP/base-index.json" >"$TMP/bad.json"
+run file op-http "$PLUGIN/scripts/finish.sh" precheck 7 --github-input "$TMP/bad.json"
+if [ "$RC" -eq 0 ] && grep -qxF 'OTHER_OPEN_PRS_STATUS=unverified' "$TMP/op-http.out" \
+  && grep -F '未確認' "$TMP/op-http.out" >/dev/null; then
+  ok 'other-open-prs non-200 emits unverified'
+else
+  bad "other-open-prs non-200 rc=$RC"; cat "$TMP/op-http.out" "$TMP/op-http.err" >&2
+fi
+printf '[{}]\n' >"$TMP/open-prs.json"
+run file op-bad-elem "$PLUGIN/scripts/finish.sh" precheck 7 --github-input "$TMP/base-index.json"
+if [ "$RC" -eq 0 ] && grep -qxF 'OTHER_OPEN_PRS_STATUS=unverified' "$TMP/op-bad-elem.out" \
+  && grep -F '未確認' "$TMP/op-bad-elem.out" >/dev/null && ! grep -qxF 'OTHER_OPEN_PRS_STATUS=none' "$TMP/op-bad-elem.out"; then
+  ok 'other-open-prs malformed element [{}] emits unverified'
+else
+  bad "other-open-prs malformed element rc=$RC"; cat "$TMP/op-bad-elem.out" "$TMP/op-bad-elem.err" >&2
+fi
+printf '[]\n' >"$TMP/open-prs.json"
+
+# Refs だけの PR の継続報告照合: gh / file 一致（未報告 blocked・報告済み ready・コメント欠落 rc 2）
+re_h='#'
+jq --arg b "Refs ${re_h}9" '.body=$b | .closingIssuesReferences=[] | .statusCheckRollup=[]' "$TMP/pr.json" >"$TMP/re-pr.json"
+jq -n '{body:"<!-- ff-effort:begin -->\n- effort_unit: h\n- effort_ai_planned: 1.0h\n- effort_ai_actual: (未記入)\n<!-- ff-effort:end -->\n", state:"OPEN"}' >"$TMP/re-issue-body.json"
+printf '[]\n' >"$TMP/re-comments-empty.json"
+jq -n '[{body:"<!-- close-issue-report:PR-7 -->\n継続報告"}]' >"$TMP/re-comments-hit.json"
+cp "$TMP/pr.json" "$TMP/re-pr-keep.json"
+cp "$TMP/issue-body.json" "$TMP/re-ib-keep.json"
+cp "$TMP/re-pr.json" "$TMP/pr.json"
+cp "$TMP/re-issue-body.json" "$TMP/issue-body.json"
+printf '{"comments":[]}\n' >"$TMP/issue-comments-gh.json"
+jq --arg repository "$URL" --arg pr "$TMP/re-pr.json" --arg ib "$TMP/re-issue-body.json" --arg empty "$TMP/re-comments-empty.json" '
+  (.responses[] | select(.operation=="finish.precheck.pr") | .body)=$pr |
+  (.responses[] | select(.operation=="finish.precheck.issue-body" and .scope.issue=="owner/repo#9") | .body)=$ib |
+  .responses += [{operation:"finish.precheck.issue-comments",scope:{repository:$repository,issue:"owner/repo#9"},phase:"initial",page:1,last:true,body:$empty}]
+' "$TMP/base-index.json" >"$TMP/re-index-miss.json"
+run gh re-gh-miss "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: partial" --body "Refs ${re_h}9"
+re_gh_miss_rc="$RC"
+run file re-file-miss "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: partial" --body "Refs ${re_h}9" --github-input "$TMP/re-index-miss.json"
+if [ "$re_gh_miss_rc" -eq 1 ] && [ "$RC" -eq 1 ] \
+  && grep -qxF "EFFORT_REPORT_MISSING=owner/repo${re_h}9" "$TMP/re-gh-miss.out" \
+  && grep -qxF "EFFORT_REPORT_MISSING=owner/repo${re_h}9" "$TMP/re-file-miss.out" \
+  && grep -qxF 'PRECHECK=blocked' "$TMP/re-file-miss.out"; then
+  ok 'refs-effort-report missing: gh/file parity blocks with EFFORT_REPORT_MISSING'
+else
+  bad "refs-effort-report missing rc=$re_gh_miss_rc/$RC"; cat "$TMP/re-file-miss.out" "$TMP/re-file-miss.err" >&2
+fi
+jq -n --slurpfile c "$TMP/re-comments-hit.json" '{comments:$c[0]}' >"$TMP/issue-comments-gh.json"
+jq --arg repository "$URL" --arg pr "$TMP/re-pr.json" --arg ib "$TMP/re-issue-body.json" --arg hit "$TMP/re-comments-hit.json" --arg empty "$TMP/re-comments-empty.json" '
+  (.responses[] | select(.operation=="finish.precheck.pr") | .body)=$pr |
+  (.responses[] | select(.operation=="finish.precheck.issue-body" and .scope.issue=="owner/repo#9") | .body)=$ib |
+  .responses += [
+    {operation:"finish.precheck.issue-comments",scope:{repository:$repository,issue:"owner/repo#9"},phase:"initial",page:1,last:false,body:$hit},
+    {operation:"finish.precheck.issue-comments",scope:{repository:$repository,issue:"owner/repo#9"},phase:"initial",page:2,last:true,body:$empty}
+  ]
+' "$TMP/base-index.json" >"$TMP/re-index-hit.json"
+run gh re-gh-hit "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: partial" --body "Refs ${re_h}9"
+re_gh_hit_rc="$RC"
+run file re-file-hit "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: partial" --body "Refs ${re_h}9" --github-input "$TMP/re-index-hit.json"
+if [ "$re_gh_hit_rc" -eq 0 ] && [ "$RC" -eq 0 ] \
+  && grep -qxF 'EFFORT_REPORT_MISSING_COUNT=0' "$TMP/re-file-hit.out" \
+  && grep -qxF 'PRECHECK=ready' "$TMP/re-file-hit.out"; then
+  ok 'refs-effort-report present: gh/file parity passes ready'
+else
+  bad "refs-effort-report present rc=$re_gh_hit_rc/$RC"; cat "$TMP/re-file-hit.out" "$TMP/re-file-hit.err" >&2
+fi
+jq '(.responses |= map(select(.operation!="finish.precheck.issue-comments")))' "$TMP/re-index-miss.json" >"$TMP/re-index-nocomm.json"
+run file re-file-nocomm "$PLUGIN/scripts/finish.sh" precheck 7 --subject "chore: partial" --body "Refs ${re_h}9" --github-input "$TMP/re-index-nocomm.json"
+if [ "$RC" -eq 2 ] && grep -F 'finish.precheck.issue-comments' "$TMP/re-file-nocomm.err" >/dev/null; then
+  ok 'refs-effort-report missing comments operation fails closed (rc 2) without gh leak'
+else
+  bad "refs-effort-report missing comments rc=$RC"; cat "$TMP/re-file-nocomm.err" >&2
+fi
+cp "$TMP/re-pr-keep.json" "$TMP/pr.json"
+cp "$TMP/re-ib-keep.json" "$TMP/issue-body.json"
+
+# --github-input で initial PR の headRefOid が push 済み origin と食い違う場合: gh を呼ばず初回判定前に PR_HEAD_SYNC=mismatch で止める
+jq --arg old "$BASE_OID" '.headRefOid=$old' "$TMP/pr.json" >"$TMP/hs-file-stale.json"
+jq --arg stale "$TMP/hs-file-stale.json" '(.responses[] | select(.operation=="finish.precheck.pr" and .phase=="initial") | .body)=$stale' "$TMP/base-index.json" >"$TMP/hs-file-index.json"
+run file hs-file-mismatch "$PLUGIN/scripts/finish.sh" precheck 7 --github-input "$TMP/hs-file-index.json"
+if [ "$RC" -eq 1 ] && grep -qxF 'PR_HEAD_SYNC=mismatch' "$TMP/hs-file-mismatch.out" \
+  && grep -qxF "REMOTE_REF_OID=${OID}" "$TMP/hs-file-mismatch.out" \
+  && grep -qxF 'PRECHECK=blocked' "$TMP/hs-file-mismatch.out" \
+  && ! grep -q '^PR_SNAPSHOT=' "$TMP/hs-file-mismatch.out" \
+  && ! grep -q '^MERGE_COMMAND_BEGIN$' "$TMP/hs-file-mismatch.out"; then
+  ok 'head-sync file input: initial head mismatch stops before PR_SNAPSHOT without gh leak'
+else
+  bad "head-sync file input rc=$RC"; cat "$TMP/hs-file-mismatch.out" "$TMP/hs-file-mismatch.err" >&2
+fi
 
 # Cleanup required identity is separate from deletion guard evidence; no real deletion.
 jq '.state="MERGED" | .isCrossRepository=false' "$TMP/pr.json" >"$TMP/cleanup.json"

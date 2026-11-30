@@ -157,6 +157,55 @@ case "$stale_local_rc" in
     ;;
 esac
 
+helpful_export_rc=0
+awk '
+  /^export const DEFAULT_HELPFUL_STALE_DAYS = [1-9][0-9]*;$/ { count++ }
+  END { exit(count == 1 ? 0 : 1) }
+' "$REUSE_REPORT" || helpful_export_rc=$?
+case "$helpful_export_rc" in
+  0) ok "DEFAULT_HELPFUL_STALE_DAYS の export 単一源: ace-reuse-report.ts" ;;
+  1) bad "DEFAULT_HELPFUL_STALE_DAYS の export 単一源がありません: $REUSE_REPORT" ;;
+  *)
+    echo "✗ DEFAULT_HELPFUL_STALE_DAYS の export 検査が成立しませんでした（rc=${helpful_export_rc}）: $REUSE_REPORT" >&2
+    exit 1
+    ;;
+esac
+
+helpful_import_rc=0
+awk '
+  BEGIN { in_target = 0; found_symbol = 0; matched = 0 }
+  /^import[[:space:]]*\{/ { in_target = 1; found_symbol = 0 }
+  in_target && /^[[:space:]]*DEFAULT_HELPFUL_STALE_DAYS,[[:space:]]*$/ { found_symbol = 1 }
+  in_target && /\}[[:space:]]+from[[:space:]]+"\.\/ace-reuse-report(\.js)?";[[:space:]]*$/ {
+    if (found_symbol) matched = 1
+    in_target = 0
+    found_symbol = 0
+  }
+  END { exit(matched ? 0 : 1) }
+' "$REFINE_REPORT" || helpful_import_rc=$?
+case "$helpful_import_rc" in
+  0) ok "DEFAULT_HELPFUL_STALE_DAYS の共有 import: ace-refine-report.ts" ;;
+  1) bad "DEFAULT_HELPFUL_STALE_DAYS を ace-reuse-report から import していません: $REFINE_REPORT" ;;
+  *)
+    echo "✗ DEFAULT_HELPFUL_STALE_DAYS の import 検査が成立しませんでした（rc=${helpful_import_rc}）: $REFINE_REPORT" >&2
+    exit 1
+    ;;
+esac
+
+helpful_local_rc=0
+awk '
+  /^(export )?const DEFAULT_HELPFUL_STALE_DAYS([[:space:]]|=)/ { found = 1 }
+  END { exit(found ? 1 : 0) }
+' "$REFINE_REPORT" || helpful_local_rc=$?
+case "$helpful_local_rc" in
+  0) ok "DEFAULT_HELPFUL_STALE_DAYS のローカル定義無し: ace-refine-report.ts" ;;
+  1) bad "DEFAULT_HELPFUL_STALE_DAYS のローカル定義を検出: $REFINE_REPORT" ;;
+  *)
+    echo "✗ DEFAULT_HELPFUL_STALE_DAYS のローカル定義検査が成立しませんでした（rc=${helpful_local_rc}）: $REFINE_REPORT" >&2
+    exit 1
+    ;;
+esac
+
 # #318 が統合した entryHeadingSource の既知 consumer。期待ファイルを明示することで、
 # 共有 import を削って同値 regex をローカルへ戻す退行を、挙動が同じでも検出する。
 # byte-identical は上で検査済みなので import graph は SSOT 側だけを読めば両配置を覆う。

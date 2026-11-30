@@ -373,7 +373,7 @@ is_custom_readonly_profile() { # $1: profile
 # 効いたかどうかの肯定確認は下の ProfileApplied ゲートが実行のたびに取り直す。誤った
 # 断定（「この環境では動く」）は、動かなかったときに読み手を無関係な原因へ送る。
 #
-# 非 0（報告する側）は 4 形:
+# 非 0（報告する側）は 5 形:
 #   refused-to-start / unsandboxed-start — CLI 自身が stderr の目印で拒否を言った
 #   inert — **目印が何も出ない不活性**（https://github.com/feel-flow/ff-dev-toolkit/issues/111）。
 #           rc=0・拒否の目印なし・probe の前後でイベントログの ProfileApplied が 0 行増。
@@ -385,10 +385,14 @@ is_custom_readonly_profile() { # $1: profile
 #           ログに過去の ProfileApplied が残っていても「今回の起動が書いたか」を分けるため。
 #           目印以外の stderr 行があっても増分 0 なら inert（stderr が空であることを
 #           条件にすると、無関係な 1 行で Windows の形が黙る側へ戻る）。
-#   undetermined — 増分を**測れなかった**。イベントログの置き場が通常ファイルでない・
-#           読めない・probe の間に件数が減った（切り詰め・ローテート）・GROK_HOME も
-#           HOME も無い・probe の一時ファイルを作れない。測れない入力を「問題なし」と
-#           読んで黙ると、不活性と同じ帰結（毎回 INCOMPLETE）を見えなくするので、
+#   write-granted — read-only スロットで作業ツリーが既知の書き込み許可領域（GROK_HOME・
+#           一時ディレクトリ）または ProfileApplied の read_write_paths と重なる。実行時の
+#           起動前ガード（verify_readonly_prelaunch）と同じ判定関数で検出し、起動前に示す。
+#   undetermined — 増分または実効書き込み許可範囲を**測れなかった**。イベントログの置き場が
+#           通常ファイルでない・読めない・probe の間に件数が減った（切り詰め・ローテート）・
+#           GROK_HOME も HOME も無い・probe の一時ファイルを作れない・既知ルートや
+#           read_write_paths の判定が grants-unknown / unconfirmed になった。測れない入力を
+#           「問題なし」と読んで黙ると、不活性と同じ帰結（毎回 INCOMPLETE）を見えなくするので、
 #           判定不能として明示する。
 # 増分が偽って正になる形（同じログへ別プロセスが同時に ProfileApplied を書いた）は
 # 黙る側へ倒れる。これは断定をしない方向の誤りで、実行時のゲートが取り直す。
@@ -398,6 +402,9 @@ is_custom_readonly_profile() { # $1: profile
 # 理由は「残高・認証は課金される API 呼び出しをしないと分からない」で、ここで見るのは
 # 環境固有・決定的・起動前に確定する別種の性質なので、その判断とは衝突しない。
 readonly SANDBOX_PROBE_REFUSED_STATUS=3
+# timeout または拒否目印の無い非 0 で probe が判定をスキップした（fail-open 用内部 rc）。
+# --probe-sandbox は 0 へ写して黙り、実行時の verify_readonly_prelaunch は fail-closed で拒否する。
+readonly SANDBOX_PROBE_SKIPPED_STATUS=4
 # probe はローカル完結なので長い猶予は要らない。刺さったまま dry-run を止めない
 # ための上限で、公開つまみにはしない（延ばして直る種類の失敗ではない）。
 readonly SANDBOX_PROBE_TIMEOUT=30
@@ -461,7 +468,9 @@ count_profile_applied() {
 #            — 呼び出し側の見出しと帰結文の出し分け用
 #   2 行目 = 理由の行。refused-to-start / unsandboxed-start は CLI 自身が出した行を
 #            そのまま、inert / undetermined は CLI が何も言わないのでこのアダプタが書く
-# それ以外（適用の記録が増えた / timeout / 目印なしの非 0）は無出力で rc=0。
+# 適用の記録が増えたときは無出力で rc=0、timeout / 目印なしの非 0 は無出力で
+# SANDBOX_PROBE_SKIPPED_STATUS（4）を返す（--probe-sandbox は 0 へ写して黙り、
+# 実行時の verify_readonly_prelaunch は unconfirmed で fail-closed）。
 run_sandbox_probe() { # $1: profile
   local profile="$1" stderr_file="" probe_stdout="" probe_rc=0 marker=""
   local home_dir="" events_new="" events_legacy="" before_new="" before_legacy=""
@@ -493,7 +502,7 @@ run_sandbox_probe() { # $1: profile
   # 一時的な負荷が恒久的な環境問題として表示され続ける。
   if [[ "$probe_rc" -eq "$TIMEOUT_EXIT_CODE" ]]; then
     rm -f "$stderr_file"
-    return 0
+    return "$SANDBOX_PROBE_SKIPPED_STATUS"
   fi
 
   marker="$(grep -m1 -E "$SANDBOX_MARKER_UNSANDBOXED" "$stderr_file" || true)"
@@ -515,7 +524,7 @@ run_sandbox_probe() { # $1: profile
     fi
     # 想定外の rc（未ログイン・サブコマンド消失・CLI 不在）は拒否と読まない。
     # sandbox の適用経路まで届いたかどうかが分からないので、増分も見ない。
-    return 0
+    return "$SANDBOX_PROBE_SKIPPED_STATUS"
   fi
   rm -f "$stderr_file"
 
@@ -542,43 +551,133 @@ run_sandbox_probe() { # $1: profile
   return "$SANDBOX_PROBE_REFUSED_STATUS"
 }
 
-verify_readonly_prelaunch() {
-  local profile="$1" home_dir="" file="" before="" after="" delta="" events="" verdict=""
-  local old_count="" new_count="" probe_out="" known_rc=0
+# read-only スロットの起動前判定を --probe-sandbox（環境チェック / dry-run）と
+# 実行時ガード（verify_readonly_prelaunch）で 1 本に共有する。
+# $1: profile, $2: mode (runtime | probe)
+eval_readonly_prelaunch() {
+  local profile="$1" mode="${2:-runtime}" home_dir="" file="" before="" after="" delta="" events="" verdict=""
+  local old_count="" new_count="" probe_out="" probe_rc=0 known_rc=0
+  local events_new="" events_legacy=""
   home_dir="$(resolve_grok_home_dir)"
   ff_grok_known_roots_safe "$home_dir" || known_rc=$?
   if [[ "$known_rc" -ne 0 ]]; then
-    if [[ "$known_rc" -eq 1 ]]; then printf '%s\n' write-granted;
-    else printf '%s\n' grants-unknown; fi
+    if [[ "$known_rc" -eq 1 ]]; then
+      if [[ "$mode" == probe ]]; then
+        printf 'write-granted\n%s\n' "working tree overlaps a known Grok writable root (GROK_HOME or temp directory); read-only boundary cannot be guaranteed"
+        return "$SANDBOX_PROBE_REFUSED_STATUS"
+      fi
+      printf '%s\n' write-granted
+      return 1
+    fi
+    if [[ "$mode" == probe ]]; then
+      if [[ -z "$home_dir" ]]; then
+        printf 'undetermined\n%s\n' "GROK_HOME and HOME are both unset, so the sandbox event log cannot be located; whether the sandbox took effect was not measured"
+      else
+        printf 'undetermined\n%s\n' "could not resolve physical paths for the working tree or known Grok writable roots (grants-unknown); read-only boundary could not be verified"
+      fi
+      return "$SANDBOX_PROBE_REFUSED_STATUS"
+    fi
+    printf '%s\n' grants-unknown
     return 1
   fi
-  for file in "$home_dir/sessions/sandbox-events.jsonl" "$home_dir/sandbox-events.jsonl"; do
+  events_new="${home_dir}/sessions/sandbox-events.jsonl"
+  events_legacy="${home_dir}/sandbox-events.jsonl"
+  for file in "$events_new" "$events_legacy"; do
     before=0
     if [[ -e "$file" || -L "$file" ]]; then
-      [[ -f "$file" && -r "$file" && ! -L "$file" ]] || { printf '%s\n' events-unreadable; return 1; }
-      before="$(wc -l < "$file")" || { printf '%s\n' events-baseline-unknown; return 1; }
+      if [[ ! -f "$file" || ! -r "$file" || -L "$file" ]]; then
+        if [[ "$mode" == probe ]]; then
+          printf 'undetermined\n%s\n' "the sandbox event log (${events_new} / ${events_legacy}) cannot be read: it is not a readable regular file, or a directory above it is not searchable, so the probe's ProfileApplied events cannot be counted"
+          return "$SANDBOX_PROBE_REFUSED_STATUS"
+        fi
+        printf '%s\n' events-unreadable
+        return 1
+      fi
+      if ! before="$(wc -l < "$file")"; then
+        if [[ "$mode" == probe ]]; then
+          printf 'undetermined\n%s\n' "the sandbox event log (${events_new} / ${events_legacy}) baseline line count could not be read, so this probe's events cannot be isolated"
+          return "$SANDBOX_PROBE_REFUSED_STATUS"
+        fi
+        printf '%s\n' events-baseline-unknown
+        return 1
+      fi
     fi
     if [[ -z "$new_count" ]]; then new_count="$before"; else old_count="$before"; fi
   done
-  if ! probe_out="$(run_sandbox_probe "$profile")"; then
+  probe_out="$(run_sandbox_probe "$profile")" || probe_rc=$?
+  if [[ "$probe_rc" -eq "$SANDBOX_PROBE_SKIPPED_STATUS" ]]; then
+    if [[ "$mode" == probe ]]; then
+      return 0
+    fi
+    printf '%s\n' unconfirmed
+    return 1
+  fi
+  if [[ "$probe_rc" -ne 0 ]]; then
+    if [[ "$mode" == probe ]]; then
+      printf '%s\n' "$probe_out"
+      return "$SANDBOX_PROBE_REFUSED_STATUS"
+    fi
     case "${probe_out%%$'\n'*}" in
       unsandboxed-start|refused-to-start|inert|undetermined) printf '%s\n' "${probe_out%%$'\n'*}" ;;
       *) printf '%s\n' unconfirmed ;;
     esac
     return 1
   fi
-  for file in "$home_dir/sessions/sandbox-events.jsonl" "$home_dir/sandbox-events.jsonl"; do
+  for file in "$events_new" "$events_legacy"; do
     before="$new_count"; new_count="$old_count"
     [[ -e "$file" || -L "$file" ]] || continue
-    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || { printf '%s\n' events-unreadable; return 1; }
-    after="$(wc -l < "$file")" || { printf '%s\n' events-baseline-unknown; return 1; }
-    [[ "$after" -ge "$before" ]] || { printf '%s\n' events-shrank; return 1; }
-    delta="$(tail -n "+$((before + 1))" "$file")" || { printf '%s\n' events-unreadable; return 1; }
+    if [[ ! -f "$file" || ! -r "$file" || -L "$file" ]]; then
+      if [[ "$mode" == probe ]]; then
+        printf 'undetermined\n%s\n' "the sandbox event log (${events_new} / ${events_legacy}) cannot be read: it is not a readable regular file, or a directory above it is not searchable, so the probe's ProfileApplied events cannot be counted"
+        return "$SANDBOX_PROBE_REFUSED_STATUS"
+      fi
+      printf '%s\n' events-unreadable
+      return 1
+    fi
+    if ! after="$(wc -l < "$file")"; then
+      if [[ "$mode" == probe ]]; then
+        printf 'undetermined\n%s\n' "the sandbox event log (${events_new} / ${events_legacy}) line count could not be read after the probe, so this probe's events cannot be isolated"
+        return "$SANDBOX_PROBE_REFUSED_STATUS"
+      fi
+      printf '%s\n' events-baseline-unknown
+      return 1
+    fi
+    if [[ "$after" -lt "$before" ]]; then
+      if [[ "$mode" == probe ]]; then
+        printf 'undetermined\n%s\n' "the sandbox event log shrank during the probe (truncated or rotated: ${file} $((before))->$((after))), so this probe's events cannot be isolated"
+        return "$SANDBOX_PROBE_REFUSED_STATUS"
+      fi
+      printf '%s\n' events-shrank
+      return 1
+    fi
+    if ! delta="$(tail -n "+$((before + 1))" "$file")"; then
+      if [[ "$mode" == probe ]]; then
+        printf 'undetermined\n%s\n' "the sandbox event log (${file}) could not be read after the probe, so this probe's events cannot be isolated"
+        return "$SANDBOX_PROBE_REFUSED_STATUS"
+      fi
+      printf '%s\n' events-unreadable
+      return 1
+    fi
     events="$events"$'\n'"$delta"
   done
   verdict="$(printf '%s\n' "$events" | ff_grok_readonly_verdict "$profile" "$(pwd -P)")"
+  if [[ "$mode" == probe ]]; then
+    case "$verdict" in
+      confirmed) return 0 ;;
+      write-granted)
+        printf 'write-granted\n%s\n' "grok --sandbox ${profile} inspect recorded read_write_paths overlapping the working tree; read-only boundary cannot be guaranteed"
+        return "$SANDBOX_PROBE_REFUSED_STATUS" ;;
+      *)
+        printf 'undetermined\n%s\n' "grok --sandbox ${profile} inspect could not verify effective read-only grants (${verdict:-unconfirmed}); read-only boundary was not confirmed"
+        return "$SANDBOX_PROBE_REFUSED_STATUS" ;;
+    esac
+  fi
   printf '%s\n' "$verdict"
   [[ "$verdict" == confirmed ]]
+}
+
+verify_readonly_prelaunch() {
+  eval_readonly_prelaunch "$1" runtime
 }
 
 if [[ "$PROBE_SANDBOX" == "true" ]]; then
@@ -594,7 +693,12 @@ if [[ "$PROBE_SANDBOX" == "true" ]]; then
     printf 'refused-to-start\n%s\n' "$(printf '%s\n' "$probe_out" | sed -n '1p')"
     exit "$SANDBOX_PROBE_REFUSED_STATUS"
   fi
-  run_sandbox_probe "$probe_out" || probe_rc=$?
+  if [[ "${TASK_TYPE:-review}" != implement || "${INLINE_OUTPUT:-false}" == true ]]; then
+    eval_readonly_prelaunch "$probe_out" probe || probe_rc=$?
+  else
+    run_sandbox_probe "$probe_out" || probe_rc=$?
+    [[ "$probe_rc" -eq "$SANDBOX_PROBE_SKIPPED_STATUS" ]] && probe_rc=0
+  fi
   exit "$probe_rc"
 fi
 

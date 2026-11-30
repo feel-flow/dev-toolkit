@@ -47,7 +47,7 @@ fi
 - 配置先（最初に解決）: `FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/knowledge-lookup.sh" --resolve-playbook --with-index-mode` の `ACE_PLAYBOOK_REL` と `ACE_INDEX_MODE` を使う（[判定・停止条件](../ace-curate/references/curate.md#索引方式)）。以降のパスは既定配置の例で、独自配置ではゲート引数・git add・claim も置換する
 - 前提: PLAYBOOK がある・default branch（`<default-branch>`）上・clean tree。契機は月次か `check-category-size` のブロック・警告
 - `$ARGUMENTS`: `domain [--confirm-pr <PR番号> --entry <ACE ID>]` / カテゴリ名 / `--all`。省略時は R1 の候補が多いカテゴリを提示する。**`domain` のときは [references/domain.md](references/domain.md) を読む**
-- 閾値の環境変数と既定値は [scripts/ace/README.md](../../docs-template/scripts/ace/README.md)「ace-refine-report.ts の実行」の表。`ACE_REUSE_STALE_DAYS` は作成からの経過にも効くため、**運用開始からこの日数が経つまで Archive 候補は 0 件**（ADR-033）。候補は `helpful === 0` との積集合なので `ace-reuse-report` の候補数と一致しない
+- 閾値は [scripts/ace/README.md](../../docs-template/scripts/ace/README.md)「ace-refine-report.ts の実行」の表。`ACE_REUSE_STALE_DAYS`（既定 30 日、`helpful === 0` 積集合。ADR-033）に加え、`1 <= Helpful < 昇格閾値` で最終活動日から `ACE_HELPFUL_STALE_DAYS`（既定 90 日）無活動の休眠在庫を別枠で出す（ADR-098）
 
 ## 手順
 
@@ -62,9 +62,8 @@ fi
    FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/ace-run-ts.sh" "${FF_DEV_TOOLKIT_ROOT}/docs-template/scripts/ace/ace-refine-report.ts" docs/08-knowledge/PLAYBOOK.md
    ```
 
-   - **(2) の除外枠は R3-a の対象にしない**
-   - **(3)「live から参照あり」の除外枠も既定では R3-a の対象にしない**。例示だけの参照を archive するなら、参照元の書き換えも同じ refine で行う
-   - **非 0 終了は候補 0 件ではなく「まだ何も測れていない」**。stderr を直して再実行し、R2 へ進まない
+   - **統合先の除外枠は R3-a の対象にしない**。**「live から参照あり」の除外枠も既定では R3-a の対象にしない**（例示参照の archive は参照元書換を同時実施）
+   - **非 0 終了は候補 0 件でなく未計測**（stderr を直し再実行）。stale・休眠在庫は [operations.md](references/operations.md) R3-a の A〜D 卒業基準（区分 A/D は `> Archived: YYYY-MM-DD (graduated: ...)` で verbatim 保全）で審査する
 
 1b. 抽象度レポート（ADR-047。1 行のみ）:
 
@@ -80,7 +79,7 @@ fi
 
 ### Phase R2: 承認ゲート
 
-dry-run レポート全文と抽出結果を操作種別（アーカイブ / 圧縮 / 統合 / 昇格）ごとに件数と ID を添えて提示し、**ユーザーの承認を得る**（種別・エントリ単位で取捨できる）。
+dry-run レポート全文（stale・休眠在庫・A/D 卒業候補を含む）と抽出結果を操作種別（アーカイブ / 圧縮 / 統合 / 昇格）ごとに件数と ID で提示し、**ユーザーの承認を得る**（種別・エントリ単位で取捨可）。
 
 統合の行は道具の出力を転記して作る。残す側は提示の前に、R1 の同梱版（`ace-run-ts.sh`）か更新済み `scripts/ace/` へ `--merge-pair <ID> <ID>` を足して決める（旧版は通常レポートを返すため使わない。適用の段で選び直さない）。非 0 は残す側を出さない。
 
@@ -149,7 +148,7 @@ R3-a / b / c は live のブロックを `playbook/archive/<category>.md` へ運
 
 `.version-claims` contract があれば、**直 push / PR のどちらでも**変更した文書ごとの `.version-claims/<文書 path>.claim` を同じ最終 commit に含める。
 
-1. **エントリ保全の一括検証（必須）**: live から削除・書き換えした**全 ID** について、`playbook/archive/` 配下に `### <ID>:` 見出しが**ちょうど 1 件**（存在ではなく一意）あることを `grep -c` で確認する。0 件なら git から復元してやり直し、2 件以上なら 1 ブロックに畳む。続けて `check-archive-verbatim.ts` で移した本文を base の原文と照合する。許す差は provenance 行、統合元の Status: merged、ブロック境界の空行だけ。保全済み ID は既存 archive との差分（provenance 行の追加だけ）。それ以外は ID と差分で止まる。
+1. **エントリ保全の一括検証（必須）**: live から削除・書換した全 ID について `playbook/archive/` 配下に `### <ID>:` 見出しが**ちょうど 1 件**（存在ではなく一意）あることを `grep -c` で確認し（0 件は復元、2 件以上は統合）、`check-archive-verbatim.ts` で base 原文と照合する（許容差は provenance 行・統合元 Status: merged・ブロック境界の空行のみ）。
 2. アーカイブ・統合で撤去した ID の残存を live 本文と既存索引で確認する（[索引方式別の扱い](references/operations.md#既存索引の扱い)）。
 3. Frontmatter を [ace-cycle.md](../../docs-template/05-operations/deployment/ace-cycle.md)「3. Frontmatter の更新」に従って更新する（`ace_entry_count` は live 実数、refine は `version` minor +1・`changeImpact: medium`）。
 4. `## Changelog` 先頭へ整理ブロックを追記する。ID 列の書式は `check-refine-invariants` が検査する（規則の正本は [scripts/ace/README.md](../../docs-template/scripts/ace/README.md)「check-refine-invariants.ts の実行」）。**統合が 0 組なら `- Merged:` の行ごと書かない**（`- Merged: なし` は解析できず exit 1。「なし」を書けるのは他の 3 ラベルだけ）:

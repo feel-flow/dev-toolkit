@@ -32,8 +32,10 @@
 #   に対して何も足さないのが契約で、ルータ自身は経路を出力するだけで発火を変えない。
 #
 # セキュリティに関わる変更の分類（経路とは独立。FF_JEV_MODE に依らず規則だけで決める）:
-#   docs-glob に当たる path を除いた残りのうち、security-glob（大文字小文字を区別しない）に当たる
-#   path が 1 つでもあれば yes、無ければ no。分類できない回（変更 0 件・security-glob が無い / 空・
+#   docs-glob に当たる path を除き、security-glob（大文字小文字を区別しない）に当たる path が
+#   1 つでもあれば yes、無ければ no。画像・PDF は既定 glob から除き、明示の置き換え・追加 glob で照合する。
+#   照合には実ファイル名を使う。証跡は Git の引用を保ち、改行を含む直接指定も 1 行に収める。
+#   分類できない回（変更 0 件・security-glob が無い / 空・
 #   判定材料の収集前に判定不能で止まった）は no へ倒さず unknown にする。主担当ホストでの分岐と
 #   プロジェクト設定の解決は scripts/review-route.sh が持つ（ここは分類だけ）。
 #
@@ -471,11 +473,50 @@ collect_files() { # stdout: 1 行 1 path（--files-from / --files のとき）
     if [ "$FILES_FROM" = "-" ]; then cat; else cat "$FILES_FROM"; fi
     return 0
   fi
-  printf '%s\n' "${FILE_ARGS[@]}"
+  local file
+  for file in "${FILE_ARGS[@]}"; do
+    case "$file" in
+      \"*\"|*$'\n'*)
+        # 改行を含む引数は一行に収める。両端が引用符の実名も同じ規則で引用し、Git 形式と区別する。
+        file="${file//\\/\\\\}"
+        file="${file//\"/\\\"}"
+        file="${file//$'\n'/\\n}"
+        printf '"%s"\n' "$file"
+        ;;
+      *) printf '%s\n' "$file" ;;
+    esac
+  done
+}
+
+decode_path_record() { # $1=表示用パス $2=復号したパスを書き込む変数名
+  local encoded="$1" escaped=""
+  # --files-from の各行は実パス。`--git` と `--files` の表示用引用だけを復号する。
+  if [ -n "$FILES_FROM" ]; then
+    printf -v "$2" '%s' "$encoded"
+    return
+  fi
+  case "$encoded" in
+    \"*\") encoded="${encoded#\"}"; encoded="${encoded%\"}" ;;
+    *) printf -v "$2" '%s' "$encoded"; return ;;
+  esac
+  # Git の C 形式を printf %b に渡せる形へ変える。バックスラッシュを 1 組ずつ読み、
+  # 実名にある \n のような文字列は復号しない。Git の 3 桁八進数には %b の先頭 0 を補う。
+  while [[ "$encoded" == *\\* ]]; do
+    escaped+="${encoded%%\\*}"
+    encoded="${encoded#*\\}"
+    case "$encoded" in
+      \"*) escaped+='"' ;;
+      [abfnrtv\\]*) escaped+="\\${encoded:0:1}" ;;
+      [0-3][0-7][0-7]*) escaped+="\\0${encoded:0:3}"; encoded="${encoded:2}" ;;
+      *) return 1 ;;
+    esac
+    encoded="${encoded:1}"
+  done
+  printf -v "$2" '%b' "$escaped$encoded"
 }
 
 route_rules() { # $1=files（改行区切り） $2=lines → stdout: route<TAB>reason
-  local files="$1" lines="$2" docs_glob contract max_lines f pat docs_only=1 contract_hit="" seen=0
+  local files="$1" lines="$2" docs_glob contract max_lines f match_path pat docs_only=1 contract_hit="" seen=0
   docs_glob="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "docs-glob" { print $4; exit }')"
   contract="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "contract-path" { print $4; exit }')"
   max_lines="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "fast-max-lines" { print $4; exit }')"
@@ -487,13 +528,17 @@ route_rules() { # $1=files（改行区切り） $2=lines → stdout: route<TAB>r
     IFS=$_DT_IFS
     [ -n "$f" ] || continue
     seen=$((seen + 1))
+    if ! decode_path_record "$f" match_path; then
+      dt_end_lines
+      return 3
+    fi
     for pat in $contract; do
-      case "$f" in $pat) contract_hit="$f"; break ;; esac
+      case "$match_path" in $pat) contract_hit="$f"; break ;; esac
     done
     [ -z "$contract_hit" ] || break
     local matched=0
     for pat in $docs_glob; do
-      case "$f" in $pat) matched=1; break ;; esac
+      case "$match_path" in $pat) matched=1; break ;; esac
     done
     [ "$matched" -eq 1 ] || docs_only=0
   done
@@ -511,7 +556,7 @@ route_rules() { # $1=files（改行区切り） $2=lines → stdout: route<TAB>r
 }
 
 security_rules() { # $1=files（改行区切り）→ SEC_STATE / SEC_REASON / SEC_EVIDENCE を埋める（コマンド置換で呼ばない）
-  local files="$1" docs_glob sec_glob f pat is_doc hit seen=0
+  local files="$1" docs_glob sec_glob file_glob f match_path pat is_doc hit seen=0
   SEC_STATE="unknown"; SEC_EVIDENCE=""
   docs_glob="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "docs-glob" { print $4; exit }')"
   sec_glob="$(tree_rows | awk -F'\t' '$1 == "rule" && $2 == "root" && $3 == "security-glob" { print $4; exit }')"
@@ -528,18 +573,33 @@ security_rules() { # $1=files（改行区切り）→ SEC_STATE / SEC_REASON / S
     IFS=$_DT_IFS
     [ -n "$f" ] || continue
     seen=$((seen + 1))
-    # docs は経路の docs-only と同じ集合で除く（大文字小文字は経路と同じく区別する）
+    if ! decode_path_record "$f" match_path; then
+      dt_end_lines
+      SEC_EVIDENCE=""
+      SEC_REASON="error:ファイル一覧の引用付きパスを解釈できません"
+      return 0
+    fi
+    # docs-only と同じ docs-glob を実パスに適用する（大文字小文字を区別する）。
     is_doc=0
     for pat in $docs_glob; do
-      case "$f" in $pat) is_doc=1; break ;; esac
+      case "$match_path" in $pat) is_doc=1; break ;; esac
     done
     [ "$is_doc" -eq 0 ] || continue
     hit=0
     shopt -s nocasematch
-    for pat in $sec_glob; do
-      case "$f" in $pat) hit=1; break ;; esac
+    file_glob="$sec_glob"
+    if [ "$SEC_GLOB_SET" -eq 0 ]; then
+      case "$match_path" in
+        *.png|*.jpg|*.jpeg|*.gif|*.webp|*.svg|*.pdf) file_glob="$SEC_GLOB_EXTRA" ;;
+      esac
+    fi
+    for pat in $file_glob; do
+      case "$match_path" in $pat) hit=1; break ;; esac
     done
     shopt -u nocasematch
+    if [ "$USE_GIT" -eq 0 ]; then
+      case "$match_path" in *$'\n'*) ;; *) f="$match_path" ;; esac
+    fi
     [ "$hit" -eq 0 ] || SEC_EVIDENCE="${SEC_EVIDENCE}${f}
 "
   done

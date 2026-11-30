@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 空振り検出（Issue `#3081`）: `cases_continue_round.py` 4 件の追加に対し、`review-evidence.py` の `effective_findings` 親再帰無効化・`has_trailing_nonblock_marker` 無効化・`resolve_base_ref` 鮮度解決無効化・`--cli/--mode/--route` 観点省略ガード無効化・`_LAUNCH_VALUE_OPTS` 消費除去の 5 独立変異はいずれも rc=1 で赤（無変異対照は全件 OK、2026-11-30 macOS 実測）。
+# 空振り検出: repository-test-contracts の `_mkchk_lx` 代入を除去する変異で、一時パスの分離検査が対象 suite と変数名を明示して 1 failure（無変異は Python 3.9 / 3.15 とも通過、2026-11-29 macOS）。
 # 空振り検出: cases_host_delegation.py（cases.py が継承する mixin。Issue `#2695`）の不在・空、継承行の脱落、mixin の 6 テストの定義の脱落は起動前に拒否する（各 rc=1）。不在はこの検査を外しても import 失敗で赤、分割前後のテスト名 61 件の集合は一致（2026-11-08 macOS 実測）。
 # 空振り検出: 私有fixtureの旧パス化（evidence/run-all/shim）・GROK_HOME不在・shell入力空の6変異は全て赤。先取りした旧名のsentinelは正常対照2testで不変（2026-10-29 macOS実測）。shell入力不在も読取失敗で赤、cases入力の不在/空とprivacy test名の脱落は起動前に拒否する。
 # 空振り検出: retained-cacheの正常対照2testは通過。保存木の退避除外を外すと旧report参照がFileNotFound、保存木検査を空にするとunsafe6組と下限が7failure、入力case集合を空にすると下限1failure（全変異syntax0、2026-10-28実測）。UUID reportの保持と未知名・親/leafリンク・directory/FIFO・hardlinkの移動前拒否を実producer/archiverで測る。
@@ -32,6 +34,7 @@
 # run-all-depends: scripts/adapters/ scripts/agent-config.yaml scripts/perspectives/ .claude-plugin/plugin.json
 # run-all-depends: tests/lib/git-fixture.sh tests/lib/review-round-counter*.sh
 # run-all-depends: tests/run-all/verify.sh tests/run-all/cases/*.sh tests/review-wrapper-shim/verify.sh
+# run-all-depends: tests/repository-test-contracts/verify.sh tests/repository-test-contracts/cases/*.sh
 # run-all-depends: scripts/lib/knowledge-read-acl.ps1
 # run-all-not-depends: scripts/mutation-harness.sh 説明の言及（変異の実測に使った道具で、suite は実行しない）
 # run-all-not-depends: skills/close-issue/references/report.md fixture のキャッシュに置く leaf の名前
@@ -41,12 +44,23 @@ PLUGIN_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 command -v python3 >/dev/null || { echo 'ERROR: python3 required' >&2; exit 1; }
 CASES="$PLUGIN_ROOT/tests/review-evidence/cases.py"
 CASES_MIXIN="$PLUGIN_ROOT/tests/review-evidence/cases_host_delegation.py"
+CASES_CONT="$PLUGIN_ROOT/tests/review-evidence/cases_continue_round.py"
 [ -r "$CASES" ] && [ -s "$CASES" ] || { echo 'ERROR: evidence cases missing/unreadable/empty' >&2; exit 1; }
 [ -r "$CASES_MIXIN" ] && [ -s "$CASES_MIXIN" ] || { echo 'ERROR: evidence host delegation cases missing/unreadable/empty' >&2; exit 1; }
-grep -F 'class Evidence(HostDelegationCases, unittest.TestCase):' "$CASES" >/dev/null || {
-  echo 'ERROR: Evidence no longer inherits the host delegation cases' >&2
+[ -r "$CASES_CONT" ] && [ -s "$CASES_CONT" ] || { echo 'ERROR: evidence continue-round cases missing/unreadable/empty' >&2; exit 1; }
+grep -F 'class Evidence(HostDelegationCases, ContinueRoundCases, unittest.TestCase):' "$CASES" >/dev/null || {
+  echo 'ERROR: Evidence no longer inherits the host delegation and continue-round cases' >&2
   exit 1
 }
+for _cont_case in test_check_continue_verdicts_and_safety_boundaries \
+  test_check_continue_stale_local_base_resolves_to_origin \
+  test_check_continue_cmd_quoting_and_bypass_defenses \
+  test_boundary_round_limit_e2e_converged_replay_partial_and_r2_continue; do
+  grep -F "    def ${_cont_case}(self):" "$CASES_CONT" >/dev/null || {
+    echo "ERROR: continue-round case missing: $_cont_case" >&2
+    exit 1
+  }
+done
 for _mixin_case in test_continued_host_delegation_adopts_all_from_the_advertised_command \
   test_continued_host_delegation_preserves_fresh_boundary_prior \
   test_prior_only_host_delegation_uses_the_same_safe_batch_advice \

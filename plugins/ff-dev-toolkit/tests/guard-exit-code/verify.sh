@@ -70,6 +70,7 @@
 # 空振り検出: 背景実行のゲート起動の前置き行（代入・cd・heredoc でスクリプトを書く行。Issue `#2672`）は bg-prefix.sh が持つ。fixture のディレクトリが無い・pass が 11 件未満・expect.tsv と fire-*.txt の数が合わない・OBS 4 件と Count 4 の 2 本が欠けると赤。検出器を Issue `#2672` の修正前の版へ戻したツリーでは 62 件、代入を並べた 1 文の退行（Issue `#2683`）の修正前の版では 9 件失敗する（2026-11-07 Windows Git Bash 実測）。2 行目以降の fail-fast の準備の行と表示だけの行を持つ本文（Issue `#2813`。pass-prep-or-exit-build-e2e.txt）が欠けても赤で、Issue `#2813` の修正前の版（origin/develop 607494bc）へ戻したツリーでは 40 件失敗する（2026-11-16 macOS 実測。PR のレビュー対応と再点検の fixture・変異を含む）。bg-prefix.sh の失敗はこの suite の失敗として数える。
 # 空振り検出: 単語分割の書き換えが先頭へ付ける文を終了コードガードの判定入力から外す検査は zsh-prefix.sh が持つ。fixture のディレクトリが無い・pass が 2 件未満・expect.tsv と fire-*.txt の数が合わない・pass と fire-dropped の本文が字面を持たない・fire-near-shwordsplit がその字面を含む・本文が共有定義の変数名を含むと赤。共有定義を別の文へ変えた実ファイルでこの suite を回すと 1 件失敗（成功 268。正常は 269/0）。子の zsh-prefix.sh は 8 件失敗（成功 14。正常は 26/0）で、伝播する 2 件が deny、伝播を欠く fire-dropped の 3 検査が素通し、変異前コピーの対照 2 件が deny、コピーへの再変異は元の字面が残っていないので sed が当たらない（2026-11-09 実測）。zsh-prefix.sh の失敗はこの suite の失敗として数える。
 # 空振り検出: 背景実行の判定が、準備の行・表示だけの行を足しても変わらないことの検査は prefix-invariance.sh が持つ（Issue `#2832`）。行の集合・本文の集合・検査した件数が下限を割る、検出器が無い・読めない・awk の失敗で判定を返さない、行を差し込めず基準と同じ本文を比べている、変異の置換が当たらない、のいずれも赤。このスクリプトを Issue `#2672` の修正前（84db5538）・Issue `#2813` の修正前（607494bc）の版のツリーへ置いて回すと、どちらも 9 件失敗（rc=1。2026-11-17 macOS 実測）。
+# 空振り検出: Issue `#2907`（`#2837` 1 行引用符付き exit / `#2816` `|| { echo/printf ...; exit N; }` / `#2839` 前処理・ログ要約 / 閉じたトップレベル if・heredoc 準備行）は bg-prefix.sh（BM29〜BM33）・prefix-invariance.sh（PS の quoted-exit 復帰・PM2）・静的走査の self-test probe が持つ。各規則を単独で外す変異 BM29〜BM33・PM2 が該当 pass/fire 集合を反転させて赤になる（2026-11-29 macOS 実測）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: hooks/*.sh hooks/asdd-feature.mjs hooks/hooks.json scripts/asdd/config.mjs
@@ -434,6 +435,25 @@ run_hook 'E2E_PORT=4399 npm run ci:local > log 2>&1; echo "ci exit $?"'
 assert_pass "前景の同じ名簿外形は素通し"
 run_hook_bg 'npm test > log 2>&1; rc=$?; echo "EXIT=$rc"; exit $rc'
 assert_pass "背景でも推奨形（診断の後に exit）は素通し"
+# Issue `#2837`: 1 行形の引用符付き `exit "$rc"` / `exit "${rc}"` を通し、欠落・別変数・上書きは止める
+run_hook "$GATE > log 2>&1; rc=\$?; exit \"\$rc\""
+assert_pass '名簿ゲート 1 行の引用符付き exit "$rc" は素通し（`#2837`）'
+run_hook "$GATE > log 2>&1; rc=\$?; exit \"\${rc}\""
+assert_pass '名簿ゲート 1 行の引用符付き exit "${rc}" は素通し（`#2837`）'
+run_hook_bg 'npm test > log 2>&1; rc=$?; exit "$rc"'
+assert_pass '背景の名簿外ゲート 1 行の引用符付き exit "$rc" は素通し（`#2837`）'
+run_hook_bg 'npm test > log 2>&1; rc=$?; exit "${rc}"'
+assert_pass '背景の名簿外ゲート 1 行の引用符付き exit "${rc}" は素通し（`#2837`）'
+run_hook "$GATE > log 2>&1; rc=\$?; echo \"EXIT=\$rc\""
+assert_fire '名簿ゲート 1 行の exit 欠落（rc=$?; echo）は deny（`#2837`）'
+run_hook "$GATE > log 2>&1; rc=\$?; exit \"\$other\""
+assert_fire '名簿ゲート 1 行の別変数 exit "$other" は deny（`#2837`）'
+run_hook "$GATE > log 2>&1; rc=\$?; rc=0; exit \"\$rc\""
+assert_fire '名簿ゲート 1 行の上書き rc=0; exit "$rc" は deny（`#2837`）'
+run_hook_bg 'npm test > log 2>&1; rc=$?; exit "$other"'
+assert_fire '背景の名簿外ゲート 1 行の別変数 exit "$other" は deny（`#2837`）'
+run_hook_bg 'npm test > log 2>&1; rc=$?; rc=0; exit "$rc"'
+assert_fire '背景の名簿外ゲート 1 行の上書き rc=0; exit "$rc" は deny（`#2837`）'
 run_hook 'sleep 1'
 assert_pass "sleep 単体は素通し"
 run_hook_bg 'sleep 1'

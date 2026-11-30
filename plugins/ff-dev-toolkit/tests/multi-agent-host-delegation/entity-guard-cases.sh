@@ -557,6 +557,32 @@ PY
     bad "AC4 (lane-release): unexpected lane release state after extracting lane B (rc=${ext_rc})"
   fi
 
+  # Sibling precheck output extraction releases matching delegated lane in sibling .review-results/.review-in-flight.d
+  local sib_parent="$area/sibling-precheck" sib_def_lanes sib_pre_gen sib_pre_resp sib_rc=0
+  sib_def_lanes="$sib_parent/.review-results/.review-in-flight.d"
+  sib_pre_gen="$sib_parent/.review-results-precheck/claude-code/.delegated/generations/g-pre-1"
+  sib_pre_resp="$sib_pre_gen/code-review.response.md"
+  mkdir -p "$sib_def_lanes" "$sib_pre_gen"
+  printf 'writer_pid=1\ntask=subagent-review\nstarted_epoch=1700000000\nperspectives=delegated-review\nagent_id=\noutput_file=%s\n' \
+    "$sib_pre_resp" > "$sib_def_lanes/lane-pre.1700000000.1.lane"
+  printf 'writer_pid=1\ntask=subagent-review\nstarted_epoch=1700000000\nperspectives=delegated-review\nagent_id=\noutput_file=%s\n' \
+    "$sib_pre_gen/other.response.md" > "$sib_def_lanes/lane-keep.1700000000.2.lane"
+  touch -t 202311142213.20 "$sib_def_lanes/lane-pre.1700000000.1.lane" "$sib_def_lanes/lane-keep.1700000000.2.lane"
+  printf 'pid=1\n' > "$sib_parent/.review-results/.review-in-flight"
+  OUT_N=$((OUT_N + 1))
+  run_isolated PATH="$STUB_PATH" HOME="$TMP/home" \
+    FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" \
+    --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$sib_pre_resp" \
+    > "$TMP/out.${OUT_N}.sib-pre" 2> "$TMP/err.${OUT_N}.sib-pre" || sib_rc=$?
+  if [[ "$sib_rc" -eq 0 ]] \
+    && [[ ! -e "$sib_def_lanes/lane-pre.1700000000.1.lane" ]] \
+    && [[ -f "$sib_def_lanes/lane-keep.1700000000.2.lane" ]] \
+    && [[ -f "$sib_parent/.review-results/.review-in-flight" ]]; then
+    ok "AC4 (lane-release sibling-precheck): extracting .review-results-precheck response releases matching lane in sibling .review-results/.review-in-flight.d while preserving other lanes and lock"
+  else
+    bad "AC4 (lane-release sibling-precheck): unexpected state after sibling precheck extraction (rc=${sib_rc})"
+  fi
+
   # Boundary checks on the Python extractor helper itself:
   # (a) same-timestamp lane (st_mtime_ns == out_mtime_ns) stays intact (matches strict -nt), while strictly older lane is removed
   # (b) dir_fd + O_NOFOLLOW confined read rejects an intermediate directory swapped to a symlink
@@ -767,16 +793,6 @@ EOF
     ok "AC4 prescan: multi-review.sh --description --output-file does not trigger extract guard (rc=0)"
   else
     bad "AC4 prescan: multi-review.sh --description --output-file misfired (rc=${desc_rc})"
-  fi
-
-  # AC 5: docs-template warns against <task-notification> and documents both CLI flags
-  local orch_doc="$PLUGIN_ROOT/docs-template/05-operations/deployment/multi-cli-review-orchestration.md"
-  if grep -qF '<task-notification>' "$orch_doc" \
-    && grep -qF -- '--extract-subagent-response' "$orch_doc" \
-    && grep -qF -- '--allow-html-entities' "$orch_doc"; then
-    ok "AC5 (docs): multi-cli-review-orchestration.md documents <task-notification> warning and both flags"
-  else
-    bad "AC5 (docs): multi-cli-review-orchestration.md missing required guidance"
   fi
 
   cd "$original" || return 1

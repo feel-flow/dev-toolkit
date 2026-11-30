@@ -699,11 +699,13 @@ ff_review_output_prepare() { # <repo> <requested> <explicit:true|false> <task>
   printf '%s\n' "$path"
 }
 
-# A version from before the private boundary (`#2429`) left the built-in default
-# root unmarked (typically mode 755), and prepare refuses it on every run
-# (Issue `#2514`). Only the orchestrator — never a hook, an explicit --output-dir
-# or a project-config output_dir — renames it whole to a sibling, so the next
-# prepare starts a fresh private root. It is never read, chmodded or deleted.
+# A version from before the private boundary left the built-in default
+# root unmarked (typically mode 755), and prepare refuses it on every run.
+# Only the orchestrator — never a hook, a non-default --output-dir, a symlink
+# path or a project-config output_dir — renames it whole to a sibling, so the
+# next prepare starts a fresh private root (an explicit --output-dir that
+# resolves without symlink traversal to the exact built-in default path uses
+# the same safe set-aside). It is never read, chmodded or deleted.
 # Anything else is left in place for prepare to refuse as before: another name,
 # Git metadata, a marked root, a symlink, another owner, tracked content, a root
 # an older run may still be writing (its lock/in-flight names exist), or an
@@ -730,6 +732,19 @@ ff_review_output_set_aside_legacy() { # <repo> <built-in-default-output>
   [[ "$found" == true ]] || return 0
   tracked="$(git -C "$repo" ls-files -- ":(literal)${name}" 2>/dev/null)" || return 0
   [[ -z "$tracked" ]] || return 0
+  # On a case-insensitive filesystem, Git may track a differently cased spelling
+  # (e.g. .REVIEW-RESULTS/report.md) referring to the exact same directory inode.
+  # Use -z so core.quotePath cannot wrap non-ASCII/special paths in quotes, and
+  # fail closed if git ls-files itself fails.
+  git -C "$repo" ls-files -z -- ":(icase,literal)${name}" >/dev/null 2>&1 || return 0
+  local tracked_entry tracked_top
+  while IFS= read -r -d '' tracked_entry; do
+    tracked_top="${tracked_entry%%/*}"
+    [[ -n "$tracked_top" ]] || continue
+    if [[ -e "${repo}/${tracked_top}" && "${repo}/${tracked_top}" -ef "$legacy" ]]; then
+      return 0
+    fi
+  done < <(git -C "$repo" ls-files -z -- ":(icase,literal)${name}" 2>/dev/null)
   ff_review_output_ancestors "$legacy" "$repo" || return 1
   ts="$(date -u +%Y%m%dT%H%M%SZ)" || { ff_review_output_error 'cannot read the clock to name the set-aside directory'; return 1; }
   staging="${legacy}.legacy-${ts}-$$"
@@ -779,12 +794,21 @@ ff_review_output_adopt_legacy() { # <staging> <prepared-output>
 }
 
 prepare_output_namespace() {
-  local legacy='' original="$OUTPUT_DIR"
-  # Only the built-in default: no --output-dir and no output_dir from a config
-  # other than the plugin's own default (a project value is implicit too).
+  local legacy='' original="$OUTPUT_DIR" default_out resolved_out resolved_def
+  default_out="$(get_default_output_dir "$TASK_TYPE")"
+  # Built-in default only: either the implicit plugin default, or an explicit
+  # --output-dir that resolves (without traversing symlinks) to the exact
+  # built-in default path. A project-config output_dir or any non-default path
+  # stays untouched for prepare to refuse.
   if [[ "$OUTPUT_DIR_EXPLICIT" != true && "${OUTPUT_DIR_SOURCE:-plugin default}" == "plugin default" \
-        && "$OUTPUT_DIR" == "$(get_default_output_dir "$TASK_TYPE")" ]]; then
-    legacy="$(ff_review_output_set_aside_legacy "$REPO_ROOT" "$OUTPUT_DIR")" || return 1
+        && "$OUTPUT_DIR" == "$default_out" ]]; then
+    legacy="$(ff_review_output_set_aside_legacy "$REPO_ROOT" "$default_out")" || return 1
+  elif [[ "$OUTPUT_DIR_EXPLICIT" == true ]]; then
+    resolved_out="$(ff_review_output_resolve_path "$REPO_ROOT" "$OUTPUT_DIR" 2>/dev/null || true)"
+    resolved_def="$(ff_review_output_resolve_path "$REPO_ROOT" "$default_out" 2>/dev/null || true)"
+    if [[ -n "$resolved_out" && "$resolved_out" == "$resolved_def" ]]; then
+      legacy="$(ff_review_output_set_aside_legacy "$REPO_ROOT" "$default_out")" || return 1
+    fi
   fi
   OUTPUT_DIR="$(ff_review_output_prepare "$REPO_ROOT" "$OUTPUT_DIR" "$OUTPUT_DIR_EXPLICIT" "$TASK_TYPE")" || {
     [[ -z "$legacy" ]] || ff_review_output_restore_legacy "$legacy" "${legacy%.legacy-*}"
