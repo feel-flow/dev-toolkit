@@ -1,6 +1,6 @@
 ---
 name: refine-issue
-description: 既存 GitHub Issue の仕様曖昧さを6観点 + コードベース探索で検出し、trivial/architectural/critical の3階層で refine する
+description: 既存 GitHub Issue の仕様の曖昧さを検出するときや、作業中に開始可能日や待ち条件が判明・変更され、タイトルと本文を更新するときに使う
 ---
 
 # /refine-issue — 既存 Issue の仕様曖昧さを検出・refine
@@ -89,6 +89,8 @@ gh の `state` は `"OPEN"` / `"CLOSED"`。MCP の REST raw は `state` を大�
 <!--2a92b869aa8b5d9a-->
 MCP: 取得値: MCP の state / user.login / html_url / updated_at。形式: REST raw を上の gh フィールドへ決定的に対応。渡し先: CLOSED 判定と author の担当者選択へ渡す。不足時: 必須項目 / MCP 取得不足は停止。
 
+待ち条件だけの依頼は、[作業を始められる日](../create-issue/references/writing.md#作業を始められる日)と[更新手順](references/actions.md)に従い、変更の有無と Issue URL を報告して終了する。
+
 ### 3. 参照文書の自動提案
 
 Issue body の内容から、関連しそうな参照文書を提案します。タスク種別ごとの必須・推奨参照は [git-workflow.md](../../docs-template/05-operations/deployment/git-workflow.md) の「タスク種別×参照文書」を正とします。
@@ -100,6 +102,7 @@ Issue body の内容から、関連しそうな参照文書を提案します。
 取得した Issue body を以下 6 観点で検証します。`/create-issue` 手順 4 の粒度チェック（項目の正規ソースは同スキル）をベースに、refine 用途向けへ再編した構成です。項目ごとの対応は本節末尾の対応表を正とします:
 
 - [ ] **具体性**（曖昧語排除を含む）: 「適切に」「正しく」「きちんと」「いい感じに」等の曖昧語が含まれていないか
+  - 依頼・本文・コメントで判明した待ち条件は[作業を始められる日](../create-issue/references/writing.md#作業を始められる日)と照合する。表記の差分は具体性の指摘に数え、根拠のある条件を Trivial で反映する。
 - [ ] **検証可能性**: 受け入れ条件が「テストで確認できる表現」になっているか（例:「動くこと」ではなく「〜の場合に〜が返ること」）。`Closes` 運用の DoD にマージ後にしか達成できない項目があれば名指しし、Refs 運用への切り替えか DoD からの除外を促す（切り替えるなら行を `- [ ] post-merge: …` にする。`/create-issue` 手順 4「マージ前に達成できるか」と同じ判定。`workflow_dispatch` のブランチ実行で AC に対応する処理が走り、マージ前に実測できないかを先に見る）
 - [ ] **単一責務**: 1 つの Issue に複数の独立した機能が混在していないか
 - [ ] **受け入れ条件の明示**: チェックボックス形式 `- [ ]` で具体的・検証可能な条件が列挙されているか
@@ -210,7 +213,7 @@ MCP: 取得値: MCP で同じ Issue の number / url を照合。形式: body �
 
 #### Trivial / Architectural
 
-[具体的な更新・コメント手順](references/actions.md)を読む。Trivial は原文保持の body 補完と注記、Architectural は body を変えず質問コメント。MCP は fresh body / updated_at を取得し競合を確認して、本文ファイル原文を update_issue の body、別のコメント原文を add_comment_to_issue の comment に渡す。fresh 後読で確認し、必須能力 / 時刻不足なら停止する。
+[具体的な更新・コメント手順](references/actions.md)に従い、Trivial は原文を保って本文と必要なタイトルを更新し、注記を投稿する。Architectural は質問をコメントする。
 
 ### 8. Issue body 更新
 

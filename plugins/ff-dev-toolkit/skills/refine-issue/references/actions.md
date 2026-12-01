@@ -51,10 +51,10 @@ Issue body 全体を破壊しないよう、以下の手順で更新します:
    - **原則は追記**。既存の曖昧文をそのまま残すと矛盾する場合のみ置換する
    - 既存の見出し（`## ユーザーストーリー` / `## ジョブストーリー` `## 受け入れ条件（AC）` 等）と順序は維持する
 3. 利用中のホストのファイル編集機能で `<W>/body.md` に新 body を書き出す
-4. `gh issue edit <num> --repo <owner/repo> --body-file <W>/body.md` で本文更新
+4. 更新直前に Issue のタイトルと本文を再取得し、最新の内容を基に必要な差分を再判定する。差分がなければ更新も注記も省く。`gh issue edit <num> --repo <owner/repo>` には、タイトルが変わるときだけ `--title` で新タイトルを、本文が変わるときだけ `--body-file` で最新の本文に差分を反映したファイルを渡す。両方が変わるときは一度に送る。送信後に再取得し、更新した項目を照合する。
 
-<!--39d2df0c95330bd3-->
-MCP: 取得値: MCP で同じ Issue の body / labels / updated_at を取得。形式: labels は既存保持の追加配列、body は本文ファイル原文。渡し先: needs-spec は add_issue_labels、本文は直前時刻一致後に update_issue の body へ渡し fresh 後読する。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
+<!--3ec1cd7868459a68-->
+MCP: 取得値: MCP で同じ Issue の title / body / labels / updated_at を取得。形式: labels は既存保持の追加配列、body は本文ファイル原文。渡し先: needs-spec は add_issue_labels、直前時刻一致後に update_issue へ変更した title / body だけをまとめて渡し、fresh 後読で送った項目を照合する。差分がなければ更新と注記を省く。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
 Markdown 本文へ script で文字列パッチを当てる場合は [Markdown 文字列パッチ規律](../../../docs-template/05-operations/deployment/markdown-patch-discipline.md)に従う。
 

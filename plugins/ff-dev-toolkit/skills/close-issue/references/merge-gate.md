@@ -72,10 +72,15 @@ merge commit 方式では各コミットがそのまま base へ載る。Refs �
 
 script は checks の待機の**後**（マージ直前）に GraphQL `reviewThreads` を全ページ読み、**未返信のスレッド**を列挙する。早すぎる確認の 0 件を「指摘なし」と読まないため、読む時点はここに固定する（PR 作成直後に読み直さない）。
 
+Claude Code クラウドで GitHub GraphQL が 403 の場合は、同じ github.com の PR を REST で取得し、既存の precheck 判定に渡す。
+`PRECHECK_GITHUB_SOURCE=ccr-rest`、`PR_BASE_OID`、PR タイトルと本文の `PR_METADATA_SHA256` を出す。
+CCR 経路は全レビューコメントとスレッドをマージ候補の表示直前にも照合し、未解決や欠落があれば止まる。手動の Issue リンクはタイムラインの追加・解除を順に適用し、残ったリンクの対象を REST で確認する。リンク先を特定できない履歴やゲート鮮度の判定に必要な情報が欠けた場合も候補を出さない。
+
 | 出力 | 意味 |
 | --- | --- |
-| `REVIEW_THREADS_SOURCE=graphql / unavailable` | 読めたか。`unavailable` は取得失敗・解釈不能・ページ上限（50 ページ）・cursor 空・`hasNextPage` 不明で、rc 2（**スレッド 0 件へ倒さない**。未返信の有無は未確定。この回は総数・件数の行も出ない） |
+| `REVIEW_THREADS_SOURCE=graphql / ccr-rest / unavailable` | 取得経路。取得失敗・解釈不能・取得範囲不明なら `unavailable`（rc 2）。総数・件数は出さない |
 | `REVIEW_THREADS=<総数>` / `REVIEW_THREADS_UNANSWERED=<件数>` | 総数と未返信の件数 |
+| `REVIEW_THREADS_UNRESOLVED=<件数>` | CCR 経路での未解決件数。1 件以上で停止する |
 | `REVIEW_THREAD=<id>\t<path>:<line>\t<起点の author>\t<current\|outdated>\t<本文の先頭 60 字>` | 未返信 1 件につき 1 行。`<id>` は GraphQL の `PullRequestReviewThread` ノード ID（`PRRT_…`）で、REST の `pulls/<n>/comments/<id>/replies` には渡せない（そちらはコメントの数値 id） |
 
 **未返信** = 未 resolve で、**起点の author 以外の投稿が 1 件も無く**（bot 自身の追記だけでは返信にならない）、起点が PR 作者でないスレッド。返信済み・resolve 済み・作者自身のメモは数えない（PR 作者を読めなかった回は作者除外を行わない。コメントが 100 件を超えるスレッドは読めていない側に返信がありうるので数えない）。`outdated`（指摘した行のコードがその後変わった）も返信が無ければ数える — コードが変わっても指摘は消えない。判定は「返信があるか」だけで**内容は見ない**: 指摘の当否は人 / エージェントがスレッドへの返信で残す（この PR で直す / follow-up Issue の番号 / 退ける理由）。

@@ -2,6 +2,7 @@
 # 公開 `#138` / Issue `#2182`: 提案・実行・集約の境界を固定する。
 # 空振り検出: helper不在/空出力は陽性で赤、競合/再検査失敗/別field変更はdeny。
 # 空振り検出: tail の後続付き書き換えを外すと、実ガードの採用と左右の終了コードを測るケースが赤になる。
+# 空振り検出: cd 前置の受理を外すと cd 3 形の採用が、相対パスの cd を受理すると非対象形の deny が、本文へ rm を戻すと rm 不在の検査が、%q（$'…'）へ戻すと ANSI-C 引用不在の検査が、' の継ぎ（'\''）を外すと引用を含む左辺の実行結果が赤になる（実測）。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 target="$root/hooks/guard-exit-code.sh"
@@ -184,4 +185,92 @@ check jq -e '.hookSpecificOutput.permissionDecision=="deny"' <<< "$out"
 next="$(jq --arg c 'printf ok | head -1; echo rc=$?; printf ok | tail -1; echo rc=$?' '.tool_input.command=$c' <<< "$json")"
 out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$batch" "$target" "$tmp/recheck.sh")"
 check jq -e '.hookSpecificOutput.permissionDecision=="deny" and .hookSpecificOutput.updatedInput==null and (.hookSpecificOutput.additionalContext|contains("採用しました")|not)' <<< "$out"
+# 先頭の cd <絶対パス> && 1 段は残したまま、後ろの producer | tail -N && next を書き換える。
+mkdir -p "$tmp/wd" "$tmp/wd 2"
+: > "$tmp/wd/marker"
+: > "$tmp/wd 2/spaced"
+for case_ in "cd $tmp/wd && ls | tail -1 && printf reached@@cd $tmp/wd && bash -c @@marker" \
+  "cd \"$tmp/wd 2\" && ls | tail -n 1 && printf reached@@cd \"$tmp/wd 2\" && bash -c @@spaced" \
+  "cd '$tmp/wd' && ls | tail -1 && printf reached@@cd '$tmp/wd' && bash -c @@marker"; do
+  cmd="${case_%%@@*}"; rest_="${case_#*@@}"; want_prefix="${rest_%%@@*}"; want_file="${rest_#*@@}"
+  next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"
+  out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$batch" "$target")"
+  check jq -e '.hookSpecificOutput.updatedInput.command != null and .hookSpecificOutput.permissionDecision == null and (.hookSpecificOutput.additionalContext|contains("採用しました"))' <<< "$out"
+  command="$(jq -r '.hookSpecificOutput.updatedInput.command' <<< "$out")"
+  check test "${command:0:${#want_prefix}}" = "$want_prefix"
+  check test "${command##* && }" = 'printf reached'
+  check test "$(cd / && bash -c "$command")" = "$(printf '%s\nreached' "$want_file")"
+done
+# cd を前置しても、左辺が失敗したら後続を実行せず左辺の終了コードを返す。
+next="$(jq --arg c "cd $tmp/wd && $tmp/fail 2>&1 | tail -1 && printf reached" '.tool_input.command=$c' <<< "$json")"
+out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$batch" "$target")"
+check jq -e '.hookSpecificOutput.updatedInput.command != null and .hookSpecificOutput.permissionDecision == null' <<< "$out"
+command="$(jq -r '.hookSpecificOutput.updatedInput.command' <<< "$out")"
+rc=0
+bash -c "$command" > "$tmp/cd-chain.log" || rc=$?
+check test "$rc" -eq 7
+check test "$(cat "$tmp/cd-chain.log")" = stderr
+# cd 先が無ければ cd の失敗で止まり、左辺も後続も走らない。
+rc=0
+bash -c "${command/$tmp\/wd/$tmp/missing}" > "$tmp/cd-chain.log" 2>/dev/null || rc=$?
+check test "$rc" -ne 0
+check test ! -s "$tmp/cd-chain.log"
+# 相対パスの cd・展開を含む cd・cd 以外の前置・複数の連鎖・2 本以上のパイプは今どおり書き換えずに止める。
+for cmd in 'cd wd && printf x | tail -1 && printf y' \
+  'cd ~/wd && printf x | tail -1 && printf y' \
+  'cd "$HOME" && printf x | tail -1 && printf y' \
+  "pushd $tmp && printf x | tail -1 && printf y" \
+  "export A=1 && printf x | tail -1 && printf y" \
+  "cd $tmp; printf x | tail -1 && printf y" \
+  "cd $tmp && cd $tmp/wd && printf x | tail -1 && printf y" \
+  "cd $tmp && printf x | tail -1 && printf y && true" \
+  "cd $tmp && printf x | grep x | tail -1 && printf y"; do
+  next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"
+  out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  check jq -e '.hookSpecificOutput.permissionDecision == "deny" and .hookSpecificOutput.updatedInput == null' <<< "$out"
+done
+# 左辺の ' と " は、単一引用の本文の中でも意味を保つ（' は '\'' で継ぐ）。
+for case_ in "printf 'a b' | tail -1 && printf reached@@a breached" \
+  "cd '$tmp/wd' && printf 'a b' | tail -1 && printf reached@@a breached" \
+  "printf \"c'd\" | tail -1 && printf reached@@c'dreached" \
+  "printf 'x y' | head -1; echo rc=\$?@@x yrc=0" \
+  "printf 'x y' | head -1; echo rc=\$?; printf \"z w\" | tail -1; echo rc=\$?@@x yrc=0
+z wrc=0"; do
+  cmd="${case_%%@@*}"; want="${case_#*@@}"
+  next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"
+  out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$batch" "$target")"
+  check jq -e '.hookSpecificOutput.updatedInput.command != null and .hookSpecificOutput.permissionDecision == null' <<< "$out"
+  command="$(jq -r '.hookSpecificOutput.updatedInput.command' <<< "$out")"
+  check test "$(bash -c "$command")" = "$want"
+done
+# Windows のドライブ文字（X:/）の絶対パスは前置として残す。バックスラッシュのパスは書き換えない。
+for cmd in 'cd C:/work && printf x | tail -1 && printf y' 'cd "C:/my work" && printf x | tail -1 && printf y'; do
+  next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"
+  out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  command="$(jq -r '.hookSpecificOutput.updatedInput.command' <<< "$out")"
+  check test "${command%% && bash -c *}" = "${cmd%% && printf x*}"
+done
+for cmd in 'cd C:\work && printf x | tail -1 && printf y' 'cd "C:\work" && printf x | tail -1 && printf y'; do
+  next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"
+  out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  check jq -e '.hookSpecificOutput.updatedInput == null' <<< "$out"
+done
+# 書き換え後の本文は rm も一時ファイルも使わない（Claude Code 組み込みの削除コマンドの安全確認に当たらない）。
+for cmd in "cd $tmp/wd && ls | tail -1 && printf reached" 'printf ok | head -1; echo rc=$?' \
+  'printf ok | head -1; echo rc=$?; printf ok | tail -1; echo rc=$?'; do
+  next="$(jq --arg c "$cmd" '.tool_input.command=$c' <<< "$json")"
+  out="$(printf '%s' "$next" | env CLAUDECODE=1 CLAUDE_PROJECT_DIR="$tmp" bash "$target")"
+  command="$(jq -r '.hookSpecificOutput.updatedInput.command' <<< "$out")"
+  check test -n "$command"
+  check test "$command" != null
+  # 本文が %q の $'…' 形へ戻ると改行が文字どおりの \n になるため、\n / \t の直後も語の境界に数える。
+  # ANSI-C 引用（$'…'）も使わない（Claude Code が「エスケープを含むテキストは検査できない」として承認待ちにする）。
+  case "$command" in
+    *"\$'"*) echo "FAIL rewrite: 書き換え後に \$'…' が残る: $command" >&2; exit 1 ;;
+  esac
+  if grep -Eq '(^|[^A-Za-z0-9_]|\\[nt])(rm|unlink|mktemp)([^A-Za-z0-9_]|$)' <<< "$command"; then
+    echo "FAIL rewrite: 書き換え後に rm / unlink / mktemp が残る: $command" >&2; exit 1
+  fi
+  pass=$((pass+1))
+done
 echo "exit-code rewrite: $pass checks passed"

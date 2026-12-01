@@ -91,7 +91,7 @@ MCP: 取得値: MCPで最終 headRefOid と subject/body 原文。形式: merge_
 <!--48671cc526a3b596-->
 MCP: 取得値: MCPでPR title/headRefOid。形式: 新 title 原文の構造化引数。渡し先: update_pull_request → fresh後読 → precheck。不足時: MCP 必須不足は停止。
 
-- **2c（未返信スレッド）**: `REVIEW_THREADS_UNANSWERED` ≥ 1 は `PRECHECK=blocked`（rc 1）。各スレッドへ判定（直す / follow-up 番号 / 退ける理由）を返信し手順 1 へ戻る（取得失敗は rc 2。[merge-gate.md](references/merge-gate.md)）。
+- **2c（レビュースレッド）**: GraphQL は `REVIEW_THREADS_UNANSWERED` ≥ 1 で停止する。各スレッドへ判定を返信する。CCR は `REVIEW_THREADS_UNRESOLVED` ≥ 1 で停止する。対応して解決し、手順 1 へ戻る（取得失敗は rc 2。[merge-gate.md](references/merge-gate.md)）。
 
 ### 3. AC 照合（判断）
 

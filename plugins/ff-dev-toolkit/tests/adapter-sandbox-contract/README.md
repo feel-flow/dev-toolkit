@@ -31,7 +31,7 @@ codex は**引数解析の段階で落ちる**ので CLI 本体は 1 バイト�
 
 | 層 | 実 CLI | 何を見るか |
 |---|---|---|
-| **層 0** | 不要 | 宣言テーブル自身の整合。`declared_enum` と `enum_live_checkable` が対で矛盾していないこと、宣言 CLI 一覧が `multi-agent.sh` の実レジストリと一致すること、層 1 が全組を網羅していること |
+| **層 0** | 不要 | 宣言テーブル自身の整合。`declared_enum` と `enum_live_checkable` が対で矛盾していないこと、`sandbox_shape=none` の CLI にだけ `none_help_forms`（`absent` / `boolean` の範囲）が書かれていること、宣言 CLI 一覧が `multi-agent.sh` の実レジストリと一致すること、層 1 が全組を網羅していること |
 | **層 1** | 不要（stub のみ） | CLI ごとの `--sandbox` の**形**（値つき / boolean 単独 / 渡さない）と、task-type ごとの**値**。値つきの CLI は、値が宣言列挙の要素であることも |
 | **層 2** | 必要（不在は `○ skip`） | 宣言を実 CLI の出力へ突き合わせる。**照合の向きが逆**であることが要点 |
 
@@ -60,14 +60,14 @@ codex は**引数解析の段階で落ちる**ので CLI 本体は 1 バイト�
 | codex-cli | 書き込み境界の再測（`codex sandbox`: read-only=拒否 / workspace-write=許可） |
 | codex-cli | **作業ルートの絞り込みの再測**（作業ルートの外へは書けない / 中へは書ける / 外を**読む**のは通る） |
 | grok-cli | 「列挙を公表しない」という**前提そのもの**がまだ成り立つか |
-| claude-code / copilot-cli | `--help` に `--sandbox` が現れていないか（`none` 宣言の前提） |
+| claude-code / copilot-cli | `--help` の `--sandbox` が `none_help_forms` で宣言した形か（claude-code は `absent` だけ、copilot-cli は版で分かれるので `absent` / `boolean`）。値の表記が付いた形と、宣言行の無い言及は赤（`none` 宣言の前提） |
 | antigravity-cli | `agy --help` に `--sandbox` の宣言行があり値の表記が無いか、さらに引数解析の probe で `--sandbox` が次の引数を値として消費しないか（`boolean` 宣言の前提） |
 
 **ヘルプの出力先は CLI ごとに宣言する**（`verify.sh` の `help_stream`）。agy は usage を stderr へ出し、stdout は 0 バイトになる（Issue `#2830` の報告で 1.1.24、2026-11-17 の macOS 実測で 1.5.1）。stdout だけを読むと「--help が空を返した」で赤になり、agy を PATH に置いたホストでは全件ゲートとリリース gate が止まる。
 
 - stderr まで読むのは antigravity-cli だけ。`--sandbox` 行を**見つけたこと**を緑の錨にしているので、stderr を足しても「見つからない」が緑へ倒れない。stdout へ出す版に変わっても照合は続くよう、stdout と stderr を両方読む
 - 数えるのは**オプション宣言行**（行頭の空白の後に置かれた `--sandbox`）だけ。stderr の文が `--sandbox` に言及しただけで「ヘルプに載っている」と数えると、ヘルプから消えた回が緑になる
-- claude-code / copilot-cli は stdout だけを読む。照合が「`--sandbox` が無い」という否定の主張なので、stderr を混ぜると、stdout が空で stderr に警告 1 行だけが出た回が緑になる。codex-cli / grok-cli も stdout のまま据え置く
+- claude-code / copilot-cli は stdout だけを読む。照合の受理側に「`--sandbox` が無い（`absent`）」という否定の主張を含むので、stderr を混ぜると、stdout が空で stderr に警告 1 行だけが出た回が緑になる。codex-cli / grok-cli も stdout のまま据え置く
 - 読む先が空で stderr に何か出ている回は、診断にそのバイト数を添える（出力先が変わったのか、CLI が何も出せなかったのかを切り分けるため）。`help_stream` に宣言の無い CLI は、読む先を推測せずに「宣言が無い」と名指しして赤にする
 
 **agy のヘルプは値の有無を表示しない**。値を取る `--mode` / `--add-dir` も `--sandbox` と同じ形で並ぶので、ヘルプから言えるのは「宣言行がある・値の表記が無い」まで（判定語 `declared`）。値を取らないこと（`boolean`）は、エージェントを起動しない**引数解析の probe**（`agy_argv_verdict`）で確かめる:
@@ -91,6 +91,37 @@ codex は**引数解析の段階で落ちる**ので CLI 本体は 1 バイト�
 | 引数解析: `--sandbox` が次の引数を値として消費する | `valued`（赤） |
 | 引数解析: 未定義フラグを無視して rc=0 で終わる | `control:launched/launched`（赤。`--sandbox` を測らない） |
 | 引数解析: 終わらず、SIGALRM も無視して居座る（上限 1 秒で測る） | `timeout`（赤） |
+
+**`sandbox_shape=none` の CLI の `--help` の形**（Issue `#3134`）。アダプタが `--sandbox` を渡さない CLI でも、CLI 側の `--sandbox` の形が変わったら宣言を見直す合図にする。受け付けてよい形は `none_help_forms` に宣言し、`none_help_verdict` が `--help` を次の 1 語に読む:
+
+- `absent`: `--sandbox` がどこにも現れない
+- `boolean`: 字下げした `--sandbox` の宣言行があり、値の表記が無い（`<...>` / `[...]` / `{...}` / `=` / metavar 1 語が付かず、説明ブロック（次のオプション行か空行まで）に `[possible values:]` も無い）。宣言行と数えるのは、`--sandbox` の後ろが行末・`=`・空白 2 つ以上（説明との区切り）・値の表記のどれかで続く行だけで、説明文の折り返しが字下げした行頭で `--sandbox is ignored` のように触れるだけの行は数えない
+- `valued`: 宣言行か説明ブロックに値の表記がある（赤。値を取る `--sandbox` は `shape=value` として宣言列挙で照合する）
+- `unanchored`: `--sandbox` に言及する行はあるが宣言行が無い（赤。旧版の検査が「どこかに現れたら赤」だった強さを保つ）
+
+Copilot CLI は `--help` に `--sandbox` を載せるのが 1.0.115 からで（2026-12-01 Linux 実測。1.0.80 / 1.0.92 / 1.0.101 / 1.0.108 / 1.0.112〜1.0.114 は無し、1.0.115〜1.0.117 は有り。各版を `--no-auto-update` で起動）、1.0.117 の形は字下げした `      --sandbox` の行と、次の行からの説明 "Run this session's shell commands inside the OS-level sandbox for this run only (does not change your saved sandbox setting)"。値を取るフラグは `-p, --prompt <text>` のように表記が付く。版で分かれるので copilot-cli は `absent boolean` の両方を宣言する。
+
+アダプタは copilot に `--sandbox` を渡さない。旧版は `--sandbox` を `--help` に載せないまま受理し、1.0.80 / 1.0.92 は "requires the sandbox feature, available in experimental mode ... Ignoring for this session" を出して sandbox なしで動くので、版をまたいだ境界にならない（未知フラグ `--ff-probe-unknown` は同じ版で rc=1 で拒否されるので、受理は `--sandbox` が既知だったことを示す）。read-only 系（review / explore / inline implement）はシェルを `--deny-tool shell` で既に止めている。渡すことにするなら `sandbox_shape` を `boolean` にし、agy と同じ引数解析の probe を足す。
+
+この照合も実 CLI と同じ `capture_help` → `none_help_verdict` → 受理判定を stub で通す（15 ケース。層 2 の照合件数には数えない）。
+
+| stub | 期待 |
+|---|---|
+| copilot 1.0.117 の形（字下げした `--sandbox` 行・説明は次の行・`sandbox` サブコマンドあり） | `boolean`（受理） |
+| `--sandbox` を持たない旧版の形 | `absent`（受理） |
+| 宣言行に SGR が付く | `boolean`（受理。色を外して照合する） |
+| `--sandbox <mode>` | `valued`（赤） |
+| `--sandbox [<mode>]` | `valued`（赤） |
+| `--sandbox=<mode>` | `valued`（赤） |
+| `--sandbox MODE`（metavar 1 語） | `valued`（赤） |
+| `--sandbox  MODE`（空白 2 つ以上の後ろの大文字 metavar） | `valued`（赤） |
+| `--sandbox string   説明`（型名の metavar と説明が同じ行） | `valued`（赤） |
+| 説明の折り返しが字下げした行頭で `--sandbox is ignored` と触れるだけ | `unanchored`（赤） |
+| `--sandbox` と説明が空白 2 つ以上で同じ行に並ぶ（agy の書式） | `boolean`（受理） |
+| `--sandbox` の説明ブロックに `[possible values:]` | `valued`（赤） |
+| `--sandbox` の次のオプションに `[possible values:]` | `boolean`（受理。説明ブロックは次のオプション行で終わる） |
+| 宣言行が無く、説明文で `--sandbox` に触れるだけ | `unanchored`（赤） |
+| claude-code に `boolean` の `--sandbox` が現れる | `boolean`（赤。claude-code は `absent` だけを宣言） |
 
 ### probe の置き場所は検査の一部（$TMPDIR に置くと無意味になる）
 
@@ -119,14 +150,14 @@ codex は**引数解析の段階で落ちる**ので CLI 本体は 1 バイト�
 
 ## 宣言テーブル（provenance）
 
-`verify.sh` の `sandbox_shape` / `declared_enum` / `enum_live_checkable` は**こうあってほしい値ではなく、CLI 自身の出力の転記**。書き換えてよいのは実 CLI の出力が変わったときだけで、層 0 と層 2 がその転記を機械照合する。
+`verify.sh` の `sandbox_shape` / `declared_enum` / `enum_live_checkable` / `none_help_forms` は**こうあってほしい値ではなく、CLI 自身の出力の転記**。書き換えてよいのは実 CLI の出力が変わったときだけで、層 0 と層 2 がその転記を機械照合する。
 
 | CLI | 形 | 宣言列挙 | live 照合 | 転記元 |
 |---|---|---|---|---|
 | codex-cli | 値つき | `read-only` `workspace-write` `danger-full-access` | 可 | codex-cli 0.149.1 / `codex exec --help` の `[possible values: ...]` |
 | grok-cli | 値つき | **（空）** | 不可 | grok 1.0.0 で転記 / インストール済みは 1.0.5（2026-08-26）でも `grok --help` は `--sandbox <PROFILE>` とだけ書き `[possible values:]` を持たない（層 2 が毎回この行を実 CLI で再確認する） |
 | claude-code | 渡さない | — | 不在のみ | read-only は `--tools Read,Grep,Glob` と `--strict-mcp-config`。`--allowed-tools` だけを境界としない |
-| copilot-cli | 渡さない | — | 不在のみ | `--sandbox` の概念を持たない |
+| copilot-cli | 渡さない | — | 不在 / boolean（版で分かれる） | `copilot --help` の `--sandbox` は 1.0.114 以前は無く、1.0.115 以降は値を取らない形（1.0.117 まで 2026-12-01 Linux 実測）。アダプタは渡さない（理由は層 2 の節） |
 | antigravity-cli | boolean（値を取らない） | — | 形のみ | agy 1.5.1 / `agy --help`（stderr）に `--sandbox` の宣言行があるが、ヘルプは値の有無を表示しない。値を取らないことは引数解析の probe で確認（`--sandbox` の後ろの未定義フラグ 2 本がともに名指しされる。2026-11-17 macOS 実測） |
 
 **grok の空欄は「検証済み」ではなく「照合できていない」の意**。誤読を防ぐため、層 1 は grok の列挙照合を `○ skip` として明示的に出力する。
@@ -178,7 +209,7 @@ grok 側を同じように絞らないのは意図的で、**不可能だから�
 
 ## 負例テスト（変異させたら赤くなるか）
 
-**26 を除きすべて実測で red を確認済み**（26 だけは red ではなく skip 件数の変化を見る変異で、期待値は表に明記した）。**7 以降は初版の suite を素通りしたもの**で、セルフレビュー（Toolkit 4 エージェント + 再レビュー 1 本）で発見して塞いだ。
+**26 を除きすべて実測で red を確認済み**（35〜43 と 38a〜39a は 2026-12-01 Linux で copilot 1.0.117 を PATH に置いて実測）（26 だけは red ではなく skip 件数の変化を見る変異で、期待値は表に明記した）。**7 以降は初版の suite を素通りしたもの**で、セルフレビュー（Toolkit 4 エージェント + 再レビュー 1 本）で発見して塞いだ。
 
 | # | 変異 | 結果 |
 |---|---|---|
@@ -216,6 +247,19 @@ grok 側を同じように絞らないのは意図的で、**不可能だから�
 | 32 | 引数解析 probe で「2 本目だけが名指しされた」を `boolean` と読む | 値を消費する stub が「実際 `boolean`」で red |
 | 33 | 引数解析 probe の対照（未定義フラグ単独 / `--mode`）の確認を外す | 未定義フラグを無視する stub が「実際 `sandbox:launched`」で red |
 | 34 | 引数解析 probe の上限を「`alarm` を掛けてから `exec`」の形へ戻す | SIGALRM を無視して居座る stub が「実際 `launched`」で red（子の終了まで待たされる） |
+| 35 | copilot-cli の `none_help_forms` を `absent` だけに戻す（Issue `#3134` の宣言の復元） | copilot 1.0.117 を PATH に置くと実 CLI 照合が「値を取らない --sandbox が現れた」で red。stub の 1.0.117 / SGR / 次オプション / agy の書式の 4 ケースも red |
+| 36 | copilot-cli の `none_help_forms` を空にする | 層 0 が「none_help_forms が空」で red |
+| 37 | copilot-cli の `none_help_forms` に `valued` を足す | 層 0 が「absent / boolean 以外の形」で red。値の表記つきの stub 7 ケースも「受理 yes」で red |
+| 38 | 宣言行の値の表記（`<` / `[` / `{` / `=`）の検出を外す | `<mode>` / `[<mode>]` / `=<mode>` の stub 3 ケースが「実際 `boolean`」で red |
+| 38a | 宣言行の値の表記の検出から `=` だけを外す | `=<mode>` の stub が red |
+| 38b | metavar 1 語の検出を外す | `MODE` / `string` の stub 2 ケースが「実際 `unanchored`」で red（期待 `valued` と食い違う） |
+| 38c | 空白 2 つ以上の後ろの大文字 metavar の検出を外す | `  MODE` の stub が red |
+| 39 | 宣言行の錨を素の `/--sandbox/` へ戻す | 説明文で触れるだけの stub が「実際 `boolean`」で red |
+| 39a | 宣言行の後続の条件（行末・`=`・空白 2 つ以上・値の表記）を外し、字下げ + `--sandbox` だけで宣言行と数える | 折り返しの stub が「実際 `boolean`」で red |
+| 40 | 説明ブロックの終端（次のオプション行・空行）を外す | 次のオプションに `[possible values:]` がある stub が「実際 `valued`」で red。copilot 1.0.117 を PATH に置くと実 CLI 照合も「値を取る形になった」で red（後続オプションの `[possible values:]` を拾う） |
+| 41 | `none_help_verdict` の SGR 除去を外す | SGR 付きの stub が red |
+| 42 | 宣言行の無い言及を `absent` に倒す | 説明文で触れるだけの stub と折り返しの stub が「実際 `absent`（受理）」で red |
+| 43 | 受理判定（`none_help_forms` との突き合わせ）を常に真にする | 値の表記つき・言及だけ・折り返し・claude-code の `boolean` の stub 10 ケースが「受理 yes」で red |
 
 21〜26 は書き込みルートの絞り込み（`codex exec -C`）の分（26 だけは red ではなく「skip の増え方」を見る変異）。24 が構造的に重要で、21〜23 が「絞りを外した」ことを見ているのに対し、24 は**検査の置き場所そのもの**が測定の成否を決めることを示している。25 は実 CLI 側の退行（`-C` が消える／改名される）を見る分で、陽性対照を残したまま判定だけが赤くなることを確かめている — 対照が無いと「未知フラグを拒否しない CLI」でも緑になり、実 CLI を起動しているのに何も判定していない arm になる。
 

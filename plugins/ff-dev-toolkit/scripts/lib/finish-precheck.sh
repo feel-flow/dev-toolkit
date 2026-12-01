@@ -330,12 +330,21 @@ cmd_precheck() {
 
   local PR_JSON PR_FIELDS="number,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,title,body,closingIssuesReferences,commits,statusCheckRollup,additions,deletions,files,isCrossRepository,mergeable,mergeStateStatus"
   PR_JSON="$(gh_pr_view_or_die "$PR_NUMBER" "$PR_FIELDS" initial)" || exit $?
+  local ccr_repo=""
   local pr_state head_ref base_ref head_oid pr_title is_draft is_cross
   ff_precheck_parse_pr_meta
   ff_precheck_sync_pr_head
+  if [[ -z "$github_input" ]] && jq -e '.ffCcrRest == true' >/dev/null <<<"$PR_JSON"; then
+    ccr_repo="$(ccr_rest_repository)" || die_env "CCR の対象 repository を特定できません" "origin と GH_HOST / GH_REPO を確かめる"
+    echo "PRECHECK_GITHUB_SOURCE=ccr-rest"
+    [[ "$pr_state" == OPEN && "$is_draft" == false ]] || die_stop "CCR REST の対象は open でレビュー可能な PR に限ります" "PR の状態を確かめて再実行する"
+  fi
 
   printf 'PR_NUMBER=%s\nPR_STATE=%s\nPR_IS_DRAFT=%s\nPR_HEAD_REF=%s\nPR_HEAD_OID=%s\nPR_BASE_REF=%s\nPR_TITLE=%s\n' \
     "$PR_NUMBER" "$pr_state" "$is_draft" "$head_ref" "$head_oid" "$base_ref" "$pr_title"
+  if [[ -n "$ccr_repo" ]]; then
+    jq -er '"PR_BASE_OID=" + .baseRefOid, "PR_METADATA_SHA256=" + .prMetadataSha256' <<<"$PR_JSON" || exit 2
+  fi
   [[ "$pr_state" == "OPEN" ]] || echo "⚠️  PR #${PR_NUMBER} は OPEN ではありません（state=${pr_state}）。以降の判定は参考値" >&2
 
   local TARGET_REPO TARGET_REPO_URL TARGET_REPO_INFO
@@ -345,6 +354,9 @@ cmd_precheck() {
     finish_file_require "$github_tmp/repo.json" finish.precheck.repo '(.nameWithOwner | type == "string") and (.url | type == "string")' nameWithOwner/url || exit 2
     [[ "$(jq -r '.url' "$github_tmp/repo.json")" == "$github_repository" ]] || { _github_input_error finish.precheck.repo 'repository URL mismatch'; exit 2; }
     TARGET_REPO_INFO="$(cat "$github_tmp/repo.json")"
+  elif [[ -n "$ccr_repo" ]]; then
+    TARGET_REPO_INFO="$(ccr_rest_read repo "$ccr_repo")" \
+      || die_env "REST で対象 repository を確認できません" "GitHub の REST 権限と origin を確かめる"
   else
     TARGET_REPO_INFO="$(gh repo view --json nameWithOwner,url 2>/dev/null)" \
       || die_env "リポジトリ情報（owner/repo・URL）を取得できません" "gh repo view が通る cwd（origin が GitHub のリポジトリ）で再実行する"
@@ -431,6 +443,9 @@ cmd_precheck() {
       printf '❌ PR に Issue 番号の候補があります（%s）が、Closes 群・Refs 群とも空です。対象を確認し、PR 本文に Refs %s または Closes %s の行を追記してから precheck を再実行してください。\n' \
         "$issue_ref_hints" "$example_ref" "$example_ref" >&2
       return 1
+    fi
+    if [[ -n "$ccr_repo" ]]; then
+      ccr_precheck_threads "$ccr_repo" "$PR_NUMBER"
     fi
     echo "PRECHECK=no-target"
     echo "ℹ️  参照から検出できる対象 Issue がありません（Closes 群・Refs 群とも空）。checks の待機・鮮度照合・merge コマンド生成は行いません" >&2
@@ -690,7 +705,7 @@ cmd_precheck() {
     local check_attempt=0 max_check_attempts=3 check_json check_total check_failed check_pending
     while (( check_attempt < max_check_attempts )); do
       check_attempt=$((check_attempt + 1))
-      if [[ -z "$github_input" ]] && checks_out="$(gh pr checks "${PR_NUMBER}" --watch --fail-fast 2>&1)"; then
+      if [[ -z "$github_input" && -z "$ccr_repo" ]] && checks_out="$(gh pr checks "${PR_NUMBER}" --watch --fail-fast 2>&1)"; then
         checks="passed"
         checks_report="全 checks の完了と成功を確認済み（${rollup_count} 件）"
         break
@@ -701,6 +716,10 @@ cmd_precheck() {
         github_file_read "$github_input" finish.precheck.checks-retry "$github_tmp/scope.json" checks-retry "$github_tmp/check-position.json" >"$github_tmp/checks.json" || exit 2
         finish_file_require "$github_tmp/checks.json" finish.precheck.checks-retry '(.statusCheckRollup | type == "array") and all(.statusCheckRollup[]; ((.conclusion | type == "string") or (.state | type == "string")))' statusCheckRollup || exit 2
         check_json="$(cat "$github_tmp/checks.json")"
+      elif [[ -n "$ccr_repo" ]]; then
+        if (( check_attempt > 1 )); then sleep 2; fi
+        check_json="$(ccr_rest_read checks "$ccr_repo" "$head_oid")" \
+          || die_env "REST で PR #${PR_NUMBER} の checks を確認できません" "対象 SHA の GitHub checks と REST 権限を確かめる"
       else
         printf '%s\n' "${checks_out}" >&2
         if ! check_json="$(gh pr view "${PR_NUMBER}" --json statusCheckRollup 2>&1)" \
@@ -729,105 +748,109 @@ cmd_precheck() {
   echo "CHECKS=${checks}"
   echo "CHECKS_REPORT=${checks_report}"
 
-  # ── 4b. 返信の無いレビュースレッド（自動レビュー bot の inline を含む） ──
-  # /multi-review → /close-issue → merge のチェーンは PR に付いた bot の inline コメントをどこでも
-  # 読まない。bot は push の十数分後にレビューを付けるため、マージ直前のここで 1 回だけ全件読む
-  # （早すぎる確認の 0 件を「指摘なし」と読まない）。時点検査なので、この読み取りの後に届いた
-  # レビューは次の precheck まで見えない — レビューの「完了」を告げる汎用の信号は無く、待つ
-  # 機構は置かない（設計上の受容。references/merge-gate.md 2c）。判定は「返信があるか」だけで
-  # 内容は見ない。取得失敗・解釈不能はスレッド 0 件へ倒さず検査不成立（未返信の有無は未確定）。
-  local rt_query rt_json rt_err rt_after="" rt_page=0 rt_nodes="[]" rt_author="" rt_next rt_total rt_lines rt_unanswered rt_line
-  rt_query='query($owner: String!, $name: String!, $number: Int!, $after: String) {
-    repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-      author { login }
-      reviewThreads(first: 100, after: $after) {
-        pageInfo { hasNextPage endCursor }
-        nodes { id isResolved isOutdated
-          comments(first: 100) { totalCount nodes { author { login } body path line originalLine } } } } } } }'
-  rt_err="$(mktemp)" || die_env "一時ファイルを作れません" "TMPDIR を書ける場所へ向けて再実行する"
-  while :; do
-    rt_page=$((rt_page + 1))
-    [[ "$rt_page" -le 50 ]] || { rm -f "$rt_err"; echo "REVIEW_THREADS_SOURCE=unavailable"; die_env "レビュースレッドのページ送りが 50 ページを超えました（PR #${PR_NUMBER}）" "スレッドを resolve して減らすか PR を分割してから finish.sh precheck を再実行する（0 件として扱わない）"; }
-    # JSON は stdout だけで受ける（stderr を混ぜると gh の警告で jq の型検査が落ち「解釈不能」に化ける）
-    if [[ -n "$github_input" ]]; then
-      jq -n --arg repository "$github_repository" --argjson pr "$PR_NUMBER" '{repository:$repository,pr:$pr,first:100,comments_first:100}' >"$github_tmp/scope.json" || exit 2
-      if [[ -n "$rt_after" ]]; then jq -n --arg cursor "$rt_after" '{cursor:$cursor}' >"$github_tmp/thread-position.json"; else printf '{}\n' >"$github_tmp/thread-position.json"; fi
-      github_file_read "$github_input" finish.precheck.threads "$github_tmp/scope.json" after-checks "$github_tmp/thread-position.json" >"$github_tmp/threads.json" || exit 2
-      finish_file_require "$github_tmp/threads.json" finish.precheck.threads '
-        def actor: . == null or (type == "object" and has("login") and (.login | type == "string"));
-        .data.repository.pullRequest as $p | ($p | has("author")) and ($p.author | actor) and
-        ($p.reviewThreads.nodes | type == "array") and
-        ($p.reviewThreads.pageInfo.hasNextPage | type == "boolean") and
-        ($p.reviewThreads.pageInfo | has("endCursor")) and
-        ($p.reviewThreads.pageInfo.endCursor == null or ($p.reviewThreads.pageInfo.endCursor | type == "string")) and
-        (if $p.reviewThreads.pageInfo.hasNextPage then ($p.reviewThreads.pageInfo.endCursor | type == "string" and length > 0) else true end) and
-        all($p.reviewThreads.nodes[]; (.id | type == "string") and (.isResolved | type == "boolean") and (.isOutdated | type == "boolean") and
-          (.comments.totalCount | type == "number" and . >= 0) and (.comments.nodes | type == "array") and
-          all(.comments.nodes[]; has("author") and (.author | actor) and (.body | type == "string") and
-            has("path") and (.path == null or (.path | type == "string")) and
-            has("line") and (.line == null or (.line | type == "number")) and
-            has("originalLine") and (.originalLine == null or (.originalLine | type == "number"))))
-      ' author/reviewThreads.nodes/id/isResolved/isOutdated/comments.totalCount/comments.nodes.author/body/path/line/originalLine/pageInfo/endCursor/cursor || exit 2
-      rt_json="$(cat "$github_tmp/threads.json")"
-    elif [[ -n "$rt_after" ]]; then
-      rt_json="$(gh api graphql -f query="$rt_query" -f owner="${TARGET_REPO%%/*}" -f name="${TARGET_REPO#*/}" -F number="$PR_NUMBER" -f after="$rt_after" 2>"$rt_err")"
-    else
-      rt_json="$(gh api graphql -f query="$rt_query" -f owner="${TARGET_REPO%%/*}" -f name="${TARGET_REPO#*/}" -F number="$PR_NUMBER" 2>"$rt_err")"
-    fi \
-      || { echo "REVIEW_THREADS_SOURCE=unavailable"; local rt_e; rt_e="$(cat "$rt_err")"; rm -f "$rt_err"; die_env "レビュースレッドを取得できません（gh api graphql: ${rt_e:-（stderr なし）}）。未返信の有無は未確定" "gh auth status で認証・到達を確かめて finish.sh precheck を再実行する（スレッド 0 件として扱わない）"; }
-    printf '%s' "$rt_json" | jq -e '.data.repository.pullRequest.reviewThreads.nodes | type == "array"' >/dev/null 2>&1 \
-      || { echo "REVIEW_THREADS_SOURCE=unavailable"; rm -f "$rt_err"; die_env "レビュースレッドの応答を解釈できません（reviewThreads.nodes が配列でない。応答の先頭: $(printf '%s' "$rt_json" | head -c 200 | tr '\n' ' ')）" "gh api graphql の応答（PR #${PR_NUMBER}）を確かめて finish.sh precheck を再実行する（スレッド 0 件として扱わない）"; }
-    [[ -n "$rt_author" ]] || rt_author="$(printf '%s' "$rt_json" | jq -r '.data.repository.pullRequest.author.login // ""')"
-    # 畳み込んだ配列は標準入力で渡す。jq の引数（--argjson）に載せると、スレッドの本文が積もった配列が
-    # Linux の引数 1 つの上限（128KB）や Windows のコマンドライン全体の上限（約 32KB。Git Bash から起動する
-    # jq では UTF-8 のバイト数で効く）を超え、jq が起動できずに判定不能へ倒れる（Issue `#2029`）
-    rt_nodes="$(printf '%s\n%s\n' "$rt_nodes" "$rt_json" \
-      | jq -cs 'if length == 2 and (.[0] | type == "array") then .[0] + .[1].data.repository.pullRequest.reviewThreads.nodes
-                else error("unexpected review thread pages") end')" \
-      || { rm -f "$rt_err"; die_env "レビュースレッドを畳み込めません（jq）" "gh api graphql の応答（PR #${PR_NUMBER}）を確かめて finish.sh precheck を再実行する"; }
-    # hasNextPage は true / false 以外（欠落・null）を「次ページ無し」へ倒さない（101 件目以降の未返信が消える）
-    rt_next="$(printf '%s' "$rt_json" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage | if type == "boolean" then tostring else "invalid" end')"
-    case "$rt_next" in
-      false) break ;;
-      true) : ;;
-      *) rm -f "$rt_err"; echo "REVIEW_THREADS_SOURCE=unavailable"; die_env "レビュースレッドの pageInfo.hasNextPage を読めません（PR #${PR_NUMBER}）" "gh api graphql の応答を確かめて finish.sh precheck を再実行する（0 件として扱わない）" ;;
-    esac
-    rt_after="$(printf '%s' "$rt_json" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""')"
-    [[ -n "$rt_after" ]] || { rm -f "$rt_err"; echo "REVIEW_THREADS_SOURCE=unavailable"; die_env "レビュースレッドの次ページの cursor が空です（PR #${PR_NUMBER}）" "gh api graphql の応答を確かめて finish.sh precheck を再実行する（0 件として扱わない）"; }
-  done
-  rm -f "$rt_err"
-  rt_total="$(printf '%s' "$rt_nodes" | jq 'length')"
-  # 未返信 = 未 resolve で、起点の author 以外の投稿が 1 件も無い（bot 自身の追記だけでは返信にならない）
-  # スレッド。起点が PR 作者のもの（作者自身のメモ）は数えない — ただし PR 作者を読めなかった回は
-  # 除外しない（作者不明で「作者のメモ」と同一視しない）。comments(first: 100) を超える長いスレッド
-  # （totalCount > 取得件数）は読めていない側に返信がありうるので未返信に数えない（totalCount で判定）。
-  # 行は id / path:line / 起点 author / current|outdated / 本文先頭 60 字
-  rt_lines="$(printf '%s' "$rt_nodes" | jq -r --arg author "$rt_author" '
-    .[] | select(.isResolved | not)
-    | select(.comments.totalCount <= (.comments.nodes | length))
-    | (.comments.nodes[0].author.login // "(unknown)") as $origin
-    | select(($author == "") or ($origin != $author))
-    | select(([.comments.nodes[] | (.author.login // "(unknown)")] | map(select(. != $origin)) | length) == 0)
-    | [ .id,
-        ((.comments.nodes[0].path // "-") + ":" + ((.comments.nodes[0].line // .comments.nodes[0].originalLine // 0) | tostring)),
-        $origin,
-        (if .isOutdated then "outdated" else "current" end),
-        ((.comments.nodes[0].body // "") | gsub("[\r\n\t]+"; " ") | .[0:60]) ] | @tsv')" \
-    || die_env "レビュースレッドの判定に失敗（jq）" "gh api graphql の応答（PR #${PR_NUMBER}）を確かめて finish.sh precheck を再実行する"
-  rt_unanswered="$(printf '%s\n' "$rt_lines" | awk 'NF { c++ } END { print c + 0 }')" || rt_unanswered=""
-  case "$rt_unanswered" in ''|*[!0-9]*) die_env "未返信スレッドの件数を数えられません（awk）" "awk が PATH に在ることを確かめて finish.sh precheck を再実行する" ;; esac
-  echo "REVIEW_THREADS_SOURCE=graphql"
-  echo "REVIEW_THREADS=${rt_total}"
-  echo "REVIEW_THREADS_UNANSWERED=${rt_unanswered}"
-  while IFS= read -r rt_line; do [[ -n "$rt_line" ]] && printf 'REVIEW_THREAD=%s\n' "$rt_line"; done <<<"$rt_lines"
-  # 件数ではなく行の有無で止める（数え損ねを黙って 0 にしない）。先着の停止理由があれば併記する
-  if [[ -n "$rt_lines" ]]; then
-    if [[ -z "$blocked_reason" ]]; then
-      blocked_reason="返信の無いレビュースレッドが ${rt_unanswered} 件あります（REVIEW_THREAD= 行。自動レビュー bot の指摘を含む）"
-      blocked_next="各スレッドへ判定（この PR で直す / follow-up Issue の番号 / 退ける理由）を返信するか resolve してから finish.sh precheck を再実行する（返信は GraphQL addPullRequestReviewThreadReply。内容の当否は返信で残す。返信せずにマージへ進まない）"
-    else
-      blocked_reason="${blocked_reason}／さらに返信の無いレビュースレッドが ${rt_unanswered} 件あります（REVIEW_THREAD= 行）"
-      blocked_next="${blocked_next}。あわせて各スレッドへ判定を返信するか resolve する"
+  if [[ -n "$ccr_repo" ]]; then
+    ccr_precheck_threads "$ccr_repo" "$PR_NUMBER" initial
+  else
+    # ── 4b. 返信の無いレビュースレッド（自動レビュー bot の inline を含む） ──
+    # /multi-review → /close-issue → merge のチェーンは PR に付いた bot の inline コメントをどこでも
+    # 読まない。bot は push の十数分後にレビューを付けるため、マージ直前のここで 1 回だけ全件読む
+    # （早すぎる確認の 0 件を「指摘なし」と読まない）。時点検査なので、この読み取りの後に届いた
+    # レビューは次の precheck まで見えない — レビューの「完了」を告げる汎用の信号は無く、待つ
+    # 機構は置かない（設計上の受容。references/merge-gate.md 2c）。判定は「返信があるか」だけで
+    # 内容は見ない。取得失敗・解釈不能はスレッド 0 件へ倒さず検査不成立（未返信の有無は未確定）。
+    local rt_query rt_json rt_err rt_after="" rt_page=0 rt_nodes="[]" rt_author="" rt_next rt_total rt_lines rt_unanswered rt_line
+    rt_query='query($owner: String!, $name: String!, $number: Int!, $after: String) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+        author { login }
+        reviewThreads(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id isResolved isOutdated
+            comments(first: 100) { totalCount nodes { author { login } body path line originalLine } } } } } } }'
+    rt_err="$(mktemp)" || die_env "一時ファイルを作れません" "TMPDIR を書ける場所へ向けて再実行する"
+    while :; do
+      rt_page=$((rt_page + 1))
+      [[ "$rt_page" -le 50 ]] || { rm -f "$rt_err"; echo "REVIEW_THREADS_SOURCE=unavailable"; die_env "レビュースレッドのページ送りが 50 ページを超えました（PR #${PR_NUMBER}）" "スレッドを resolve して減らすか PR を分割してから finish.sh precheck を再実行する（0 件として扱わない）"; }
+      # JSON は stdout だけで受ける（stderr を混ぜると gh の警告で jq の型検査が落ち「解釈不能」に化ける）
+      if [[ -n "$github_input" ]]; then
+        jq -n --arg repository "$github_repository" --argjson pr "$PR_NUMBER" '{repository:$repository,pr:$pr,first:100,comments_first:100}' >"$github_tmp/scope.json" || exit 2
+        if [[ -n "$rt_after" ]]; then jq -n --arg cursor "$rt_after" '{cursor:$cursor}' >"$github_tmp/thread-position.json"; else printf '{}\n' >"$github_tmp/thread-position.json"; fi
+        github_file_read "$github_input" finish.precheck.threads "$github_tmp/scope.json" after-checks "$github_tmp/thread-position.json" >"$github_tmp/threads.json" || exit 2
+        finish_file_require "$github_tmp/threads.json" finish.precheck.threads '
+          def actor: . == null or (type == "object" and has("login") and (.login | type == "string"));
+          .data.repository.pullRequest as $p | ($p | has("author")) and ($p.author | actor) and
+          ($p.reviewThreads.nodes | type == "array") and
+          ($p.reviewThreads.pageInfo.hasNextPage | type == "boolean") and
+          ($p.reviewThreads.pageInfo | has("endCursor")) and
+          ($p.reviewThreads.pageInfo.endCursor == null or ($p.reviewThreads.pageInfo.endCursor | type == "string")) and
+          (if $p.reviewThreads.pageInfo.hasNextPage then ($p.reviewThreads.pageInfo.endCursor | type == "string" and length > 0) else true end) and
+          all($p.reviewThreads.nodes[]; (.id | type == "string") and (.isResolved | type == "boolean") and (.isOutdated | type == "boolean") and
+            (.comments.totalCount | type == "number" and . >= 0) and (.comments.nodes | type == "array") and
+            all(.comments.nodes[]; has("author") and (.author | actor) and (.body | type == "string") and
+              has("path") and (.path == null or (.path | type == "string")) and
+              has("line") and (.line == null or (.line | type == "number")) and
+              has("originalLine") and (.originalLine == null or (.originalLine | type == "number"))))
+        ' author/reviewThreads.nodes/id/isResolved/isOutdated/comments.totalCount/comments.nodes.author/body/path/line/originalLine/pageInfo/endCursor/cursor || exit 2
+        rt_json="$(cat "$github_tmp/threads.json")"
+      elif [[ -n "$rt_after" ]]; then
+        rt_json="$(gh api graphql -f query="$rt_query" -f owner="${TARGET_REPO%%/*}" -f name="${TARGET_REPO#*/}" -F number="$PR_NUMBER" -f after="$rt_after" 2>"$rt_err")"
+      else
+        rt_json="$(gh api graphql -f query="$rt_query" -f owner="${TARGET_REPO%%/*}" -f name="${TARGET_REPO#*/}" -F number="$PR_NUMBER" 2>"$rt_err")"
+      fi \
+        || { echo "REVIEW_THREADS_SOURCE=unavailable"; local rt_e; rt_e="$(cat "$rt_err")"; rm -f "$rt_err"; die_env "レビュースレッドを取得できません（gh api graphql: ${rt_e:-（stderr なし）}）。未返信の有無は未確定" "gh auth status で認証・到達を確かめて finish.sh precheck を再実行する（スレッド 0 件として扱わない）"; }
+      printf '%s' "$rt_json" | jq -e '.data.repository.pullRequest.reviewThreads.nodes | type == "array"' >/dev/null 2>&1 \
+        || { echo "REVIEW_THREADS_SOURCE=unavailable"; rm -f "$rt_err"; die_env "レビュースレッドの応答を解釈できません（reviewThreads.nodes が配列でない。応答の先頭: $(printf '%s' "$rt_json" | head -c 200 | tr '\n' ' ')）" "gh api graphql の応答（PR #${PR_NUMBER}）を確かめて finish.sh precheck を再実行する（スレッド 0 件として扱わない）"; }
+      [[ -n "$rt_author" ]] || rt_author="$(printf '%s' "$rt_json" | jq -r '.data.repository.pullRequest.author.login // ""')"
+      # 畳み込んだ配列は標準入力で渡す。jq の引数（--argjson）に載せると、スレッドの本文が積もった配列が
+      # Linux の引数 1 つの上限（128KB）や Windows のコマンドライン全体の上限（約 32KB。Git Bash から起動する
+      # jq では UTF-8 のバイト数で効く）を超え、jq が起動できずに判定不能へ倒れる（Issue `#2029`）
+      rt_nodes="$(printf '%s\n%s\n' "$rt_nodes" "$rt_json" \
+        | jq -cs 'if length == 2 and (.[0] | type == "array") then .[0] + .[1].data.repository.pullRequest.reviewThreads.nodes
+                  else error("unexpected review thread pages") end')" \
+        || { rm -f "$rt_err"; die_env "レビュースレッドを畳み込めません（jq）" "gh api graphql の応答（PR #${PR_NUMBER}）を確かめて finish.sh precheck を再実行する"; }
+      # hasNextPage は true / false 以外（欠落・null）を「次ページ無し」へ倒さない（101 件目以降の未返信が消える）
+      rt_next="$(printf '%s' "$rt_json" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage | if type == "boolean" then tostring else "invalid" end')"
+      case "$rt_next" in
+        false) break ;;
+        true) : ;;
+        *) rm -f "$rt_err"; echo "REVIEW_THREADS_SOURCE=unavailable"; die_env "レビュースレッドの pageInfo.hasNextPage を読めません（PR #${PR_NUMBER}）" "gh api graphql の応答を確かめて finish.sh precheck を再実行する（0 件として扱わない）" ;;
+      esac
+      rt_after="$(printf '%s' "$rt_json" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""')"
+      [[ -n "$rt_after" ]] || { rm -f "$rt_err"; echo "REVIEW_THREADS_SOURCE=unavailable"; die_env "レビュースレッドの次ページの cursor が空です（PR #${PR_NUMBER}）" "gh api graphql の応答を確かめて finish.sh precheck を再実行する（0 件として扱わない）"; }
+    done
+    rm -f "$rt_err"
+    rt_total="$(printf '%s' "$rt_nodes" | jq 'length')"
+    # 未返信 = 未 resolve で、起点の author 以外の投稿が 1 件も無い（bot 自身の追記だけでは返信にならない）
+    # スレッド。起点が PR 作者のもの（作者自身のメモ）は数えない — ただし PR 作者を読めなかった回は
+    # 除外しない（作者不明で「作者のメモ」と同一視しない）。comments(first: 100) を超える長いスレッド
+    # （totalCount > 取得件数）は読めていない側に返信がありうるので未返信に数えない（totalCount で判定）。
+    # 行は id / path:line / 起点 author / current|outdated / 本文先頭 60 字
+    rt_lines="$(printf '%s' "$rt_nodes" | jq -r --arg author "$rt_author" '
+      .[] | select(.isResolved | not)
+      | select(.comments.totalCount <= (.comments.nodes | length))
+      | (.comments.nodes[0].author.login // "(unknown)") as $origin
+      | select(($author == "") or ($origin != $author))
+      | select(([.comments.nodes[] | (.author.login // "(unknown)")] | map(select(. != $origin)) | length) == 0)
+      | [ .id,
+          ((.comments.nodes[0].path // "-") + ":" + ((.comments.nodes[0].line // .comments.nodes[0].originalLine // 0) | tostring)),
+          $origin,
+          (if .isOutdated then "outdated" else "current" end),
+          ((.comments.nodes[0].body // "") | gsub("[\r\n\t]+"; " ") | .[0:60]) ] | @tsv')" \
+      || die_env "レビュースレッドの判定に失敗（jq）" "gh api graphql の応答（PR #${PR_NUMBER}）を確かめて finish.sh precheck を再実行する"
+    rt_unanswered="$(printf '%s\n' "$rt_lines" | awk 'NF { c++ } END { print c + 0 }')" || rt_unanswered=""
+    case "$rt_unanswered" in ''|*[!0-9]*) die_env "未返信スレッドの件数を数えられません（awk）" "awk が PATH に在ることを確かめて finish.sh precheck を再実行する" ;; esac
+    echo "REVIEW_THREADS_SOURCE=graphql"
+    echo "REVIEW_THREADS=${rt_total}"
+    echo "REVIEW_THREADS_UNANSWERED=${rt_unanswered}"
+    while IFS= read -r rt_line; do [[ -n "$rt_line" ]] && printf 'REVIEW_THREAD=%s\n' "$rt_line"; done <<<"$rt_lines"
+    # 件数ではなく行の有無で止める（数え損ねを黙って 0 にしない）。先着の停止理由があれば併記する
+    if [[ -n "$rt_lines" ]]; then
+      if [[ -z "$blocked_reason" ]]; then
+        blocked_reason="返信の無いレビュースレッドが ${rt_unanswered} 件あります（REVIEW_THREAD= 行。自動レビュー bot の指摘を含む）"
+        blocked_next="各スレッドへ判定（この PR で直す / follow-up Issue の番号 / 退ける理由）を返信するか resolve してから finish.sh precheck を再実行する（返信は GraphQL addPullRequestReviewThreadReply。内容の当否は返信で残す。返信せずにマージへ進まない）"
+      else
+        blocked_reason="${blocked_reason}／さらに返信の無いレビュースレッドが ${rt_unanswered} 件あります（REVIEW_THREAD= 行）"
+        blocked_next="${blocked_next}。あわせて各スレッドへ判定を返信するか resolve する"
+      fi
     fi
   fi
 
@@ -841,7 +864,15 @@ cmd_precheck() {
   # 渡す（照合した先端とマージする先端を同じにする）。remote-tracking ref は前回 fetch 時点の
   # スナップショットなので、fetch を忘れた回に「古い先端 == 古い実測対象」で一致してしまう。
   local PR_JSON_AGAIN snap_before snap_after snap_diff
-  PR_JSON_AGAIN="$(gh_pr_view_or_die "$PR_NUMBER" "$PR_FIELDS" after-threads)" || exit $?
+  if [[ -n "$ccr_repo" ]]; then
+    PR_JSON_AGAIN="$(ccr_rest_read precheck "$ccr_repo" "$PR_NUMBER")" \
+      || die_env "REST で PR #${PR_NUMBER} を再確認できません" "同じ PR の REST 取得を確かめて precheck をやり直す"
+    if ! printf '%s\n' "${check_json:-$PR_JSON}" "$PR_JSON_AGAIN" | jq -es 'map(.statusCheckRollup | sort) | .[0] == .[1]' >/dev/null; then
+      die_stop "確認中に対象 SHA の checks が変わりました" "最新の checks で precheck をやり直す"
+    fi
+  else
+    PR_JSON_AGAIN="$(gh_pr_view_or_die "$PR_NUMBER" "$PR_FIELDS" after-threads)" || exit $?
+  fi
   # 2 つのスナップショットは標準入力で渡す（PR 本文を含むので、引数に載せると上の畳み込みと同じ上限で
   # jq が起動できない。Issue `#2029`。Windows で 10KB 超の本文から実測）
   snap_before="$(pr_snapshot <<<"$PR_JSON")" && snap_after="$(pr_snapshot <<<"$PR_JSON_AGAIN")" \
@@ -970,7 +1001,7 @@ cmd_precheck() {
   pr_mergeable="$(printf '%s' "$PR_JSON_AGAIN" | jq -r '.mergeable // ""' | tr -d '\r')" \
     && pr_merge_state="$(printf '%s' "$PR_JSON_AGAIN" | jq -r '.mergeStateStatus // ""' | tr -d '\r')" \
     || die_env "PR #${PR_NUMBER} の mergeable / mergeStateStatus を読めません（jq）" "gh pr view ${PR_NUMBER} --json mergeable,mergeStateStatus の出力を確かめる"
-  if [[ -z "$github_input" && -z "$blocked_reason" && "$pr_merge_state" != "DIRTY" \
+  if [[ -z "$github_input" && -z "$ccr_repo" && -z "$blocked_reason" && "$pr_merge_state" != "DIRTY" \
     && ( "$pr_mergeable" == "UNKNOWN" || -z "$pr_mergeable" ) ]]; then
     while [[ "$mergeable_attempt" -lt 3 ]]; do
       mergeable_attempt=$((mergeable_attempt + 1))
@@ -1011,6 +1042,13 @@ cmd_precheck() {
     fi
     die_env "PR #${PR_NUMBER} のマージ可否（mergeable）が再計算中または未確定のまま決まりませんでした（mergeable=${pr_mergeable:-不明}, mergeStateStatus=${pr_merge_state:-不明}）" \
       "$undetermined_next"
+  fi
+  if [[ -n "$ccr_repo" && "$pr_merge_state" != CLEAN ]]; then
+    die_env "CCR REST で PR #${PR_NUMBER} の mergeStateStatus=CLEAN を確認できません" "GitHub 上の PR の条件を確かめ、precheck をやり直す"
+  fi
+  if [[ -n "$ccr_repo" && "$FRESH_STATUS" -eq 2 && "$rerun" != no ]]; then
+    echo "PRECHECK=undetermined"
+    die_env "$FRESH_REASON" "$FRESH_ACTION"
   fi
   # base / head が別 worktree に保持されていれば --delete-branch を付けず、MERGE_COMMAND は
   # gh pr merge の 1 コマンドだけにする（DELETE_BRANCH_MODE=separate-cleanup）。リモート head の
@@ -1089,6 +1127,9 @@ cmd_precheck() {
   echo "DELETE_BRANCH_MODE=${delete_mode}"
   if [[ "$head_delete" == "merge-cleanup" ]]; then
     echo "DELETE_BRANCH_NOTE=別 worktree がブランチを保持しているため、MERGE_COMMAND は gh pr merge だけで削除は付けない。マージ後のリモート head 削除は /merge-cleanup ${PR_NUMBER} で行う（head OID 照合の lease 付き）"
+  fi
+  if [[ -n "$ccr_repo" ]]; then
+    ccr_precheck_threads "$ccr_repo" "$PR_NUMBER"
   fi
   ff_merge_emit "$PR_NUMBER" "$TARGET_REPO_URL" "$REMOTE_HEAD" "$have_subject" "$MERGE_SUBJECT" "$MERGE_BODY" "${DELETE_FLAG:-}" "" "$MERGE_METHOD" \
     || die_env "merge コマンドを生成できません（引用の失敗＝sed が使えない、またはマージ方式 ${MERGE_METHOD} の不正）。merge コマンドを生成しない" "sed を PATH に戻し、--merge-method を squash / merge にして再実行する"

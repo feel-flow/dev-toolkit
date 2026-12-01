@@ -3,6 +3,7 @@
 # アダプタが渡す sandbox 引数と、CLI が実際に受け付ける値との契約検査（Issue #403）。
 # 空振り検出: effective-permissions のadapterディレクトリ不在はrc=1。正規ハーネスでhelper不在・profileケース集合0件・拒否理由の混同を含む10変異が全てred、通常対照53件PASS（2026-10-29 macOS実測）。自ホスト専用レーン（Issue `#2810`）は antigravity-cli-adapter.sh の refuse_foreign_host_launch 呼び出しを外す変異で拒否 12 ケースが全て red（rc=1）、呼び出しを導入確認（cli_available）の後ろへ移す変異で agy 不在ケースが red（rc=1）、ANTIGRAVITY_AGENT=1 だけの対照は起動を確認（2026-11-16 macOS実測）。
 # 空振り検出: 層 2 の agy 照合（Issue `#2830`）は 8 変異がすべて red（agy を PATH に置かない環境で rc=1）。probe の上限を「alarm を掛けてから exec」へ戻す変異は SIGALRM を無視して居座る stub が launched になって red。help_stream を stdout へ戻す変異と stdout+stderr の連結を外す変異は stderr へ出す stub 2 ケース（declared / shape）、claude-code / copilot-cli に stderr を読ませる変異は警告だけの stub 2 ケース、宣言行の錨を素の /--sandbox/ へ戻す変異と字下げを [[:space:]]* へ緩める変異は「行頭で言及するだけ」の stub、引数解析 probe で 2 本目だけの名指しを boolean と読む変異は値を消費する stub、対照の確認を外す変異は未定義フラグを無視する stub が red。agy 1.5.1 を PATH に置いた実行は、変更前が「--help が空を返した」で rc=1、変更後が層2 9/9 で rc=0（2026-11-17 macOS実測）。
+# 空振り検出: shape=none の --help の形の照合（Issue `#3134`）は 13 変異がすべて red（copilot 1.0.117 を PATH に置いて rc=1）。copilot-cli の none_help_forms を absent へ戻す・空にする・valued を足す変異、値の表記検出（全体 / = だけ / metavar 1 語 / 空白後の大文字 metavar）・宣言行の錨・宣言行の後続条件・説明ブロックの終端・SGR 除去を外す変異、宣言行の無い言及を absent に倒す変異、受理判定を常に真にする変異。copilot 1.0.117 を PATH に置いた実行は変更前が「--help に --sandbox が現れた」で rc=1、変更後が rc=0。1.0.114（absent）と 1.0.115（boolean）も rc=0（2026-12-01 Linux実測）。
 #
 # 潰している事故: **アダプタが、その CLI が受け付けない sandbox 値を渡すこと**。
 # 実例（develop で長期間生きていた）— codex アダプタが implement に対して
@@ -233,10 +234,33 @@ skipped() { echo "  ○ skip: $1"; SKIP=$((SKIP + 1)); }
 #                 ここを空にしているのは「grok は検証済み」ではなく
 #                 「grok は照合できていない」という意味。層 2 では代わりに
 #                 「公表していないという前提がまだ成り立つか」を検査する。
-#   claude-code / copilot-cli
-#               → --sandbox という概念を持たない。claude-code の書き込みゲートは
+#   claude-code → --sandbox という概念を持たない。claude-code の書き込みゲートは
 #                 --allowed-tools（adapter-common.sh の get_allowed_tools）。
 #                 層 2 で「まだ --sandbox を持たない」ことを再確認する。
+#   copilot-cli → アダプタは --sandbox を渡さない（shape=none）。ただし CLI 側は
+#                 1.0.115 から値を取らない --sandbox を --help に載せる（Issue `#3134`。
+#                 `copilot --help` の Options に字下げした `--sandbox` の行があり、
+#                 説明は次の行 "Run this session's shell commands inside the OS-level
+#                 sandbox for this run only (does not change your saved sandbox
+#                 setting)"。値を取るフラグは `-p, --prompt <text>` のように表記が付く）。
+#                 1.0.114 以前は --help に --sandbox が無い（2026-12-01 Linux 実測:
+#                 1.0.80 / 1.0.92 / 1.0.101 / 1.0.108 / 1.0.112〜1.0.114 は無し、
+#                 1.0.115〜1.0.117 は有り。各版を --no-auto-update で起動）。
+#                 渡さない理由: 旧版は --sandbox を載せないまま受理し、1.0.80 / 1.0.92 は
+#                 "requires the sandbox feature, available in experimental mode ...
+#                 Ignoring for this session" を出して sandbox なしで動くので、版を
+#                 またいだ境界にならない。read-only 系はシェルを --deny-tool shell で
+#                 既に止めている。層 2 では none_help_forms のどちらかの形であることを
+#                 再確認する。
+#
+# none_help_forms <cli> — shape=none の CLI について、実 CLI の --help に現れてよい
+#   --sandbox の形（空白区切り。版で分かれる CLI は両方を書く）
+#   absent  : --help に --sandbox が現れない
+#   boolean : 字下げした --sandbox の宣言行があり、値の表記（<...> / [...] / {...} /
+#             = / metavar 1 語 / 説明ブロックの [possible values:]）が無い
+#   アダプタが渡さないので「値を取らないこと」の引数解析 probe は要らない（渡す
+#   ことにしたら sandbox_shape を boolean にし、agy と同じ probe を足すこと）。
+#   none 以外の CLI は空（層 0 が両方向を検査する）。
 sandbox_shape() {
   case "$1" in
     claude-code)     echo "none" ;;
@@ -253,6 +277,14 @@ declared_enum() {
     codex-cli) echo "read-only workspace-write danger-full-access" ;;
     grok-cli)  echo "" ;;
     *)         echo "" ;;
+  esac
+}
+
+none_help_forms() {
+  case "$1" in
+    claude-code) echo "absent" ;;
+    copilot-cli) echo "absent boolean" ;;
+    *)           echo "" ;;
   esac
 }
 
@@ -659,6 +691,29 @@ for cli in $DECLARED_CLIS; do
       bad "${cli}: sandbox_shape の宣言が無い（レジストリへの CLI 追加時はここも書くこと）"
       ;;
   esac
+  # none_help_forms は shape=none の CLI にだけ書く。none で空だと層 2 の照合が
+  # 受け付ける形を持たず、none 以外で埋まっていると誰も読まない宣言が残る。
+  forms="$(none_help_forms "$cli")"
+  case "$shape" in
+    none)
+      bad_form=""
+      for f in $forms; do
+        case "$f" in absent|boolean) ;; *) bad_form="${bad_form} ${f}" ;; esac
+      done
+      if [ -z "$forms" ]; then
+        bad "${cli}: shape=none なのに none_help_forms が空 — 層 2 が実 CLI の --help をどの形とも照合できない"
+      elif [ -n "$bad_form" ]; then
+        bad "${cli}: none_help_forms に absent / boolean 以外の形がある:${bad_form}（値を取る --sandbox を持つ CLI は shape=value として宣言列挙で照合すること）"
+      else
+        ok "${cli}: none_help_forms が absent / boolean の範囲で宣言されている（${forms}）"
+      fi
+      ;;
+    *)
+      if [ -n "$forms" ]; then
+        bad "${cli}: shape=${shape} なのに none_help_forms が埋まっている（shape=none の CLI 専用の宣言）"
+      fi
+      ;;
+  esac
 done
 
 # ── 層 1: 形と値の契約 ───────────────────────────────────────────────────────────
@@ -777,7 +832,8 @@ expect_sandbox() {
 
 echo "-- 層 1: アダプタが渡す argv の実測 --"
 
-# claude-code / copilot-cli は --sandbox という概念を持たない。
+# claude-code / copilot-cli のアダプタは --sandbox を渡さない（copilot 1.0.115 以降の
+# boolean の --sandbox も使わない。理由は宣言テーブルの provenance）。
 for t in review explore implement; do
   expect_sandbox claude-code "$t" none
   expect_sandbox copilot-cli "$t" none
@@ -1285,9 +1341,77 @@ else
   skipped "grok-cli: grok が PATH に無いため前提（enum 非公表）を再確認していない"
 fi
 
-# claude-code / copilot-cli: 「--sandbox という概念を持たない」という前提の再確認。
-# grok の前提を検査しておきながらこちらを見ないのは非対称で、どちらかが
-# --sandbox を持った日に層 1 が古い契約（渡さないのが正しい）を主張し続ける。
+# none_help_verdict <ヘルプのファイル> — shape=none の CLI の --help に現れた --sandbox の
+# 形を 1 語で返す（Issue `#3134`）。実 CLI の照合と下の stub ケースが同じ関数を通る。
+#   absent     : --sandbox がどこにも現れない
+#   boolean    : 字下げした --sandbox の宣言行があり、値の表記が無い
+#   valued     : 宣言行に値の表記（<...> / [...] / {...} / = / metavar 1 語）が付くか、
+#                その説明ブロック（次のオプション行か空行まで）に [possible values:] がある
+#   unanchored : --sandbox に言及する行はあるが宣言行が無い（ヘルプ書式が変わったか、
+#                文中で触れているだけ。どの形とも読めないので照合できないまま通さない）
+# 「無い」を緑にする照合なので、宣言行を見つけられなかった --sandbox の言及は
+# absent に数えない（旧版の検査が「どこかに現れたら赤」だった強さを保つ）。
+none_help_verdict() {
+  LC_ALL=C awk '
+    { gsub(/\033\[[0-9;]*[[:alpha:]]/, "") }
+    inblock {
+      if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*-[[:alnum:]-]/) inblock = 0
+      else if ($0 ~ /\[possible values:/) valued = 1
+    }
+    # 宣言行は「字下げ + （短縮形, ）--sandbox」の後ろが、行末・= ・空白 2 つ以上
+    # （説明との区切り）・値の表記（<...> / [...] / {...} / metavar 1 語 + 区切り）の
+    # どれかで続く行だけ。説明文の折り返しが "--sandbox is ignored" のように
+    # 字下げした行頭で触れるだけの回を宣言行に数えない（unanchored へ落とす）。
+    match($0, /^[[:space:]]+(-[[:alnum:]], *)?--sandbox/) {
+      rest = substr($0, RSTART + RLENGTH)
+      metavar = (rest ~ /^[[:space:]][[:alpha:]][[:alnum:]_-]*([[:space:]][[:space:]]|$)/)
+      if (rest ~ /^([[:space:]]*$|=|[[:space:]][[:space:]]|[[:space:]]+[<[{])/ || metavar) {
+        decl = 1; inblock = 1
+        if (rest ~ /^[[:space:]]*[=<[{]/ || metavar || rest ~ /^[[:space:]]+[A-Z][A-Z_-]*([[:space:]][[:space:]]|$)/ \
+            || $0 ~ /\[possible values:/) valued = 1
+        next
+      }
+    }
+    /--sandbox/ { mention = 1 }
+    END {
+      if (decl) print (valued ? "valued" : "boolean")
+      else if (mention) print "unanchored"
+      else print "absent"
+    }
+  ' "$1"
+}
+
+# none_help_report <cli> <判定語> — 判定語を none_help_forms と突き合わせて ok / bad を出す。
+none_help_report() {
+  local cli="$1" verdict="$2" forms label="${3:-$1}"
+  forms="$(none_help_forms "$cli")"
+  if in_set "$verdict" "$forms"; then
+    case "$verdict" in
+      absent)  ok "${label}: --help に --sandbox は無い（宣言 none_help_forms=${forms} の absent。アダプタは渡さない）" ;;
+      boolean) ok "${label}: --help の --sandbox は値を取らない形（宣言 none_help_forms=${forms} の boolean。アダプタは渡さない）" ;;
+      *)       bad "${label}: none_help_forms に想定外の形 ${verdict} が受理された（層 0 の検査を見直すこと）" ;;
+    esac
+    return 0
+  fi
+  case "$verdict" in
+    absent)
+      bad "${label}: --help から --sandbox が消えた（宣言 none_help_forms=${forms}）— none_help_forms を実測で見直すこと" ;;
+    boolean)
+      bad "${label}: --help に値を取らない --sandbox が現れた（宣言 none_help_forms=${forms}）— アダプタが渡さないなら none_help_forms へ boolean を足し、渡すなら sandbox_shape を boolean にすること" ;;
+    valued)
+      bad "${label}: --help の --sandbox が値を取る形になった（宣言 none_help_forms=${forms}）— shape=value として宣言列挙で照合すること" ;;
+    unanchored)
+      bad "${label}: --help が --sandbox に言及しているが宣言行が読めない（ヘルプ書式が変わった。形を照合できないまま通さない）" ;;
+    *)
+      bad "${label}: --help の判定語が想定外（${verdict:-<空>}）— none_help_verdict の戻り値を見直すこと" ;;
+  esac
+  return 1
+}
+
+# claude-code / copilot-cli: 実 CLI の --help の --sandbox が、none_help_forms で宣言した
+# 形のどれかであることの再確認。grok の前提を検査しておきながらこちらを見ないのは
+# 非対称で、--sandbox の形が変わった日に層 1 が古い契約（渡さないのが正しい）を
+# 主張し続ける。copilot-cli は版で形が分かれる（1.0.114 以前 absent / 1.0.115 以降 boolean）。
 for pair in "claude-code claude" "copilot-cli copilot"; do
   set -- $pair
   cli="$1"; bin="$2"
@@ -1298,11 +1422,7 @@ for pair in "claude-code claude" "copilot-cli copilot"; do
       continue
     fi
     LAYER2_RUN=$((LAYER2_RUN + 1))
-    if awk '/--sandbox/ { found = 1 } END { exit(found ? 0 : 1) }' "$WORK/${bin}-help.txt"; then
-      bad "${cli}: --help に --sandbox が現れた — sandbox_shape の none 宣言を見直すこと"
-    else
-      ok "${cli}: --help に --sandbox は無い（none 宣言の前提は今も成立）"
-    fi
+    none_help_report "$cli" "$(none_help_verdict "$WORK/${bin}-help.txt")" || true
   else
     skipped "${cli}: ${bin} が PATH に無いため none 宣言の前提を再確認していない"
   fi
@@ -1488,6 +1608,79 @@ for cli in claude-code copilot-cli; do
     bad "${cli} 取り込み（stub）: stderr の警告をヘルプとして読んだ（rc=${CAPTURE_RC}）— help_stream が stdout 以外になっている"
   fi
 done
+
+# shape=none の CLI の --help の形（Issue `#3134`）。実 CLI と同じ capture_help →
+# none_help_verdict → none_help_report を通す。copilot-1.0.117 は copilot 1.0.117 の
+# --help（stdout）からの抜粋、copilot-old は --sandbox を持たない旧版の形。値の表記つきの
+# 形は copilot の書式に合わせた仮の形で、値を取る版になったら赤になることを確かめる。
+# expect_none_help <stub 名> <cli> <stdout へ出す本文> <期待する判定語> <受理 yes/no> <説明>
+expect_none_help() {
+  local name="$1" cli="$2" body="$3" want="$4" want_accept="$5" desc="$6" got accept
+  printf '%b' "$body" > "$HELP_STUB_DIR/${name}.txt"
+  make_help_stub "$name" "$HELP_STUB_DIR/${name}.txt" - 0
+  capture_help "$cli" "$HELP_STUB_DIR/${name}.out" "$HELP_STUB_DIR/$name" --help
+  got="$(none_help_verdict "$HELP_STUB_DIR/${name}.out")"
+  # subshell で呼ぶ: none_help_report の ok / bad が PASS / FAIL を動かさないようにする
+  # （stub は受理・拒否が期待どおりかだけを 1 件として数える）。
+  if ( none_help_report "$cli" "$got" "${cli} 形の照合（stub ${name}）" ) >"$HELP_STUB_DIR/${name}.report" 2>&1; then
+    accept=yes
+  else
+    accept=no
+  fi
+  if [ "$got" = "$want" ] && [ "$accept" = "$want_accept" ]; then
+    ok "${cli} 形の照合（stub）: ${desc} → ${got}（受理 ${accept}）"
+  else
+    bad "${cli} 形の照合（stub）: ${desc} → 期待 ${want}（受理 ${want_accept}）/ 実際 ${got:-<空>}（受理 ${accept}）"
+  fi
+}
+COPILOT_OPTS_HEAD='Commands:\n  sandbox      Manage command sandboxing\n\nOptions:\n  -r, --resume [<value>]\n          Resume from a previous session\n'
+COPILOT_OPTS_TAIL='      --screen-reader\n          Enable screen reader optimizations\n'
+COPILOT_SANDBOX_BOOL="      --sandbox\n          Run this session's shell commands inside the OS-level\n          sandbox for this run only (does not change your saved\n          sandbox setting)\n"
+expect_none_help copilot-1.0.117 copilot-cli \
+  "${COPILOT_OPTS_HEAD}${COPILOT_SANDBOX_BOOL}${COPILOT_OPTS_TAIL}" boolean yes \
+  "copilot 1.0.117 の形（字下げした --sandbox 行・説明は次の行・sandbox サブコマンドあり）は受理"
+expect_none_help copilot-old copilot-cli \
+  "Options:\n  -r, --resume [<value>]\n          Resume from a previous session\n${COPILOT_OPTS_TAIL}" absent yes \
+  "--sandbox を持たない旧版の形も受理"
+expect_none_help copilot-sgr copilot-cli \
+  "${COPILOT_OPTS_HEAD}      \033[1m--sandbox\033[0m\n          Run in the OS-level sandbox\n${COPILOT_OPTS_TAIL}" boolean yes \
+  "宣言行に SGR が付いても色を外して照合する"
+expect_none_help copilot-valued copilot-cli \
+  "${COPILOT_OPTS_HEAD}      --sandbox <mode>\n          Run in the given sandbox mode\n${COPILOT_OPTS_TAIL}" valued no \
+  "--sandbox に値の表記（<mode>）が付いたら赤"
+expect_none_help copilot-optional copilot-cli \
+  "${COPILOT_OPTS_HEAD}      --sandbox [<mode>]\n          Run in the given sandbox mode\n${COPILOT_OPTS_TAIL}" valued no \
+  "--sandbox に省略可能な値（[<mode>]）が付いたら赤"
+expect_none_help copilot-values copilot-cli \
+  "${COPILOT_OPTS_HEAD}      --sandbox\n          Sandbox mode [possible values: on, off]\n${COPILOT_OPTS_TAIL}" valued no \
+  "--sandbox の説明ブロックに [possible values:] が現れたら赤"
+expect_none_help copilot-next-values copilot-cli \
+  "${COPILOT_OPTS_HEAD}${COPILOT_SANDBOX_BOOL}      --stream <mode>\n          Stream output [possible values: on, off]\n" boolean yes \
+  "次のオプションの [possible values:] は --sandbox の説明ブロックに数えない"
+expect_none_help copilot-equals copilot-cli \
+  "${COPILOT_OPTS_HEAD}      --sandbox=<mode>\n          Run in the given sandbox mode\n${COPILOT_OPTS_TAIL}" valued no \
+  "--sandbox に等号形の値（=<mode>）が付いたら赤"
+expect_none_help copilot-metavar copilot-cli \
+  "${COPILOT_OPTS_HEAD}      --sandbox MODE\n          Run in the given sandbox mode\n${COPILOT_OPTS_TAIL}" valued no \
+  "--sandbox に metavar 1 語（MODE）が付いたら赤"
+expect_none_help copilot-spaced-metavar copilot-cli \
+  "Options:\n  --sandbox  MODE                 Sandbox mode\n" valued no \
+  "空白 2 つ以上の後ろに大文字の metavar が続く形も赤"
+expect_none_help copilot-typed copilot-cli \
+  "Options:\n      --sandbox string   Sandbox mode\n      --stream {on,off}\n" valued no \
+  "--sandbox に型名の metavar（string）が付いた形（説明と同じ行）も赤"
+expect_none_help copilot-wrapped copilot-cli \
+  "Options:\n  -r, --resume [<value>]\n          Resume a session; when resumed\n          --sandbox is ignored\n" unanchored no \
+  "説明文の折り返しが字下げした行頭で --sandbox に触れるだけの回は宣言行に数えず赤"
+expect_none_help agy-style-boolean copilot-cli \
+  "Options:\n  --sandbox                       Run in a sandbox\n" boolean yes \
+  "説明と同じ行に空白 2 つ以上で並ぶ形（agy の書式）は boolean"
+expect_none_help copilot-mention copilot-cli \
+  "Options:\n  -r, --resume [<value>]\n          Resume a session started with --sandbox\n" unanchored no \
+  "宣言行が無く説明文で --sandbox に触れるだけの回は赤"
+expect_none_help claude-boolean claude-code \
+  "Options:\n  --sandbox                 Run in a sandbox\n" boolean no \
+  "claude-code は absent だけを宣言しているので boolean の --sandbox が現れたら赤"
 
 # 引数解析の stub は agy の引数解析だけを真似る（未定義フラグをまとめて名指しして rc=2。
 # 値を取るフラグは次の引数を消費する）。第 2 引数が 1 なら --sandbox も値を取る版になる。

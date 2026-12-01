@@ -137,8 +137,10 @@
 #     N の 4 指標は出さない。N に実測があれば従来どおり EFFORT_<N>_<key> を出す）
 #   EFFORT_<N>_change_class=docs-only|small|other（決定木の根の判定から導く）
 #   CHECKS=none|passed|failed|unavailable  CHECKS_REPORT=<報告へ貼る文言>
-#   REVIEW_THREADS_SOURCE=graphql|unavailable  REVIEW_THREADS=<総数>  REVIEW_THREADS_UNANSWERED=<件数>（後 2 つは graphql のとき。
-#     unavailable の回は rc 2 で止まり、ページ上限・cursor 空・hasNextPage 不明の回も SOURCE=unavailable + rc 2）
+#   PRECHECK_GITHUB_SOURCE=ccr-rest / PR_BASE_OID=<SHA> / PR_METADATA_SHA256=<タイトルと本文の SHA-256>（REST 経路）
+#   REVIEW_THREADS_SOURCE=graphql|ccr-rest|unavailable  REVIEW_THREADS=<総数>
+#     graphql: REVIEW_THREADS_UNANSWERED=<返信のない件数>。ccr-rest: REVIEW_THREADS_UNRESOLVED=<未解決件数>。
+#     取得・ページング・照合が成立しない回は SOURCE=unavailable + rc 2。
 #   REVIEW_THREAD=<id>\t<path>:<line>\t<起点の author>\t<current|outdated>\t<本文の先頭 60 字>（未返信ごとに繰り返し。
 #     id は GraphQL の PullRequestReviewThread ノード ID で、返信は addPullRequestReviewThreadReply へ渡す）
 #   PR_SNAPSHOT=unchanged|changed  PR_SNAPSHOT_DIFF=<差のあったフィールド名,…>（changed のとき）
@@ -176,8 +178,8 @@
 #      FRESH_STATUS=2 で RERUN_FULL_GATE が no でない回 /
 #      6b: mergeable が再計算中または未確定のまま決まらない（PRECHECK=undetermined、MERGE_COMMAND 無し））。
 #      判定できなかった項目を名指しし、復帰手段（何を直して再実行するか）を stderr へ出す。
-#      FRESH_STATUS=2 で RERUN_FULL_GATE が no でない回だけは MERGE_COMMAND も出す —
-#      記録の仕組みを持たないプロジェクトでは判定不能が常態で、止めるかどうかは skill 側の判断
+#      FRESH_STATUS=2 かつ RERUN_FULL_GATE が no 以外なら、CCR REST 経路は候補を出す前に rc 2 で停止する。
+#      GraphQL / file 入力ではこの場合も MERGE_COMMAND を出し、記録の仕組みが無い場合は skill 側で判断する。
 #
 # security-record（PR 作成前の単体入口。Issue `#2875`）:
 #   PR 番号も GitHub（gh）も使わず、`--body-file <パス>` の本文と `--base <ref>`（省略時は
@@ -514,6 +516,11 @@ gh_pr_view_or_die() { # <PR番号> <--json フィールド> → stdout に JSON
         rest_text="$(cat "$rest_err" 2>/dev/null || true)"; rm -f "$rest_err"
         die_env "PR #${pr} の取得で GraphQL が利用できず、REST API フォールバックも失敗しました（REST: ${rest_text:-不明} / GraphQL: ${text}）" "$(ff_gh_github_input_hint cleanup)"
       fi
+      if [[ "${3:-}" == initial ]] && ccr_rest_repository >/dev/null; then
+        ccr_rest_read precheck "$(ccr_rest_repository)" "$pr" \
+          || die_env "REST で PR #${pr} の precheck に必要な情報を取得できません" "$(ff_gh_github_input_hint precheck)"
+        return
+      fi
       die_env "gh で PR #${pr} を読めません（GraphQL 利用不可: ${text}）" "$(ff_gh_github_input_hint precheck)"
     fi
     case "$text" in
@@ -548,6 +555,35 @@ gh_pr_view_or_die() { # <PR番号> <--json フィールド> → stdout に JSON
 # GraphQL 403 時の REST API フォールバックと --github-input 案内
 # shellcheck source=lib/gh-rest-fallback.sh
 . "$self_dir/lib/gh-rest-fallback.sh" || { echo "gh-rest-fallback helper を読めません" >&2; exit 2; }
+
+ccr_rest_repository() {
+  [[ -z "${GH_REPO:-}" && ( -z "${GH_HOST:-}" || "$GH_HOST" == github.com ) ]] || return 1
+  ff_gh_resolve_repo "" "$PWD" || return 1
+  [[ -z "$_ff_gh_resolved_host" || "$_ff_gh_resolved_host" == github.com ]] || return 1
+  printf '%s\n' "$_ff_gh_resolved_repo"
+}
+
+ccr_rest_read() {
+  need_cmd python3 "Claude Code クラウドの REST 照合には Python 3 が必要です"
+  need_bundled lib/ccr-precheck.py
+  PYTHONUTF8=1 python3 "$self_dir/lib/ccr-precheck.py" "$@"
+}
+ccr_precheck_threads() {
+  local report total unresolved
+  if ! report="$(ccr_rest_read threads "$1" "$2")"; then
+    echo "REVIEW_THREADS_SOURCE=unavailable"
+    die_env "CCR REST でレビュースレッドを確認できません" "クラウドセッションから対象リポジトリを読めるか確かめる。取得できなければ GraphQL が使える環境へ引き継ぐ"
+  fi
+  total="$(jq -er '.total' <<<"$report")" || exit 2
+  unresolved="$(jq -er '.unresolved' <<<"$report")" || exit 2
+  [[ "${3:-}" == initial && "$unresolved" == 0 ]] && return 0
+  printf 'REVIEW_THREADS_SOURCE=ccr-rest\nREVIEW_THREADS=%s\nREVIEW_THREADS_UNRESOLVED=%s\n' "$total" "$unresolved"
+  if [[ "$unresolved" != 0 ]]; then
+    echo "PRECHECK=blocked"
+    die_stop "未解決のレビュースレッドが ${unresolved} 件あります" "すべてのスレッドを確認・解決して precheck を再実行する"
+  fi
+}
+
 q() { ff_merge_quote "$@"; }
 
 # Explicit file acquisition is separate from the unchanged gh calls below.
@@ -604,7 +640,7 @@ pr_snapshot() { # stdin: gh pr view の JSON → stdout: 正規化した JSON
     commits: [(.commits // [])[] | {oid, messageHeadline, messageBody}],
     files: ([(.files // [])[].path] | sort),
     has_checks: ((.statusCheckRollup // []) != [])
-  }'
+  } + (if .ffCcrRest == true then {baseRefOid} else {} end)'
 }
 
 # ── cleanup ────────────────────────────────────────────────────────────────────

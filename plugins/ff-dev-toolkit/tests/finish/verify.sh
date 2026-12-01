@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 空振り検出: GR4c は REST で確認したコメントを CCR が返さない入力、GR4d はゲート記録が存在しない入力、GR4e は check runs の取得上限を超える入力。すべて rc 2・候補コマンドなし、解決済みの GR4a は rc 0・候補ありを確認。
 # 空振り検出: Refs 継続報告・push 直後の head 待機・checks 無し鮮度赤案内（refs-effort-head-sync-cases.sh の RE1〜RE8 / HS1〜HS6 / SF1〜SF2 計 23 件、レビュー反映後対照 636/0。初回対照 627/0 にて単独変異 4 種［drop-refs-report 617/10、drop-refs-closed 626/1、drop-head-sync 625/2、drop-fresh-checks 626/1、現在は refs/head 関数を finish-precheck-refs-and-head.sh へ分離］は全件赤、SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 同じ Issue を参照する別の open PR の一覧出力（other-open-prs-cases.sh の OP0〜OP9 計 13 件、対照 612/0）。finish-precheck-other-open-prs.sh の単独変異 4 種（fail-as-none / drop-self-exclude / drop-fence-skip / drop-trunc-unverified）は全件赤（SURVIVED 0、2026-11-30 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
 # 空振り検出: 別 worktree 保持時の MERGE_COMMAND 1 コマンド化と /merge-cleanup 案内（Issue `#3025`、U6b/E1/E1a/E2/E4/E4c/E4d/M10/P1/P2/P3）。初回対照 583/0 での構文妥当な単独変異 6 種（keep-delete-branch-when-held 541/4、embed-bash-c-tail 539/6、drop-merge-cleanup-note 541/4、emit-note-on-protected 580/3、empty-e4-matrix 561/1 の red 5 件全 detected + benign-comment-control 583/0 の green-ok 1 件）に加え、レビュー反映後の対照 597/0 で追加 3 種（drop-skip-hooks-validation 596/1、drop-cleanup-lease-flag 594/3、drop-direct-lease-flag 596/1）も全 detected（計 9 種: detected 8 / green-ok 1 / SURVIVED 0 / FALSE-POSITIVE 0 / NOT-APPLIED 0、2026-11-26 macOS 実測、/bin/bash 3.2、全変異の bash 構文 rc 0）。
@@ -655,6 +656,30 @@ case "$1 $2" in
   "run list") echo '[]' ;;
   "api "*)
     path="$2"
+    if [ "$path" = --hostname ] && [ -n "${STUB_CCR_DIR:-}" ]; then
+      case "${!#}" in
+        */ccr/review_threads\?*)
+          if [ -f "$STUB_CCR_DIR/status-after-threads.json" ]; then
+            cp "$STUB_CCR_DIR/status-after-threads.json" "$STUB_CCR_DIR/status.json" || exit 1
+          fi
+          cat "$STUB_CCR_DIR/threads.json" || exit 1
+          if [ -f "$STUB_CCR_DIR/reopened.json" ]; then
+            mv "$STUB_CCR_DIR/reopened.json" "$STUB_CCR_DIR/threads.json" || exit 1
+          fi ;;
+        */check-suites\?*)        cat "$STUB_CCR_DIR/suites.json" ;;
+        */check-runs\?*)          cat "$STUB_CCR_DIR/checks.json" ;;
+        */status\?*)              cat "$STUB_CCR_DIR/status.json" ;;
+        */commits\?*)             cat "$STUB_CCR_DIR/commits.json" ;;
+        */files\?*)               echo '[[{"filename":"x.txt"}]]' ;;
+        */timeline\?*)            cat "$STUB_CCR_DIR/timeline.json" ;;
+        */comments\?*)            cat "$STUB_CCR_DIR/comments.json" ;;
+        */pulls/*)                 cat "$STUB_CCR_DIR/pr.json" ;;
+        repos/OWNER/REPO/issues/*) cat "$STUB_CCR_DIR/linked.json" ;;
+        repos/owner/repo)          echo '{"full_name":"owner/repo","html_url":"https://github.com/owner/repo"}' ;;
+        *) exit 1 ;;
+      esac
+      exit $?
+    fi
     case "$path" in
       graphql)
         if [ "${STUB_THREADS_DOWN:-0}" = "1" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
@@ -3301,6 +3326,108 @@ if [ "$RC" -eq 2 ] && has_text "$ERR" "--github-input" \
 else
   bad "GR4: precheck の GraphQL 403 時案内が不足（rc=${RC}）: ${ERR}"
 fi
+
+GR_CCR="$TMP/gr-ccr"
+mkdir "$GR_CCR"
+jq --arg issue "$REFN" '.state = "open" | .merged = false | .mergeable = true | .mergeable_state = "clean"
+    | .title = "fix: x" | .body = ("Closes #" + $issue) | .user = {login:"alice"}
+    | .base.repo.html_url = "https://github.com/owner/repo"
+    | .commits = 1 | .changed_files = 1 | .additions = 1 | .deletions = 0 | .review_comments = 1' \
+  "$GR_REST_PR" >"$GR_CCR/pr.json"
+jq -n --arg sha "$HEAD_OID" '[[{sha:$sha,commit:{message:"fix: x"}}]]' >"$GR_CCR/commits.json"
+jq -n --arg sha "$HEAD_OID" '[{sha:$sha,total_count:1,statuses:[{context:"Vercel",state:"success"}]}]' >"$GR_CCR/status.json"
+printf '%s\n' '[{"total_count":0,"check_runs":[]}]' >"$GR_CCR/checks.json"
+printf '%s\n' '{"total_count":1}' >"$GR_CCR/suites.json"
+printf '%s\n' '[[]]' >"$GR_CCR/timeline.json"
+printf '%s\n' '[[{"id":61}]]' >"$GR_CCR/comments.json"
+printf '%s\n' '[[{"comment_ids":[61],"resolved":true}]]' >"$GR_CCR/threads.json"
+printf '%s\n' '{"number":9,"state":"open","body":"- [x] 達成済み"}' >"$GR_CCR/issue.json"
+g -C "$GR_WORK" checkout -q -B 'feature/#7-x' "$HEAD_OID"
+(cd "$GR_WORK" && bash "$PLUGIN_ROOT/scripts/record-gate-head.sh" --gate tests/run-all.sh --status pass --mode full >/dev/null)
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 0 ] && has_line "$OUT" PRECHECK_GITHUB_SOURCE=ccr-rest \
+  && has_line "$OUT" "PR_BASE_OID=$BASE_OID" \
+  && grep -Eq '^PR_METADATA_SHA256=[a-f0-9]{64}$' <<<"$OUT" \
+  && has_line "$OUT" CHECKS=passed && has_line "$OUT" FRESH_STATUS=0 \
+  && has_line "$OUT" REVIEW_THREADS_UNRESOLVED=0 && has_line "$OUT" MERGE_COMMAND_BEGIN && has_line "$OUT" PRECHECK=ready; then
+  ok "GR4a: GraphQL 403 → REST precheck で解決済みスレッドと他のゲートを照合する"
+else
+  bad "GR4a: REST precheck が完走しません（rc=${RC}）: $OUT / $ERR"
+fi
+jq -n --argjson n "$REFN" '{number:$n,html_url:("https://github.com/owner/repo/issues/" + ($n|tostring))}' >"$GR_CCR/linked.json"
+jq -n --argjson n "$REFN" '[[{id:1,event:"connected",subject:{repository:{full_name:"owner/repo"},number:$n}}]]' >"$GR_CCR/timeline.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 0 ] && has_line "$OUT" "CLOSES=owner/repo#$REFN" && ! has_line "$OUT" AUTO_CLOSE_UNRELIABLE=1 && has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4h: 手動リンクの Issue URL を照合し既存の Closes 判定へ渡す"
+else
+  bad "GR4h: 手動リンクを照合できません（rc=${RC}）: $OUT / $ERR"
+fi
+printf '%s\n' '[[{"id":1,"event":"connected"}]]' >"$GR_CCR/timeline.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 2 ] && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4i: 手動リンクの対象が欠けたら判定不能"
+else
+  bad "GR4i: リンク対象欠損で停止しません（rc=${RC}）: $OUT / $ERR"
+fi
+printf '%s\n' '[[]]' >"$GR_CCR/timeline.json"
+FF_GATE_RECORD_FILE="$GR_CCR/missing-record" STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 2 ] && has_line "$OUT" FRESH_STATUS=2 && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4d: ゲート鮮度が確かめられない場合は候補を出さない"
+else
+  bad "GR4d: 未確認のゲート鮮度で停止しません（rc=${RC}）: $OUT / $ERR"
+fi
+printf '%s\n' '[[{"comment_ids":[61],"resolved":false}]]' >"$GR_CCR/reopened.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 1 ] && has_line "$OUT" REVIEW_THREADS_UNRESOLVED=1 && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4j: 確認中に再オープンされたスレッドで候補の表示直前に停止する"
+else
+  bad "GR4j: 再オープンを検出できません（rc=${RC}）: $OUT / $ERR"
+fi
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 1 ] && has_line "$OUT" REVIEW_THREADS_UNRESOLVED=1 && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4b: 未解決スレッドがある回はマージコマンドを出さない"
+else
+  bad "GR4b: 未解決スレッドの停止が成立しません（rc=${RC}）: $OUT / $ERR"
+fi
+printf '%s\n' '[[]]' >"$GR_CCR/threads.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 2 ] && has_text "$ERR" "レビューコメントが一致しません" && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4c: CCR が返さなかったレビューコメントがあれば判定不能で止める"
+else
+  bad "GR4c: 不完全な応答で判定不能になりません（rc=${RC}）: $OUT / $ERR"
+fi
+jq '.review_comments = 0' "$GR_CCR/pr.json" >"$GR_CCR/no-comments.json"
+mv "$GR_CCR/no-comments.json" "$GR_CCR/pr.json"
+printf '%s\n' '[[]]' >"$GR_CCR/comments.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 0 ] && has_line "$OUT" REVIEW_THREADS=0 && has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4f: PR・REST・CCR がすべて 0 件なら候補を出す"
+else
+  bad "GR4f: 照合済みの空一覧を処理できません（rc=${RC}）: $OUT / $ERR"
+fi
+jq '.[0].statuses[0].state = "failure"' "$GR_CCR/status.json" >"$GR_CCR/status-after-threads.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" STUB_ISSUE_GRAPHQL_403=1 \
+  STUB_REST_ISSUE_JSON="$GR_CCR/issue.json" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 1 ] && has_text "$ERR" "checks が変わりました" && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4g: スレッド確認中に成功から失敗へ変わった check で停止する"
+else
+  bad "GR4g: checks の再照合で停止しません（rc=${RC}）: $OUT / $ERR"
+fi
+printf '%s\n' '{"total_count":1001}' >"$GR_CCR/suites.json"
+STUB_GRAPHQL_403=1 STUB_CCR_DIR="$GR_CCR" run_finish "$GR_WORK" precheck "$PRN"
+if [ "$RC" -eq 2 ] && has_text "$ERR" "全 check suites" && ! has_line "$OUT" MERGE_COMMAND_BEGIN; then
+  ok "GR4e: GitHub が check runs を打ち切る件数なら候補を出さない"
+else
+  bad "GR4e: checks の取得上限で停止しません（rc=${RC}）: $OUT / $ERR"
+fi
+g -C "$GR_WORK" checkout -q develop
 
 # ff_precheck_fetch_issue_body の GraphQL 403 → REST フォールバック（precheck の PR 取得は通して Issue 取得だけ 403）
 GR_REST_ISSUE="$TMP/gr-rest-issue.json"

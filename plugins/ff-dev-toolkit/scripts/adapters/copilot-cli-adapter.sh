@@ -69,9 +69,17 @@ echo "   Task type: ${TASK_TYPE:-review}" >&2
 echo "   Timeout: ${TIMEOUT}s" >&2
 
 # Copilot CLI: -p for prompt, --silent suppresses stats
-# Copilot has no --sandbox profile, but permission denies are machine-enforced and
-# override allows. Read-only tasks therefore remove both file-write and shell
-# tools, and temp-dir access, so the prompt's no-write contract is not advisory.
+# Permission denies are machine-enforced and override allows. Read-only tasks
+# therefore remove both file-write and shell tools, and temp-dir access, so the
+# prompt's no-write contract is not advisory.
+# Copilot CLI lists a boolean --sandbox in --help from 1.0.115 (OS-level sandbox for
+# this run's shell commands). This adapter deliberately does not pass it: older CLIs
+# accept the flag without listing it, and 1.0.80 / 1.0.92 print "requires the sandbox
+# feature, available in experimental mode ... Ignoring for this session" and run
+# unsandboxed, so it cannot be a boundary across versions. Read-only tasks already
+# deny the shell tool outright (the permission check just below).
+# tests/adapter-sandbox-contract pins this (sandbox_shape=none,
+# none_help_forms="absent boolean"); pass it only together with updating that contract.
 COPILOT_PERMISSION_ARGS=()
 if [[ "${TASK_TYPE:-review}" != "implement" || "${INLINE_OUTPUT:-false}" == "true" ]]; then
   # Check the installed CLI's permission contract without a model or credentials.
