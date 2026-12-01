@@ -20,6 +20,7 @@ TOKENS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache
 METRICS = ("duration_ms", "duration_api_ms", "num_turns", "cost_estimate_usd") + TOKENS
 STATES = {"running", "success", "cli_error", "invalid_result", "timeout", "interrupted", "launch_error"}
 DEFAULT_STORE = Path.home() / ".local/state/ff-dev-toolkit/claude-measurement"
+CLI_VERSION_PATTERN = r"[0-9]+[.][0-9]+[.][0-9]+ [(]Claude Code[)]"
 
 
 class MeasurementError(Exception):
@@ -38,6 +39,13 @@ def positive(value):
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be positive")
+    return parsed
+
+
+def planned_seconds(value):
+    parsed = number(float(value))
+    if not parsed:
+        raise argparse.ArgumentTypeError("expected finite positive seconds")
     return parsed
 
 
@@ -179,7 +187,7 @@ def run(args):
     try:
         probe = subprocess.run([args.claude, "--version"], capture_output=True, timeout=15, check=True)
         version = probe.stdout.decode("utf-8").strip()
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+ \(Claude Code\)", version):
+        if not re.fullmatch(CLI_VERSION_PATTERN, version):
             version = None
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         version = None
@@ -259,26 +267,44 @@ def union_seconds(intervals):
     return total
 
 
+def issue_runs(store, repo, issues):
+    by_issue = {issue: [] for issue in issues}
+    try:
+        directories = sorted(store.iterdir())
+    except FileNotFoundError:
+        return by_issue
+    except OSError as error:
+        raise MeasurementError("cannot read measurement store (" + type(error).__name__ + ")") from None
+    for directory in directories:
+        # Unknown entries must not disappear from an apparently complete report.
+        if not directory.is_dir():
+            raise MeasurementError("unexpected store entry (expected run UUID directory)")
+        data = load_record(directory)
+        if data["repo"] != repo or data["issue"] not in by_issue:
+            continue
+        links = set()
+        for link in directory.glob("link-*.json"):
+            try:
+                links.add(artifact_url(json.loads(link.read_text(encoding="utf-8"))["url"], repo))
+            except (OSError, ValueError, KeyError, TypeError, MeasurementError):
+                raise MeasurementError("run=" + data["run_id"] + " invalid artifact link") from None
+        by_issue[data["issue"]].append((data, links))
+    return by_issue
+
+
+def finished_intervals(records):
+    return [(r["start_epoch"], r["end_epoch"]) for r in records if r["end_epoch"] is not None]
+
+
+def print_json(data):
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True))
+
+
 def report(args):
-    records = []
-    links = set()
-    if args.store.exists():
-        if not args.store.is_dir():
-            raise MeasurementError("store is not a directory")
-        for directory in sorted(args.store.iterdir()):
-            # Unknown entries must not disappear from an apparently complete report.
-            if not directory.is_dir():
-                raise MeasurementError("unexpected store entry (expected run UUID directory)")
-            data = load_record(directory)
-            if data["repo"] != args.repo or data["issue"] != args.issue:
-                continue
-            records.append(data)
-            for link in directory.glob("link-*.json"):
-                try:
-                    links.add(artifact_url(json.loads(link.read_text(encoding="utf-8"))["url"], args.repo))
-                except (OSError, ValueError, KeyError, TypeError, MeasurementError):
-                    raise MeasurementError("run=" + data["run_id"] + " invalid artifact link") from None
-    intervals = [(r["start_epoch"], r["end_epoch"]) for r in records if r["end_epoch"] is not None]
+    runs = issue_runs(args.store, args.repo, [args.issue])[args.issue]
+    records = [record for record, _ in runs]
+    links = {url for _, urls in runs for url in urls}
+    intervals = finished_intervals(records)
     union = union_seconds(intervals)
     elapsed = max(r for _, r in intervals) - min(l for l, _ in intervals) if intervals else None
     complete = bool(records) and len(intervals) == len(records)
@@ -301,7 +327,79 @@ def report(args):
                    metrics=metrics, artifacts=sorted(links),
                    human_intervention_seconds=None, ai_active_seconds=None, wait_seconds=None,
                    billed_cost_usd=None)
-    print(json.dumps(summary, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True))
+    print_json(summary)
+    return 0
+
+
+def measurement_setup(record):
+    version = record.get("cli_version")
+    mode = record.get("safe_mode")
+    models = sorted(set(record["models"]))
+    if not version or not re.fullmatch(CLI_VERSION_PATTERN, version):
+        return None
+    if type(mode) is not bool or not models:
+        return None
+    return dict(cli_version=version, safe_mode=mode, models=models)
+
+
+def effort_sample(repo, issue, runs):
+    records = [record for record, _ in runs]
+    intervals = finished_intervals(records)
+    setups = [measurement_setup(record) for record in records]
+    known_setups = [setup for setup in setups if setup is not None]
+    reasons = []
+    if not runs:
+        reasons.append("no_records")
+    if any(r["state"] != "success" for r in records):
+        reasons.append("non_successful_runs")
+    if len(intervals) != len(runs):
+        reasons.append("missing_intervals")
+    if any(not links for _, links in runs):
+        reasons.append("missing_artifact_links")
+    if len(known_setups) != len(runs):
+        reasons.append("missing_setup")
+    mixed_setups = bool(known_setups) and any(setup != known_setups[0] for setup in known_setups)
+    if mixed_setups:
+        reasons.append("mixed_setups")
+    setup = known_setups[0] if known_setups and len(known_setups) == len(runs) and not mixed_setups else None
+    return dict(issue=issue, issue_url=f"https://github.com/{repo}/issues/{issue}", runs=len(runs),
+                artifacts=sorted({url for _, links in runs for url in links}),
+                setup=setup,
+                cli_interval_union_seconds=None if reasons else union_seconds(intervals),
+                unavailable_reasons=reasons)
+
+
+def effort(args):
+    candidates = list(dict.fromkeys(args.candidate))
+    issues = candidates if args.issue is None else candidates + [args.issue]
+    runs = issue_runs(args.store, args.repo, issues) if issues else {}
+    samples = [effort_sample(args.repo, issue, runs[issue]) for issue in candidates]
+    usable = [sample for sample in samples if not sample["unavailable_reasons"]]
+    comparable = bool(usable) and all(sample["setup"] == usable[0]["setup"] for sample in usable)
+    seconds = [sample["cli_interval_union_seconds"] for sample in usable]
+    reference_status = "no_usable_candidates"
+    if usable:
+        reference_status = "mixed_setups"
+        if comparable:
+            reference_status = "single_sample" if len(usable) == 1 else "observed_range"
+    summary = dict(repo=args.repo, condition=args.condition,
+                   metric="cli_interval_union_seconds", candidate_count=len(candidates),
+                   usable_count=len(usable), reference_status=reference_status, candidates=samples,
+                   observed_range_seconds=[min(seconds), max(seconds)]
+                   if reference_status == "observed_range" else None, comparison=None)
+    if args.issue is not None:
+        target = effort_sample(args.repo, args.issue, runs[args.issue])
+        reasons = target["unavailable_reasons"].copy()
+        if candidates:
+            if not comparable:
+                reasons.append("no_comparable_reference")
+            elif target["setup"] is not None and target["setup"] != usable[0]["setup"]:
+                reasons.append("reference_setup_mismatch")
+        actual = target["cli_interval_union_seconds"]
+        summary["comparison"] = dict(target=target, planned_seconds=args.planned_seconds,
+                                     delta_seconds=None if reasons else actual - args.planned_seconds,
+                                     unavailable_reasons=reasons)
+    print_json(summary)
     return 0
 
 
@@ -316,11 +414,12 @@ def link(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("run", "report", "link"):
+    for name in ("run", "report", "link", "effort"):
         cmd = commands.add_parser(name)
         cmd.add_argument("--store", type=Path, default=DEFAULT_STORE)
-        if name in ("run", "report"):
+        if name in ("run", "report", "effort"):
             cmd.add_argument("--repo", type=repo_name, required=True)
+        if name in ("run", "report"):
             cmd.add_argument("--issue", type=positive, required=True)
         if name == "run":
             cmd.add_argument("--claude", default="claude")
@@ -331,14 +430,27 @@ def main():
         if name == "link":
             cmd.add_argument("--run", required=True)
             cmd.add_argument("--url", required=True)
+        if name == "effort":
+            cmd.add_argument("--condition", type=str.strip, required=True,
+                             help="why the selected issue tasks have comparable scope and execution settings")
+            cmd.add_argument("--candidate", type=positive, action="append", default=[])
+            cmd.add_argument("--issue", type=positive, help="target issue for a planned vs observed comparison")
+            cmd.add_argument("--planned-seconds", type=planned_seconds)
     args = parser.parse_args()
+    if args.command == "effort":
+        if not args.condition:
+            parser.error("--condition must describe the comparison scope")
+        if (args.issue is None) != (args.planned_seconds is None):
+            parser.error("--issue and --planned-seconds must be provided together")
+        if args.issue in args.candidate:
+            parser.error("the target issue cannot be one of its own candidates")
     previous_term = None
     try:
         if args.command == "run" and os.name != "posix":
             raise MeasurementError("run requires POSIX process groups (macOS/Linux)")
         if args.command == "run":
             previous_term = signal.signal(signal.SIGTERM, interrupt_run)
-        return {"run": run, "report": report, "link": link}[args.command](args)
+        return {"run": run, "report": report, "link": link, "effort": effort}[args.command](args)
     except MeasurementError as error:
         print("measurement failed: " + str(error), file=sys.stderr)
         return 2

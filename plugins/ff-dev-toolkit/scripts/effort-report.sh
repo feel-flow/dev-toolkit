@@ -46,7 +46,10 @@
 # effort_instruction_bytes / effort_review_rounds / effort_gate_minutes / effort_change_class を
 # 変更クラス別に集計する。4 指標とも供給源は配線済みで、該当クラスに実測が無いものは
 # `(unmeasured)` を出し 0 と区別する（`(unavailable)` は出さない — 出たら供給源の配線が
-# 外れている）。
+# 外れている）。review_rounds_* は effort_review_rounds（巡回上限の記録）だけを読む。
+# 実施した巡は別系列 review_rounds_reported_* で、effort_review_rounds_reported だけを読む。
+# そのキーが無いブロックは review_rounds_reported_absent に数え、未計測にも中央値にも入れない
+# （hook の値を写して埋めない。既存 Issue の review_rounds_* の読み方は変えない）。
 #
 # 変更クラスの境界は 2026-11-05 に変わった。それ以降の effort_change_class は決定木の根の判定から
 # 導くので、契約 path の .md は other になる。それ以前の値は .md だけなら docs-only と記録しており、
@@ -58,7 +61,11 @@
 # --issue-metrics N は Issue 本文ではなく、hook / ゲートが書くリポジトリ外の記録
 # （${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/metrics/ の wallclock.tsv /
 # instruction-bytes.tsv / gate.tsv）と、レビュー巡回カウンタの記録（`<git common dir>/ff-review-rounds/`。
-# 書き手は tests/lib/review-round-counter.sh）から 1 Issue 分の実測を読む（/close-issue の書き戻し元）。
+# 書き手は tests/lib/review-round-counter.sh）と、実施した巡の記録
+# （`<git common dir>/ff-review-conducted/`。書き手は scripts/record-conducted-review.sh）から
+# 1 Issue 分の実測を読む（/close-issue の書き戻し元）。review_rounds は上限の記録だけ。
+# review_rounds_reported は、読める実施記録が 1 つでもあるときだけ、上限側と実施側の
+# 異なる HEAD の和集合。実施記録が無い・どちらかの記録が壊れていれば (unmeasured)（0 にしない）。
 # metrics/ の記録置き場はリポジトリ横断で共有されるので、--repo-dir（既定はカレントのリポジトリ）の
 # repo 列の行だけを採る。巡回カウンタの記録は git common dir 配下でリポジトリ固有なので、置き場の
 # パスそのものが絞り込みになる（鍵はブランチ名。Issue 番号は読み手がブランチを引くときにだけ使う）。
@@ -496,7 +503,7 @@ metrics_issue_report() { # <issue> <metrics_dir> <repo_dir>
   printf 'metrics_dir=%s\n' "$dir"
   printf 'repo=%s\n' "${repo:-(unresolved)}"
   if [ -z "$repo" ] || [ -z "$now" ]; then
-    printf 'wallclock_source=(unmeasured)\nwallclock_start=(unmeasured)\nwallclock_end=(unmeasured)\nwallclock_actual_h=(unmeasured)\ninstruction_bytes=(unmeasured)\nreview_rounds=(unmeasured)\ngate_runs=(unmeasured)\ngate_minutes=(unmeasured)\n'
+    printf 'wallclock_source=(unmeasured)\nwallclock_start=(unmeasured)\nwallclock_end=(unmeasured)\nwallclock_actual_h=(unmeasured)\ninstruction_bytes=(unmeasured)\nreview_rounds=(unmeasured)\nreview_rounds_reported=(unmeasured)\ngate_runs=(unmeasured)\ngate_minutes=(unmeasured)\n'
     return 0
   fi
   local wc_src="/dev/null"
@@ -560,6 +567,7 @@ metrics_issue_report() { # <issue> <metrics_dir> <repo_dir>
     printf 'instruction_bytes=(unmeasured)\n'
   fi
   metrics_review_rounds "$issue" "$repo_dir" "$wc_src" "$repo"
+  metrics_review_rounds_reported "$issue" "$repo_dir" "$wc_src" "$repo"
   metrics_gate_minutes "$issue" "$dir" "$repo"
   return 0
 }
@@ -576,6 +584,41 @@ metrics_issue_branches() { # <issue> <repo_dir> <wc_src> <repo>
     from_git="$(metrics_refs_of_issue "$dir" "$issue")" || from_git=""
   fi
   printf '%s\n%s\n' "$from_wc" "$from_git" | awk 'NF && !seen[$0]++'
+  return 0
+}
+
+# その Issue の巡回記録の候補パス（存在しない鍵のパスも含む。読み手は無いファイルを欠測として飛ばす）。
+# ブランチ名から引いた鍵と、置き場の走査（`<type><n>-…*.tsv`）の和。同じパスは 1 回。
+metrics_issue_round_files() { # <store_dir> <issue> <repo_dir> <wc_src> <repo>
+  local store="$1" issue="$2" dir="$3" wc_src="$4" repo="$5" br key
+  {
+    while IFS= read -r br; do
+      [ -n "$br" ] || continue
+      key="$(rr_sanitize "$br")"
+      [ -n "$key" ] && printf '%s\n' "$store/$key.tsv"
+    done <<EOB
+$(metrics_issue_branches "$issue" "$dir" "$wc_src" "$repo")
+EOB
+    [ -d "$store" ] && find "$store" -maxdepth 1 -type f -name '*.tsv' 2>/dev/null \
+      | awk -v n="$issue" -F/ '$NF ~ ("^[A-Za-z_]+(issue[-_])?" n "-.*\\.tsv$")'
+  } | LC_ALL=C awk 'NF && !seen[$0]++' || true
+  return 0
+}
+
+# 実施した巡の候補パス（通常ファイルに加えて symlink・ディレクトリ等の非通常ファイルも拾い fail-closed で検証する）。
+metrics_issue_reported_round_files() { # <store_dir> <issue> <repo_dir> <wc_src> <repo>
+  local store="$1" issue="$2" dir="$3" wc_src="$4" repo="$5" br key
+  {
+    while IFS= read -r br; do
+      [ -n "$br" ] || continue
+      key="$(rr_sanitize "$br")"
+      [ -n "$key" ] && printf '%s\n' "$store/$key.tsv"
+    done <<EOB
+$(metrics_issue_branches "$issue" "$dir" "$wc_src" "$repo")
+EOB
+    [ -d "$store" ] && find "$store" -mindepth 1 -maxdepth 1 -name '*.tsv' 2>/dev/null \
+      | LC_ALL=C awk -v n="$issue" -F/ '$NF ~ ("^[A-Za-z_]+(issue[-_])?" n "-.*\\.tsv$")'
+  } | LC_ALL=C awk 'NF && !seen[$0]++' || true
   return 0
 }
 
@@ -615,20 +658,109 @@ metrics_review_rounds() { # <issue> <repo_dir> <wc_src> <repo>
       broken=1
     fi
   done <<EOF
-$({
-    while IFS= read -r br; do
-      [ -n "$br" ] || continue
-      key="$(rr_sanitize "$br")"
-      [ -n "$key" ] && printf '%s\n' "$store/$key.tsv"
-    done <<EOB
-$(metrics_issue_branches "$issue" "$dir" "$wc_src" "$repo")
-EOB
-    [ -d "$store" ] && find "$store" -maxdepth 1 -type f -name '*.tsv' 2>/dev/null \
-      | awk -v n="$issue" -F/ '$NF ~ ("^[A-Za-z_]+(issue[-_])?" n "-.*\\.tsv$")'
-  } | awk 'NF && !seen[$0]++')
+$(metrics_issue_round_files "$store" "$issue" "$dir" "$wc_src" "$repo")
 EOF
   if [ "$hit" -eq 1 ] && [ "$broken" -eq 0 ]; then printf 'review_rounds=%d\n' "$total"
   else printf 'review_rounds=(unmeasured)\n'; fi
+  return 0
+}
+
+# 実施した巡: 読める ff-review-conducted が 1 つでもあるときだけ、上限側の HEAD と実施側の HEAD の
+# 和集合（ファイルをまたいで同じ HEAD は 1 巡）。実施記録が無いときは、上限側に記録があっても
+# (unmeasured)（hook の値を写さない）。候補のうち存在するファイルが 1 つでも壊れていれば
+# (unmeasured)（読めた分だけの和を出さない）。0 は、読める実施記録があり HEAD が 0 件のときだけ。
+metrics_review_rounds_reported() { # <issue> <repo_dir> <wc_src> <repo>
+  local issue="$1" dir="$2" wc_src="$3" repo="$4" rcd_lib root store cstore f base br br_issue br_key excluded_keys=$'\n' blob="" saw=0 broken=0
+  rcd_lib="$(dirname "${BASH_SOURCE[0]}")/lib/review-conducted.sh"
+  if [ ! -r "$rcd_lib" ] || [ "$(type -t rr_read 2>/dev/null)" != "function" ] \
+    || [ "$(type -t rr_sanitize 2>/dev/null)" != "function" ]; then
+    printf 'review_rounds_reported=(unmeasured)\n'
+    return 0
+  fi
+  # shellcheck source=lib/review-conducted.sh
+  if ! . "$rcd_lib" 2>/dev/null || [ "$(type -t rcd_read 2>/dev/null)" != "function" ]; then
+    printf 'review_rounds_reported=(unmeasured)\n'
+    return 0
+  fi
+  root="$(cd "$repo" 2>/dev/null && pwd -P 2>/dev/null)" || root=""
+  if [ -z "$root" ]; then
+    printf 'review_rounds_reported=(unmeasured)\n'
+    return 0
+  fi
+  store="${root%/}/ff-review-rounds"
+  cstore="${root%/}/ff-review-conducted"
+  if [ -L "$cstore" ] || [ -L "$store" ]; then
+    printf 'review_rounds_reported=(unmeasured)\n'
+    return 0
+  fi
+  # 現存ローカルブランチのうち対象 Issue に帰属しないもの（例: fix/404-page）の鍵を除外集合へ入れておく。
+  if command -v git >/dev/null 2>&1 && [ "$(type -t rcd_branch_issue 2>/dev/null)" = "function" ]; then
+    while IFS= read -r br; do
+      [ -n "$br" ] || continue
+      br_issue="$(rcd_branch_issue "$br" 2>/dev/null)" || br_issue=""
+      if [ -z "$br_issue" ] || [ "$br_issue" != "$issue" ]; then
+        br_key="$(rr_sanitize "$br")"
+        [ -n "$br_key" ] && excluded_keys="${excluded_keys}${br_key}.tsv"$'\n'
+      fi
+    done <<EOB
+$(git -C "$dir" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)
+EOB
+  fi
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -L "$f" ]; then
+      broken=1
+      continue
+    fi
+    [ -e "$f" ] || continue
+    if [ ! -f "$f" ]; then
+      broken=1
+      continue
+    fi
+    if rcd_read "$f"; then
+      # 記録時に確定した Issue 番号（# issue=<n|->）があれば、対象 Issue と一致するファイルだけを採る
+      # （fix/404-page のような番号なしブランチの記録を Issue 404 へ誤計上しない）。
+      if [ -n "$RCD_ISSUE" ] && [ "$RCD_ISSUE" != "$issue" ]; then
+        base="${f##*/}"
+        excluded_keys="${excluded_keys}${base}"$'\n'
+        continue
+      fi
+      saw=1
+      blob="${blob}${RCD_HEADS}"$'\n'
+    else
+      broken=1
+    fi
+  done <<EOF
+$(metrics_issue_reported_round_files "$cstore" "$issue" "$dir" "$wc_src" "$repo")
+EOF
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    base="${f##*/}"
+    case "$excluded_keys" in
+      *$'\n'"${base}"$'\n'*) continue ;;
+    esac
+    if [ -L "$f" ]; then
+      broken=1
+      continue
+    fi
+    [ -e "$f" ] || continue
+    if [ ! -f "$f" ]; then
+      broken=1
+      continue
+    fi
+    if rr_read "$f"; then
+      blob="${blob}${RR_HEADS}"$'\n'
+    else
+      broken=1
+    fi
+  done <<EOF
+$(metrics_issue_reported_round_files "$store" "$issue" "$dir" "$wc_src" "$repo")
+EOF
+  if [ "$saw" -eq 1 ] && [ "$broken" -eq 0 ]; then
+    printf 'review_rounds_reported=%s\n' "$(printf '%s\n' "$blob" | LC_ALL=C awk 'NF && !seen[$0]++ { n++ } END { print n + 0 }')"
+  else
+    printf 'review_rounds_reported=(unmeasured)\n'
+  fi
   return 0
 }
 
@@ -973,6 +1105,7 @@ FNR == NR { if ($0 != "") { order[++total] = $0 + 0 } ; next }
   else if (key == "effort_wallclock_actual")  { if (num in wc_raw) sp_dup[num] = 1; wc_raw[num] = val }
   else if (key == "effort_instruction_bytes") { if (num in ib_raw) sp_dup[num] = 1; ib_raw[num] = val }
   else if (key == "effort_review_rounds")     { if (num in rr_raw) sp_dup[num] = 1; rr_raw[num] = val }
+  else if (key == "effort_review_rounds_reported") { if (num in rrr_raw) rrr_dup[num] = 1; rrr_raw[num] = val }
   else if (key == "effort_gate_minutes")      { if (num in gm_raw) sp_dup[num] = 1; gm_raw[num] = val }
   else if (key == "effort_change_class")      { if (num in cc_raw) sp_dup[num] = 1; cc_raw[num] = val }
 }
@@ -990,6 +1123,7 @@ END {
   unit_mismatch = 0; mismatch_kv = ""; mismatch_txt = ""
   wc_unmeasured = 0; wc_malformed = 0; ib_unmeasured = 0; ib_malformed = 0
   rr_unmeasured = 0; rr_malformed = 0; gm_unmeasured = 0; gm_malformed = 0
+  rrr_unmeasured = 0; rrr_malformed = 0; rrr_absent = 0
   population = 0; suspect_n = 0; suspect_kv = ""; suspect_txt = ""
   hp_total = 0; ap_total = 0; aa_total = 0
   pa_total = 0; pa_issues = 0; pa_bad_n = 0; pa_bad_kv = ""; pa_bad_txt = ""
@@ -1047,6 +1181,15 @@ END {
       else if (rv ~ /^[0-9]+$/) { sp_add("rr", "all", rv + 0); if (cls != "") sp_add("rr", cls, rv + 0) }
       else { rr_malformed++ }
     }
+    # 実施した巡は hook の巡回数とは別の母集団。キーが無いブロックは未計測にせず absent。
+    # 空値は未計測（キーは書いたが値が無い）。新キーの重複は新系列だけに閉じ、既存の速度指標へ波及させない。
+    if (n in rrr_raw) {
+      rv = trim(rrr_raw[n])
+      if (rrr_dup[n]) { rrr_malformed++ }
+      else if (rv == "(unmeasured)" || rv == "(未記入)" || rv == "") { rrr_unmeasured++ }
+      else if (rv ~ /^[0-9]+$/) { sp_add("rrr", "all", rv + 0); if (cls != "") sp_add("rrr", cls, rv + 0) }
+      else { rrr_malformed++ }
+    } else { rrr_absent++ }
     if (n in gm_raw) {
       gv = trim(gm_raw[n])
       if (sp_dup[n]) { gm_malformed++ }
@@ -1162,6 +1305,9 @@ END {
     printf "instruction_bytes_malformed=%d\n", ib_malformed
     printf "review_rounds_unmeasured=%d\n", rr_unmeasured
     printf "review_rounds_malformed=%d\n", rr_malformed
+    printf "review_rounds_reported_unmeasured=%d\n", rrr_unmeasured
+    printf "review_rounds_reported_malformed=%d\n", rrr_malformed
+    printf "review_rounds_reported_absent=%d\n", rrr_absent
     printf "gate_minutes_unmeasured=%d\n", gm_unmeasured
     printf "gate_minutes_malformed=%d\n", gm_malformed
     split("docs_only small other all", classes, " ")
@@ -1170,11 +1316,13 @@ END {
       printf "wallclock_population_%s=%d\n", c, sp_n["wc", c] + 0
       printf "instruction_bytes_population_%s=%d\n", c, sp_n["ib", c] + 0
       printf "review_rounds_population_%s=%d\n", c, sp_n["rr", c] + 0
+      printf "review_rounds_reported_population_%s=%d\n", c, sp_n["rrr", c] + 0
       printf "gate_minutes_population_%s=%d\n", c, sp_n["gm", c] + 0
       printf "wallclock_median_h_%s=%s\n", c, class_stat("wc", c, "median", "%.1f")
       printf "wallclock_p75_h_%s=%s\n", c, class_stat("wc", c, "p75", "%.1f")
       printf "instruction_bytes_median_%s=%s\n", c, class_stat("ib", c, "median", "%.0f")
       printf "review_rounds_median_%s=%s\n", c, class_stat("rr", c, "median", "%.1f")
+      printf "review_rounds_reported_median_%s=%s\n", c, class_stat("rrr", c, "median", "%.1f")
       printf "gate_minutes_median_%s=%s\n", c, class_stat("gm", c, "median", "%.0f")
     }
     exit 0
@@ -1237,6 +1385,11 @@ END {
       sp_n["ib", c] + 0, class_stat("ib", c, "median", "%.0f"),
       sp_n["rr", c] + 0, class_stat("rr", c, "median", "%.1f"),
       sp_n["gm", c] + 0, class_stat("gm", c, "median", "%.0f")
+  }
+  printf "実施した巡 未計測 %d 件 / 書式不正 %d 件 / キーなし %d 件（hook のレビュー巡回とは別。キーが無い既存 Issue は未計測に数えない）\n", rrr_unmeasured, rrr_malformed, rrr_absent
+  for (ci = 1; ci <= 4; ci++) {
+    c = classes[ci]
+    printf "%-10s 実施した巡 n=%d 中央値 %s\n", c, sp_n["rrr", c] + 0, class_stat("rrr", c, "median", "%.1f")
   }
 }
 ' "$NUMBERS" "$FLAT"

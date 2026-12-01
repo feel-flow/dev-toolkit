@@ -6,11 +6,11 @@
 
 - **AI 実績は観測事実つきで申告する**。人時換算そのものは AI の判断だが、根拠となる観測可能な事実（`gh pr view "$PR_NUMBER" --json additions,deletions,commits,reviews` の差分行数・コミット数・レビュー往復回数・品質ゲートの実行回数）を必ず併記する。事実を伴わない数字は報告として不完全に扱う — 検証できない数字は KPI の母集団を汚す
 - **単位はブロックの宣言に従う**。`- effort_unit: h` 行のあるブロックは `N.Nh`（小数第 1 位まで、最小 1.0h。bundle の内訳は下の例外に従う）、宣言の無い旧ブロックは起票時と同じ `N.Nd`（1d = 8h）で書く。宣言と食い違う単位で書くと集計器が `excluded_unit_mismatch` として母集団から外す
-- **hook の実測を自己申告値と並記する**（`effort_ai_actual` を置き換えない）。値は `finish.sh precheck` の `EFFORT_<Issue番号>_*` 行（`scripts/effort-report.sh --issue-metrics <Issue番号>` の読み出し。記録は `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/metrics/` から作業中のリポジトリの行だけを読む）: `wallclock_actual_h` を `effort_wallclock_actual: N.Nh`（ブランチ作成からこの書き戻し時点 = マージ直前まで）、`instruction_bytes` を `effort_instruction_bytes: N`、`review_rounds` を `effort_review_rounds: N`（レビュー巡回カウンタの記録から、その Issue のブランチで起動したレビューの異なる HEAD の個数 = 巡）、`gate_minutes` を `effort_gate_minutes: N`（`tests/run-all.sh` が終了時に記録したうち、正規ゲート起動 `mode=fast` / `full` / `changed` の所要秒だけを合算して分にしたもの。`mode=explicit` 等の明示引数実行は合算しない。回数は `gate_runs`）、`change_class` を `effort_change_class:`（`docs-only` / `small` / `other`）として書く。記録置き場が無い・読めない・hook を `FF_DEV_TOOLKIT_SKIP=effort-metrics` で止めている等で値が `(unmeasured)` のときは、そのまま `(unmeasured)` と書く（0 と書かない・マージは止めない）。この 5 行は Issue 単位の累積値なので、1 Issue に複数 PR でも加算せず最新の値で置き換える
+- **hook の実測を自己申告値と並記する**（`effort_ai_actual` を置き換えない）。値は `finish.sh precheck` の `EFFORT_<Issue番号>_*` 行（`scripts/effort-report.sh --issue-metrics <Issue番号>` の読み出し。記録は `${FF_DEV_TOOLKIT_STATE_DIR:-$HOME/.config/ff-dev-toolkit}/metrics/` から作業中のリポジトリの行だけを読む）: `wallclock_actual_h` を `effort_wallclock_actual: N.Nh`（ブランチ作成からこの書き戻し時点 = マージ直前まで）、`instruction_bytes` を `effort_instruction_bytes: N`、`review_rounds` を `effort_review_rounds: N`（レビュー巡回カウンタの記録から、その Issue のブランチで起動したレビューの異なる HEAD の個数 = 巡）、`gate_minutes` を `effort_gate_minutes: N`（`tests/run-all.sh` が終了時に記録したうち、正規ゲート起動 `mode=fast` / `full` / `changed` の所要秒だけを合算して分にしたもの。`mode=explicit` 等の明示引数実行は合算しない。回数は `gate_runs`）、`change_class` を `effort_change_class:`（`docs-only` / `small` / `other`）として書く。記録置き場が無い・読めない・hook を `FF_DEV_TOOLKIT_SKIP=effort-metrics` で止めている等で値が `(unmeasured)` のときは、そのまま `(unmeasured)` と書く（0 と書かない・マージは止めない）。この 5 行は Issue 単位の累積値なので、1 Issue に複数 PR でも加算せず最新の値で置き換える。加えて `review_rounds_reported` を `effort_review_rounds_reported: N` として書く（実施した巡。読める `ff-review-conducted` が 1 つでもあるとき、巡回カウンタの HEAD と実施記録の HEAD の和集合。記録が無い・壊れているときは `(unmeasured)`）。hook の `effort_review_rounds` をこのキーへ写さない。Toolkit 以外の巡は、その HEAD ごとに `scripts/record-conducted-review.sh --source` を 1 回呼んでから書き戻す。この行も Issue 単位の累積値なので、複数 PR でも加算せず最新の値で置き換える
 - **人間の実績は書かない**（`effort_human_actual` という項目は作らない）。人間は実際には作業しないため実績は原理的に取れず、人間側は永久に予定（反実仮想）である
 - **乖離率はブロックに書かない**。`effort_ai_planned`（加算予定行があればその合計を足した値）と `effort_ai_actual` から導出できる値であり、下の「1 Issue に複数 PR」の実績の加算で静かに stale になる。乖離率は完了報告コメントと集計器がその都度計算する（加算予定は下の「[加算予定](#加算予定effort_ai_planned_added)」）
 
-<!--b364de0e807261c0-->
+<!--35f241eb9b26b87b-->
 MCP: 取得値: MCP で同じ PR の additions / deletions / 全 commits / reviews を取得。形式: 各実値を保つ JSON と実行済み gate / review の記録。渡し先: 工数実績の観測事実と effort_evidence へ渡す（この段で merge はしない）。不足時: MCP 必須 field 不足は未確認と記し、根拠を取れるまで実績の算定を停止する。
 
 - **サブエージェントを使った回の観測事実に `task-notification` の `duration_ms` を加える**。並行・直列を問わずサブエージェントを使った回は、hook の wall-clock だけでは担当ごとの作業時間が分からない（hook の実測が `(unmeasured)` の回を含む）。ホストの完了通知（`task-notification`）に含まれる `duration_ms` を完了済みの担当ごとに足して `effort_evidence` に並べ、統括の分を「約」として分けて書く。**API の上限・エラー・中断などで途中で止まった回の通知は数えない**
@@ -30,7 +30,7 @@ MCP: 取得値: MCP で同じ PR の additions / deletions / 全 commits / revie
 
 - **実装分だけを子の見積もり比で配り、固定費は束ね全体で 1 回分として扱う**。固定費の範囲は [推定手順](../../create-issue/references/estimation.md#bundle-の固定費と子の内訳) と同じ。子の予定が単独 PR 前提なら、元の値を保存したまま bundle 本文の実装分の比を使う。分離できない予定値をそのまま比として使わない。
 - **親には固定費だけ、子には配分した実装分だけを書き戻す**。親に全体実績を置いて子の実績を再計上しない。親にも子にも、ブロック不在なら新設せず、完了報告へその記録対象外の内訳を残す。既存の予定値・`effort_basis` は変更しない。ただし、bundle 本文の加算予定行（起票後に bundle へ足した範囲）に対応する実装分は、子へ配らず親へ書き戻す（加算予定を置いた Issue と実績を置く Issue をそろえる。子へ配ると、親は過大側・子は過小側へ同時に外れる）。
-- **ブランチと別の番号の Issue には実測を複写しない**。hook の実測はブランチの Issue 番号をキーに PR 全体で 1 本だけ記録される。自分の実測が無い Issue（bundle の子など）には `EFFORT_<Issue番号>_measured_on=<番号>` が出るので、4 指標の行を書かず `effort_measured_on: #<番号>` と `effort_change_class:` を書く。集計器は 4 指標の行が無い Issue を未計測に数えない。自分のブランチの実測が残っている Issue はこの行が出ず、通常どおり実測を書く。
+- **ブランチと別の番号の Issue には実測を複写しない**。hook の実測はブランチの Issue 番号をキーに PR 全体で 1 本だけ記録される。自分の実測が無い Issue（bundle の子など）には `EFFORT_<Issue番号>_measured_on=<番号>` が出るので、実測 5 指標（`effort_wallclock_actual` / `effort_instruction_bytes` / `effort_review_rounds` / `effort_review_rounds_reported` / `effort_gate_minutes`）の行を書かず `effort_measured_on: #<番号>` と `effort_change_class:` を書く。集計器は実測行が無い Issue を未計測に数えない。自分のブランチの実測が残っている Issue はこの行が出ず、通常どおり実測を書く。
 - **ブロックを持つ子が 1 件だけ、または全子の実装分の比を確定できない場合は、編集面・作業記録など何の比で配ったかを `effort_evidence` に書く**。唯一の記録対象へ全子の実装分を押し込まず、ブロックを持たない子の分も全体実績との照合に含める。
 - **`effort_evidence` に固定費・実装分・按分比・記録先を併記し、完了報告で「記録した合計 + ブロック不在分 + 丸め差 = PR 全体実績」を照合する**。bundle の内訳には最小 1.0h の個別切り上げを適用せず、正の値を宣言単位の小数第 1 位で記録する。丸め差は完了報告に別記し、親の固定費へ押し込まない。旧 d ブロックとの混在時は 1d = 8h で換算して照合する。親のブロックが無い場合も同じ扱いとする。丸めで 0 になる配分は数値を捏造せず、配分を確定できない旨と未丸め値を完了報告に残す。
 - 旧予定が単独 PR 前提で帯外になった場合、乖離の原因欄に **「束ねたことによる固定費の畳み込み」** と、共通化した作業を明記する。元の予定を下げて乖離を隠さない。1 Issue に複数 PR の加算規則は維持し、今回分の内訳を既存実績へ加える。
@@ -51,6 +51,7 @@ MCP: 取得値: MCP で同じ PR の additions / deletions / 全 commits / revie
 - effort_wallclock_actual: 6.5h
 - effort_instruction_bytes: 431000
 - effort_review_rounds: 2
+- effort_review_rounds_reported: 3
 - effort_gate_minutes: 47
 - effort_change_class: other
 - effort_evidence: diff +412/-88 / レビュー往復 2 / fix commit 2 / 全件ゲート 3 回

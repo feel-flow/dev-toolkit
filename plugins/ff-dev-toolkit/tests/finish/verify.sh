@@ -86,6 +86,7 @@
 # run-all-not-depends: hooks/hooks.json 変更分類へ渡すパスの文字列（読まない）
 # run-all-not-depends: /docs/08-knowledge/OBSERVATIONS.md fixture リポジトリの中のパス
 # run-all-not-depends: /docs/08-knowledge/PLAYBOOK.md fixture リポジトリの中のパス
+# run-all-not-depends: tests/lib/review-round-counter.sh fixture の plugin root 写しへコピーするのみ（直接 source せず effort-report.sh 経由で推移依存）
 
 # run-all-required: yes — finish.sh の前提崩れ（PR 不在 / gh 不通 / 記録不在）が非 0 で名指しされる契約と、本線バイト上限の名簿を見る唯一の層。環境都合の skip 経路を持たない（一時領域・git・jq の不在は赤）
 
@@ -483,11 +484,12 @@ fi
 
 # ── fixture: plugin root の写し（委譲先を stub に差し替えられるように） ─────────
 ROOT="$TMP/root"
-mkdir -p "$ROOT/.claude-plugin" "$ROOT/scripts/lib"
+mkdir -p "$ROOT/.claude-plugin" "$ROOT/scripts/lib" "$ROOT/tests/lib"
 ROOT_P="$(cd "$ROOT" && pwd -P)"
 cp "$PLUGIN_ROOT/.claude-plugin/plugin.json" "$ROOT/.claude-plugin/plugin.json"
 for f in "$PLUGIN_ROOT"/scripts/*.sh; do cp "$f" "$ROOT/scripts/"; done
 for f in "$PLUGIN_ROOT"/scripts/lib/*; do cp "$f" "$ROOT/scripts/lib/"; done
+cp "$PLUGIN_ROOT/tests/lib/review-round-counter.sh" "$ROOT/tests/lib/"
 mkdir -p "$ROOT/scripts/decision-tree"
 cp "$PLUGIN_ROOT/scripts/decision-tree/route.sh" "$PLUGIN_ROOT/scripts/decision-tree/tree.tsv" "$ROOT/scripts/decision-tree/"
 FINISH="$ROOT/scripts/finish.sh"
@@ -2412,6 +2414,18 @@ else
   bad "C8e: 自分の実測がある Issue の扱いが違う（rc=${RC}）: ${OUT} / ${ERR}"
 fi
 g -C "$WORK" branch -D "feature/#${CHILDN}-own" >/dev/null 2>&1
+# 子に旧 4 指標の実測が無く、実施した巡（ff-review-conducted）だけが残る回も計上先へ潰さない
+_c8f_dir="$(g -C "$WORK" rev-parse --path-format=absolute --git-common-dir)/ff-review-conducted"
+mkdir -p "$_c8f_dir"
+printf '# ff-review-conducted v1\n# issue=%s\n1234567890abcdef1234567890abcdef12345678\tcodex-cli\t1700000000\n' "$CHILDN" > "${_c8f_dir}/feature${CHILDN}-own.tsv"
+write_two_closes 'feature/#7-x'
+run_finish "$WORK" precheck 7
+if ! has_text "$OUT" "EFFORT_${CHILDN}_measured_on=" && has_line "$OUT" "EFFORT_${CHILDN}_review_rounds_reported=1"; then
+  ok "C8f: 子に実施した巡だけが残る回は計上先へ置き換えず、review_rounds_reported を出す"
+else
+  bad "C8f: 子の実施した巡が計上先へ潰された（rc=${RC}）: ${OUT} / ${ERR}"
+fi
+rm -rf "$_c8f_dir"
 write_two_closes 'codex/7-x'
 run_finish "$WORK" precheck 7
 if has_line "$OUT" "EFFORT_8_measured_on=7"; then

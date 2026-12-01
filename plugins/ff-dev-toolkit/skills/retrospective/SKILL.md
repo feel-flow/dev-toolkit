@@ -98,7 +98,7 @@ printenv RETROSPECTIVE_MODE
 5. 待ち時間の活用漏れ
 6. **再現価値のある成功パターン（Keep）**
 7. **過剰動作**（不要な発火・確認・重複検証）
-8. 見積もりの当否（`ff-effort` 付き Issue マージ時は [references/effort.md](references/effort.md) の記録帯で 3 方向判定）
+8. 見積もりの当否。計測区間の予定を事前に記録した Issue は [CLI 区間の予実比較](references/effort.md#claude-code-の計測区間) を参照する。`ff-effort` 付き Issue のマージ時は [乖離の記録帯](references/effort.md#見積もり乖離の記録帯) で 3 方向を判定する。
 9. 参照の効果 — [正本](../../docs-template/05-operations/deployment/git-workflow.md#着手前の-playbook-参照ace-reuse)で二系統・新クラス移行前の再検索・適用／見落としを点検する。
 
 ## 観測の記録 — 観測台帳（起票の前段バッファ）

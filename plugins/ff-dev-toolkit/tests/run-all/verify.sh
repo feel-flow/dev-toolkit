@@ -16,6 +16,7 @@
 # 空振り検出: case 39-E〜39-I・55-L2〜55-L3（Issue `#3034`）は、未追跡計画書 `.claude/plans/*.md` のみ（日本語・空白入り名、`core.quotePath=true`、`status.showUntrackedFiles=no`、待機明け再評価含む）・外ファイル混在・非 .md / サブディレクトリ / `.md` 単体 / staged の各境界を固定し、`ff_collect_untracked_plans_only` を常時偽にする変異写し（39-I）で 2 択が消えることを本 suite 内で常時実測する（2026-11-27 macOS 実測、全 1255 件 pass）。
 # 空振り検出: case 58（Issue `#3070`、cases/tmpdir-root-guard.sh）は、一時領域配下の既定一覧・FF_RUN_ALL_CHANGED・FF_RUN_ALL_FULL の rc=3 即停止と配置/モード/変更ベース反映案内（58-A / 58-B / 58-B2）・明示引数と検査専用/試算モード（FF_RUN_ALL_SELECT_ONLY=1）の除外とオプトアウト隔離（58-G1〜G6 / 58-H2）・dirty より先の停止順（58-H1 / 58-H1b）・TMPDIR 差し替え時の /tmp 固定リスト検出（58-C2）・一時領域外の負の対照と GIT_DIR 偽装耐性（58-F1〜F3）・symlink 物理パス解決（58-C1）・末尾 / と兄弟接頭辞と大文字小文字同一性（58-E1〜E3）を固定し、ガード無効化（58-I1）・物理パス解決と -ef 照合の除去（58-I2）・ff_suite_env_isolate の unset 除去（58-I3）の 3 変異がいずれも素通り・漏れとして検出されることを本 suite 内で常時実測する（2026-11-28 macOS / Bash 3.2.57 実測）。
 # 空振り検出: case 59（Issue `#3041`、cases/wait-base-freshness.sh）は、FRESHNESS_SUITES と stale-base.sh 参照 suite 実体・SCRIPTS 登録の照合（59-0）、FF_RUN_ALL_CHANGED=1・鮮度 suite を含む既定一覧・明示鮮度 suite・非既定 base ref の待機明け（GATE_DID_WAIT=1）base 先行停止（rc=1・0 suite 実行・gate-record 不変・FETCH_HEAD 不変・git merge/rebase とモード維持再実行コマンド案内・マーカー掃除。59-A / 59-B / 59-B2 / 59-G4）、非先行通過（59-C / 59-C2）、GATE_DID_WAIT=0 の無通信・既存経路維持（59-D1 / 59-D2）、CI（GITHUB_ACTIONS=true）の非 fetch 照合（59-E1 / 59-E2）、オフライン fetch 失敗の userinfo 秘匿警告と既存ローカル参照フォールバック（59-F1 / 59-F2）、非鮮度明示引数 / FF_RELEASE_GATE_HEAD 対象外と祖先 base 前進再評価（59-G1〜G3）、同名別パス非誤判定・ローカル同名ブランチと別名 ref の解決後重複排除と完全修飾案内・カスタム refspec 逆引き・シェルメタ文字クォートと revspec 非 fetch・複数 base 同時先行とオプトアウト引継ぎ・固定 SHA 非停止保持・祖先 base 前進時の再選択後鮮度判定（59-H1〜H7）を固定し、鮮度停止無効化（59-M1）・fetch 除去（59-M2）・鮮度 suite 判定無効化（59-M3）の 3 変異がいずれも素通りとして検出されることを本 suite 内で常時実測する（2026-11-29 macOS / Bash 3.2.57 実測）。
+# 空振り検出: case 60（Issue `#3107`、cases/malloc-env-isolation.sh）は、run-all.sh の unset MallocSpaceEfficient とレプリカ差し替えの前提（60-0）、親環境 MallocSpaceEfficient=1 下での実ランナー明示引数（60-A 逐次・並列）および既定一覧レプリカの子 suite と budget.sh judge（60-B 逐次・並列）への非継承を固定し、unset 行除去変異で子 suite と budget.sh judge の両方へ MallocSpaceEfficient=1 が継承されること（60-M1 逐次・並列）を本 suite 内で常時実測する（2026-11-30 macOS / Bash 3.2.57 実測、case 60 全 7 件 pass）。
 #
 # verify.sh — テストランナー run-all.sh 自身の回帰検証（Issue #146 / 縮小: Issue #1022）
 #
@@ -686,6 +687,7 @@ suite_cases_source "$SCRIPT_DIR/cases" startup-output-and-root.sh
 suite_cases_source "$SCRIPT_DIR/cases" unit-isolation.sh
 suite_cases_source "$SCRIPT_DIR/cases" elapsed-and-selection.sh
 suite_cases_source "$SCRIPT_DIR/cases" execution-contracts.sh
+suite_cases_source "$SCRIPT_DIR/cases" malloc-env-isolation.sh
 # 残りの cases は上のファイルから同じ関数で読む（case 47・53・56・58）。
 suite_cases_assert_all_sourced "$SCRIPT_DIR/cases"
 

@@ -259,6 +259,12 @@
 
 set -euo pipefail
 
+# Electron / Chromium 由来ホスト（Google Antigravity 等）が子シェルへ継承する
+# MallocSpaceEfficient=1 は macOS /usr/bin/awk の sys CPU 時間を数倍へ肥大化させ、
+# 変更と無関係な時間予算超過とゲート遅延を招くため、ランナー起動時に解除する
+# （Issue `#3107` / OBS-658）。
+unset MallocSpaceEfficient
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # ロケールが POSIX（LANG / LC_ALL / LC_CTYPE 未設定。Claude Code cloud の既定）だと、

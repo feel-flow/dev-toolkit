@@ -244,11 +244,11 @@ ff_precheck_pr_files() { # <PR JSON> <base> <head OID>
     || return 2
 }
 
-# <Issue 番号> <EFFORT 行> — 4 指標がすべて (unmeasured) なら rc 0。行の形が変わって判定できない回は
+# <Issue 番号> <EFFORT 行> — 実測 5 指標がすべて (unmeasured) なら rc 0。行の形が変わって判定できない回は
 # rc 1 にして、計上先へ置き換えず読めた行をそのまま出す（実測を黙って捨てない側へ倒す）。
 ff_precheck_metrics_unmeasured() {
   local key
-  for key in wallclock_actual_h instruction_bytes review_rounds gate_minutes; do
+  for key in wallclock_actual_h instruction_bytes review_rounds review_rounds_reported gate_minutes; do
     case $'\n'"$2"$'\n' in
       *$'\n'"EFFORT_${1}_${key}=(unmeasured)"$'\n'*) : ;;
       *) return 1 ;;
@@ -664,7 +664,7 @@ cmd_precheck() {
         assert_bundled_shebang_lf "$plugin_root/scripts/effort-report.sh"
         metrics="$(FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "$plugin_root/scripts/effort-report.sh" --issue-metrics "$n" --repo-dir "$repo_root" 2>/dev/null \
           | awk -v n="$n" -F'=' 'NF >= 2 { key = $1; sub(/^[^=]*=/, ""); print "EFFORT_" n "_" key "=" $0 }')" \
-          || metrics="$(printf 'EFFORT_%s_%s=(unmeasured)\n' "$n" wallclock_actual_h "$n" instruction_bytes "$n" review_rounds "$n" gate_minutes)"
+          || metrics="$(printf 'EFFORT_%s_%s=(unmeasured)\n' "$n" wallclock_actual_h "$n" instruction_bytes "$n" review_rounds "$n" review_rounds_reported "$n" gate_minutes)"
         # 自分のブランチで実測が残っている Issue は計上先へ置き換えない（累積の実測を捨てない）
         if [[ -n "$measured_on" && "$n" != "$measured_on" ]] && ff_precheck_metrics_unmeasured "$n" "$metrics"; then
           echo "EFFORT_${n}_measured_on=${measured_on}"

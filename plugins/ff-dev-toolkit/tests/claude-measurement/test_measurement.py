@@ -130,7 +130,7 @@ if prompt == "exit-one":
     def report(self):
         return json.loads(self.cli("report", "--repo", REPO, "--issue", "1676").stdout)
 
-    def fixture(self, left, right, issue=1676):
+    def fixture(self, left, right, issue=1676, **overrides):
         identity = str(uuid.uuid4())
         directory = self.store / identity
         directory.mkdir(parents=True)
@@ -141,8 +141,87 @@ if prompt == "exit-one":
         value.update({k: 0 for k in measurement.METRICS})
         if right is None:
             value.update({k: None for k in measurement.METRICS})
+        value.update(overrides)
         measurement.write_json(directory / "record.json", value)
         return directory
+
+    def linked_fixture(self, left, right, issue, **overrides):
+        directory = self.fixture(left, right, issue, safe_mode=True, **overrides)
+        self.cli("link", "--run", directory.name, "--url", f"https://github.com/{REPO}/issues/{issue}")
+        return directory
+
+    def effort(self, *options, expected=0):
+        return self.cli("effort", "--repo", REPO, "--condition", "one-file read audit",
+                        *options, expected=expected)
+
+    def test_effort_reference_keeps_missing_history_and_counts_issues(self):
+        args = ("--candidate", "10", "--candidate", "20", "--candidate", "30", "--candidate", "20")
+        old_only = json.loads(self.effort(*args).stdout)
+        self.assertEqual(old_only["candidate_count"], 3)
+        self.assertEqual(old_only["usable_count"], 0)
+        self.assertIsNone(old_only["observed_range_seconds"])
+        self.assertTrue(all(row["unavailable_reasons"] == ["no_records"] for row in old_only["candidates"]))
+        self.linked_fixture(100, 110, 20)
+        self.linked_fixture(104, 115, 20)
+        one = json.loads(self.effort(*args).stdout)
+        self.assertEqual(one["reference_status"], "single_sample")
+        self.assertIsNone(one["observed_range_seconds"])
+        self.linked_fixture(110, 138, 30)
+        mixed = json.loads(self.effort(*args).stdout)
+        self.assertEqual(mixed["condition"], "one-file read audit")
+        self.assertEqual(mixed["usable_count"], 2)
+        self.assertEqual(mixed["observed_range_seconds"], [15, 28])
+        self.assertEqual(mixed["candidates"][1]["runs"], 2)
+        self.assertEqual(mixed["candidates"][1]["artifacts"], [f"https://github.com/{REPO}/issues/20"])
+
+    def test_effort_comparison_uses_same_metric_and_requires_complete_evidence(self):
+        args = ("--candidate", "20", "--issue", "30", "--planned-seconds", "21.5")
+        self.linked_fixture(100, 120, 20)
+        self.linked_fixture(100, 110, 30)
+        self.linked_fixture(105, 118, 30)
+        self.linked_fixture(128, 133, 30)
+        before = {p: p.read_bytes() for p in self.store.rglob("*.json")}
+        result = json.loads(self.effort(*args).stdout)
+        comparison = result["comparison"]
+        self.assertEqual(comparison["target"]["cli_interval_union_seconds"], 23)
+        self.assertEqual(comparison["planned_seconds"], 21.5)
+        self.assertEqual(comparison["delta_seconds"], 1.5)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.store.rglob("*.json")})
+        self.fixture(140, None, issue=30)
+        comparison = json.loads(self.effort(*args).stdout)["comparison"]
+        self.assertIsNone(comparison["delta_seconds"])
+        self.assertCountEqual(comparison["unavailable_reasons"],
+                              ["non_successful_runs", "missing_intervals", "missing_artifact_links", "missing_setup"])
+
+    def test_effort_does_not_compare_mismatched_setups_or_failed_runs(self):
+        self.linked_fixture(100, 110, 20)
+        self.linked_fixture(100, 110, 30, models=["other-model"])
+        self.linked_fixture(100, 110, 40, state="timeout")
+        base = ("--candidate", "20", "--candidate", "40", "--issue", "30", "--planned-seconds", "10")
+        comparable = json.loads(self.effort(*base).stdout)
+        self.assertEqual(comparable["usable_count"], 1)
+        self.assertEqual(comparable["candidates"][1]["unavailable_reasons"], ["non_successful_runs"])
+        self.assertIsNone(comparable["comparison"]["delta_seconds"])
+        self.assertEqual(comparable["comparison"]["unavailable_reasons"], ["reference_setup_mismatch"])
+        mixed = json.loads(self.effort("--candidate", "20", "--candidate", "30").stdout)
+        self.assertEqual(mixed["reference_status"], "mixed_setups")
+        self.assertIsNone(mixed["observed_range_seconds"])
+        self.linked_fixture(110, 120, 30)
+        row = json.loads(self.effort("--candidate", "30").stdout)["candidates"][0]
+        self.assertEqual(row["unavailable_reasons"], ["mixed_setups"])
+        self.assertIsNone(row["setup"])
+
+    def test_effort_fails_on_corrupt_store_or_invalid_comparison_arguments(self):
+        for value in ("nan", "inf", "0", "-1"):
+            with self.subTest(value=value):
+                self.effort("--issue", "10", "--planned-seconds", value, expected=2)
+        self.effort("--issue", "10", expected=2)
+        self.effort("--candidate", "10", "--issue", "10", "--planned-seconds", "1", expected=2)
+        record = self.fixture(100, 110, issue=10) / "record.json"
+        record.write_text("corrupt", encoding="utf-8")
+        result = self.effort("--candidate", "10", expected=2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("unreadable record", result.stderr)
 
     def test_real_process_sanitization_and_links(self):
         result = self.run_cli()

@@ -10,6 +10,10 @@
 # **起動**を止める。「2 巡目の fix の後にもう 1 巡回す」を散文の規範ではなく機械のゲートで止め、
 # 残件を `/out-of-scope-issue` の bundle 統合へ流す案内を出す。
 #
+# Toolkit 以外の巡（Codex CLI・読み取り専用の通し読み・反証役）は、このファイルの記録にも
+# 上限の母集団にも入れない。別置き場 `<git common dir>/ff-review-conducted/` を
+# `scripts/record-conducted-review.sh` が HEAD ごとに 1 回書く。
+#
 # 記録の置き場: `<git common dir>/ff-review-rounds/<ブランチの鍵>.tsv`
 #   （`git rev-parse --git-common-dir` の配下。worktree 間で共有されるので、実装と仕上げで
 #   worktree が違っても数え直さない。レビュー出力先 `.review-results/` の外に置くのは、
@@ -461,8 +465,9 @@ rr_warn() { # <本文>
   RR_NOTE="ℹ️ ff-dev-toolkit guard（レビュー巡回カウンタ）: $1"
 }
 
-# 記録の置き場（`<git common dir>/ff-review-rounds`）。解決できなければ rc 1。
-rr_store_dir() { # <repo root>
+# git common dir の物理パス。解決できなければ rc 1。置き場の名前は呼び出し側が足す
+# （巡回上限は ff-review-rounds、実施した巡は ff-review-conducted。同じ解決を複製しない）。
+rr_git_common_dir() { # <repo root>
   local c
   c="$(git -C "$1" rev-parse --git-common-dir 2>/dev/null)" || return 1
   [ -n "$c" ] || return 1
@@ -474,6 +479,13 @@ rr_store_dir() { # <repo root>
   esac
   c="$(cd "$c" 2>/dev/null && pwd -P 2>/dev/null)" || return 1
   [ -n "$c" ] || return 1
+  printf '%s' "$c"
+}
+
+# 記録の置き場（`<git common dir>/ff-review-rounds`）。解決できなければ rc 1。
+rr_store_dir() { # <repo root>
+  local c
+  c="$(rr_git_common_dir "$1")" || return 1
   printf '%s/ff-review-rounds' "$c"
 }
 

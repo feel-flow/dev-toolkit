@@ -41,6 +41,7 @@
 # 変異検出: effort-report.sh の --issue-metrics がゲート分の記録不在を (unmeasured) でなく 0 で出すと 検査 13h が赤になる（mutation/mut-unavailable.py）。
 # 変異検出: effort-report.sh のゲート分の読み手から repo 列の絞り込み（`$9 == repo`）を外すと 検査 13h（別リポジトリの同じ番号 55 の行が混ざり 22 分でなくなる）が赤になる（mutation/mut-gate-repo-filter.py）。
 # 変異検出: effort-report.sh の巡回記録の置き場走査（find … `<type><n>-…*.tsv`）を外すと 検査 13i（削除済みブランチの 2 本目が累積から落ちて 3 巡でなくなる）が赤になる（mutation/mut-rounds-store-scan.py）。
+# 空振り検出: 実施記録が無いときに hook の HEAD を review_rounds_reported へ写す（metrics_review_rounds_reported の saw 条件を外す）と検査 13k の 2 件が赤になる（633/0 が 631/2。2026-11-29 実測）。
 # 変異検出: tests/run-all.sh の ff_record_gate_head 冒頭の `ff_record_gate_minutes` 呼び出し行を消すと 検査 14j（記録ブロックを単独で抽出して FF_GATE_RECORD=0 で走らせ gate.tsv 1 行を要求）が赤になる（mutation/mut-gate-minutes-call.py）。
 # 変異検出: tests/run-all.sh の ff_record_gate_minutes から走行中マーカーの判定行（`! ff_gate_marker_nested || return 0`）を消すと 検査 14j（祖先の走行中マーカーがある env 隔離の入れ子で行数 3 を要求）が赤になる（mutation/mut-gate-marker-nested.py）。
 # 変異検出: tests/run-all.sh の `ff_gate_marker_set` 呼び出し行を消すと 検査 14j（本物の run-all.sh を env -i で子起動して gate.tsv 1 行を要求）が、書き手の `LC_ALL=C TZ=UTC0` 固定を外すと 検査 14j（書き手 ja_JP.UTF-8 / 読み手 C.UTF-8 + Asia/Tokyo で行数 3 を要求）が赤になる（mutation/mut-gate-marker-set-call.py / mut-gate-marker-locale.py）。
@@ -168,7 +169,7 @@ done
 
 # fixture の消失を「検査が通った」に化けさせない。判定器は exit 2 を「ファイル不在」と
 # 「マーカー構成の破損」の両方に使うため、期待値 2 の検査は fixture が消えても通る。
-for _x in issues.json percentile.json suspect.json band-edge.json units.json median-under.json median-edge.json median-lower-edge.json planned-added.json body-base.md body-checkbox.md body-block.md \
+for _x in issues.json percentile.json suspect.json band-edge.json units.json median-under.json median-edge.json median-lower-edge.json planned-added.json review-rounds-reported.json body-base.md body-checkbox.md body-block.md \
           body-both.md body-outside.md body-marker-removed.md body-collision-base.md \
           body-collision-new.md body-reversed-base.md body-reversed-new.md body-unclosed.md; do
   [ -f "$FIX/$_x" ] || { echo "✗ fixture が見つかりません: $FIX/$_x" >&2; exit 1; }
@@ -393,6 +394,11 @@ out_has "$UKV" "review_rounds_malformed=1"           "レビュー巡回数の�
 out_has "$UKV" "review_rounds_median_all=1.0"        "レビュー巡回数の中央値（1,1,3 → 1.0）"
 out_has "$UKV" "review_rounds_median_small=1.0"      "10 行以下クラスのレビュー巡回数（306 の 1 巡。310 は書式不正で入らない）"
 out_has "$UKV" "review_rounds_median_other=3.0"      "それ以外クラスのレビュー巡回数（307 の 3 巡）"
+out_has "$UKV" "review_rounds_reported_absent=8"     "実施した巡のキーが無い 8 件は absent（305 の単位 d と 309 の空宣言は速度指標の前に落ち、未計測に数えない）"
+out_has "$UKV" "review_rounds_reported_population_all=0" "units fixture は実施した巡の実測を持たない"
+out_has "$UKV" "review_rounds_reported_median_all=(unmeasured)" "実施した巡の母集団 0 件は (unmeasured)（0 と区別する）"
+out_has "$UKV" "review_rounds_reported_unmeasured=0" "キーが無いブロックを実施した巡の未計測に数えない"
+out_has "$UKV" "review_rounds_reported_malformed=0"  "units fixture に実施した巡の書式不正は無い"
 out_has "$UKV" "gate_minutes_population_all=3"       "ゲート分を持つ 3 件を集計（(unmeasured) の 308 と書式不正の 310 は外す。巡回数から独立）"
 out_has "$UKV" "gate_minutes_unmeasured=1"           "ゲート分の (unmeasured) の件数を別に出す"
 out_has "$UKV" "gate_minutes_malformed=1"            "ゲート分の書式不正（310 の 47分。単位付きは受けない）を別に数える"
@@ -402,6 +408,76 @@ out_lacks "$UKV" "(unavailable)"                     "4 指標とも供給源が
 out_has "$KV" "review_rounds_median_all=(unmeasured)" "実測を持つ Issue が 0 件の巡回数は (unmeasured)（0 と区別する）"
 out_has "$KV" "gate_minutes_median_all=(unmeasured)"  "実測を持つ Issue が 0 件のゲート分は (unmeasured)"
 out_has "$KV" "wallclock_median_h_all=(unmeasured)"   "実測を持つ Issue が 0 件なら (unmeasured)（0 と区別する）"
+
+echo "検査 4j: 実施した巡は hook の巡回数と別の母集団で集計する（behavioral）"
+# 401 は hook 1 / 実施 3（other）、402 は hook 2 だけで実施キーなし（small・absent）、
+# 403 は両方 (unmeasured)（other）、404 は hook 1 / 実施 1.5（small・実施だけ書式不正）、
+# 405 は hook 4 / 実施 5（docs-only）。hook の中央値へ 3 や 5 が混ざると、実施した巡を
+# 古い系列へ写している。
+RRKV="$(bash "$REPORT" --input "$FIX/review-rounds-reported.json" --format kv 2>&1)"
+if [ $? -ne 0 ]; then
+  bad "review-rounds-reported fixture で集計器が異常終了した: ${RRKV}"
+else
+  out_has "$RRKV" "review_rounds_population_all=4" "hook の巡回数は 4 件（403 の (unmeasured) だけを外す）"
+  out_has "$RRKV" "review_rounds_unmeasured=1"     "hook の (unmeasured) は 403 の 1 件"
+  out_has "$RRKV" "review_rounds_malformed=0"      "404 の 1.5 は実施した巡の値で、hook の巡回数は整数のまま"
+  out_has "$RRKV" "review_rounds_median_all=1.5"   "hook の中央値は 1,1,2,4 の 1.5（実施した 3 と 5 を混ぜない）"
+  out_has "$RRKV" "review_rounds_median_other=1.0" "hook の other は 401 の 1 巡だけ"
+  out_has "$RRKV" "review_rounds_median_docs_only=4.0" "hook の docs-only は 405 の 4 巡"
+  out_has "$RRKV" "review_rounds_median_small=1.5" "hook の small は 402 の 2 と 404 の 1"
+  out_lacks "$RRKV" "review_rounds_median_all=4.0" "hook の全体中央値を実施した巡の 4.0 にしない"
+  out_lacks "$RRKV" "review_rounds_median_all=3.0" "hook の全体中央値を実施した巡の 3 にしない"
+  out_lacks "$RRKV" "review_rounds_median_all=5.0" "hook の全体中央値を実施した巡の 5 にしない"
+  out_has "$RRKV" "review_rounds_reported_population_all=2" "実施した巡の母集団は整数の 401 と 405"
+  out_has "$RRKV" "review_rounds_reported_unmeasured=1"     "実施した巡の (unmeasured) は 403"
+  out_has "$RRKV" "review_rounds_reported_malformed=1"      "404 の 1.5 は実施した巡の書式不正"
+  out_has "$RRKV" "review_rounds_reported_absent=1"         "402 はキーが無いので absent（未計測に数えない）"
+  out_has "$RRKV" "review_rounds_reported_median_all=4.0"   "実施した巡の中央値は 3 と 5 の 4.0"
+  out_has "$RRKV" "review_rounds_reported_median_other=3.0" "実施した巡の other は 401 の 3"
+  out_has "$RRKV" "review_rounds_reported_median_docs_only=5.0" "実施した巡の docs-only は 405 の 5"
+  out_has "$RRKV" "review_rounds_reported_median_small=(unmeasured)" "small は 402 がキーなし・404 が書式不正で母集団 0"
+fi
+RRTXT="$(bash "$REPORT" --input "$FIX/review-rounds-reported.json" 2>&1)"
+if [ $? -ne 0 ]; then
+  bad "review-rounds-reported fixture の text 形式で集計器が異常終了した: ${RRTXT}"
+else
+  out_has "$RRTXT" "レビュー巡回 n=4 中央値 1.5" "text 形式の hook 巡回数は n=4 中央値 1.5 のまま"
+  out_has "$RRTXT" "実施した巡 未計測 1 件 / 書式不正 1 件 / キーなし 1 件" "text 形式が実施した巡の未計測・書式不正・キーなしを分ける"
+  out_has "$RRTXT" "実施した巡 n=2 中央値 4.0" "text 形式の実施した巡は n=2 中央値 4.0"
+fi
+# 境界値: 0 は母集団に入る、空値は unmeasured、新キー重複は新系列だけ malformed（既存の effort_review_rounds を巻き込まない）
+RR_EDGE_JSON="$(mktemp)" || { echo "✗ 一時ファイルを作成できません" >&2; exit 1; }
+cat > "$RR_EDGE_JSON" <<'JSON'
+[
+  {
+    "number": 411,
+    "body": "<!-- ff-effort:begin -->\n- effort_unit: h\n- effort_human_planned: 4.0h\n- effort_ai_planned: 1.0h\n- effort_ai_actual: 1.0h\n- effort_review_rounds: 2\n- effort_review_rounds_reported: 0\n- effort_change_class: small\n<!-- ff-effort:end -->\n"
+  },
+  {
+    "number": 412,
+    "body": "<!-- ff-effort:begin -->\n- effort_unit: h\n- effort_human_planned: 4.0h\n- effort_ai_planned: 1.0h\n- effort_ai_actual: 1.0h\n- effort_review_rounds: 1\n- effort_review_rounds_reported: \n- effort_change_class: small\n<!-- ff-effort:end -->\n"
+  },
+  {
+    "number": 413,
+    "body": "<!-- ff-effort:begin -->\n- effort_unit: h\n- effort_human_planned: 8.0h\n- effort_ai_planned: 2.0h\n- effort_ai_actual: 2.0h\n- effort_wallclock_actual: 1.5h\n- effort_review_rounds: 2\n- effort_review_rounds_reported: 1\n- effort_review_rounds_reported: 3\n- effort_change_class: other\n<!-- ff-effort:end -->\n"
+  }
+]
+JSON
+RREKV="$(bash "$REPORT" --input "$RR_EDGE_JSON" --format kv 2>&1)"
+_rre_rc=$?
+rm -f "$RR_EDGE_JSON"
+if [ "$_rre_rc" -ne 0 ]; then
+  bad "review-rounds-reported 境界値 fixture で集計器が異常終了した: ${RREKV}"
+else
+  out_has "$RREKV" "review_rounds_reported_population_all=1" "4j 境界: 0 は欠測ではなく母集団 1 件に入る"
+  out_has "$RREKV" "review_rounds_reported_median_all=0.0"   "4j 境界: 0 の中央値は 0.0"
+  out_has "$RREKV" "review_rounds_reported_unmeasured=1"     "4j 境界: 空値は未計測 1 件"
+  out_has "$RREKV" "review_rounds_reported_malformed=1"      "4j 境界: 新キー重複は新系列で malformed 1 件"
+  out_has "$RREKV" "review_rounds_population_all=3"          "4j 境界: 新キー重複が既存の effort_review_rounds を母集団から落とさない"
+  out_has "$RREKV" "review_rounds_malformed=0"               "4j 境界: 新キー重複が既存の review_rounds_malformed を増やさない"
+  out_has "$RREKV" "wallclock_population_all=1"              "4j 境界: 新キー重複が既存の wallclock を巻き込まない"
+  out_has "$RREKV" "wallclock_malformed=0"                   "4j 境界: 新キー重複が既存の wallclock_malformed を増やさない"
+fi
 
 echo "検査 4h: 中央値の位置（帯内 / 過小側 / 過大側）を較正トリガの分岐の入力として出す（behavioral）"
 # 較正トリガの発火時に「帯を広げる」か「推定手順を直す」かは中央値の位置で決める
@@ -1231,6 +1307,7 @@ MOUT="$(_metrics 77 "$MTMP/m" "$MTMP/not-git")"
 out_has "$MOUT" "wallclock_actual_h=(unmeasured)" "13g: リポジトリを解決できなければ wall-clock は (unmeasured)"
 out_has "$MOUT" "instruction_bytes=(unmeasured)"  "13g: リポジトリを解決できなければ読み込みバイトは (unmeasured)"
 out_has "$MOUT" "review_rounds=(unmeasured)"      "13g: リポジトリを解決できなければ巡回数は (unmeasured)"
+out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13g: リポジトリを解決できなければ実施した巡は (unmeasured)"
 out_has "$MOUT" "gate_minutes=(unmeasured)"       "13g: リポジトリを解決できなければゲート分は (unmeasured)"
 # 13h: ゲート分は gate.tsv（列: issue / gate / epoch / iso / seconds / mode / status / branch / repo）の
 # その Issue・そのリポジトリの正規ゲート起動（mode=fast / full / changed）の行の秒だけを合算し、
@@ -1325,6 +1402,245 @@ if [ -r "$RR_LIB" ]; then
   MOUT="$(bash "$NOLIB/scripts/effort-report.sh" --issue-metrics 91 --metrics-dir "$MTMP/m" --repo-dir "$REPO_A" 2>/dev/null)"
   out_has "$MOUT" "review_rounds=(unmeasured)" "13i: 巡回カウンタのライブラリを読めない配置では記録があっても (unmeasured)（0 にしない）"
   out_lacks "$MOUT" "review_rounds=1"          "13i: ライブラリ不在で鍵を自前で解かない"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13i: ライブラリを読めない配置では実施した巡も (unmeasured)"
+  out_lacks "$MOUT" "review_rounds_reported=1" "13i: ライブラリ不在で実施した巡を hook の 1 にしない"
+  # 13k: 実施した巡は別置き場。hook の記録が無くても巡を出し、hook の値は写さない。
+  # 同じ HEAD は出どころが違っても 1 巡。壊れたファイルは (unmeasured)。記録口は上限の
+  # 置き場を作らず、統合ブランチと detached HEAD ではファイルを作らない。
+  echo "検査 13k: 実施した巡の記録を hook の巡回数と別に読む（behavioral）"
+  RCD_STORE="$(cd "$KEY_A" && pwd -P)/ff-review-conducted"
+  mkdir -p "$RCD_STORE"
+  RCR="$PLUGIN_ROOT/scripts/record-conducted-review.sh"
+  [ -f "$RCR" ] && ok "13k: record-conducted-review.sh がある" || bad "13k: record-conducted-review.sh が無い"
+  _rcd_write() { # <branch> <body...>
+    local f="$RCD_STORE/$(_rr_key "$1").tsv"
+    shift
+    printf '%s\n' "$@" > "$f"
+  }
+  _rr_write() { # <branch> <rows of round/sha/epoch via remaining args printed as-is>
+    local f="$RR_STORE/$(_rr_key "$1").tsv"
+    shift
+    { printf '# ff-review-rounds v1\n'; printf '%s\n' "$@"; } > "$f"
+  }
+  # (1) 実施記録だけ（4 行・HEAD は 3 種）。hook のファイルは無い
+  _rcd_write 'feature/#8801-only' \
+    '# ff-review-conducted v1' \
+    $'aaaaaaaa\tcodex-cli\t100' \
+    $'aaaaaaaa\treadonly\t101' \
+    $'bbbbbbbb\tcounter\t102' \
+    $'cccccccc\tsecurity-review\t103'
+  MOUT="$(_metrics 8801 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=(unmeasured)" "13k: 実施記録だけでは hook の巡回数を埋めない"
+  out_has "$MOUT" "review_rounds_reported=3" "13k: 同じ HEAD の別出どころは 1 巡（4 行 / 3 HEAD）"
+  out_lacks "$MOUT" "review_rounds_reported=0" "13k: 実施記録がある巡を 0 と書かない"
+  out_lacks "$MOUT" "review_rounds_reported=4" "13k: 行数を巡の数にしない"
+  # (2) hook 1 HEAD + 実施側の別 HEAD 2 つ → hook は 1、和集合は 3
+  _rr_write 'feature/#8802-union' $'1\taaaaaaa1\t100'
+  _rcd_write 'feature/#8802-union' \
+    '# ff-review-conducted v1' \
+    $'bbbbbbb2\tcodex-cli\t200' \
+    $'ccccccc3\treadonly\t201'
+  MOUT="$(_metrics 8802 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=1" "13k: hook の巡回数は上限側の 1 HEAD のまま"
+  out_has "$MOUT" "review_rounds_reported=3" "13k: 実施した巡は上限側と実施側の和集合"
+  # (3) 同じ HEAD が両方にある → どちらも 1
+  _rr_write 'feature/#8803-same' $'1\tddddddd4\t400'
+  _rcd_write 'feature/#8803-same' \
+    '# ff-review-conducted v1' \
+    $'ddddddd4\ttoolkit\t400'
+  MOUT="$(_metrics 8803 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=1" "13k: 同じ HEAD の hook 巡回数は 1"
+  out_has "$MOUT" "review_rounds_reported=1" "13k: 同じ HEAD は和集合でも 1 巡"
+  # (4) 実施記録が壊れていて hook は読める → 実施した巡だけ (unmeasured)
+  _rr_write 'feature/#8804-bad' $'1\teeeeeee5\t500'
+  printf 'not a header\n' > "$RCD_STORE/$(_rr_key 'feature/#8804-bad').tsv"
+  MOUT="$(_metrics 8804 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=1" "13k: 壊れた実施記録は hook の巡回数を落とさない"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 壊れた実施記録は和集合を出さず (unmeasured)"
+  out_lacks "$MOUT" "review_rounds_reported=1" "13k: 壊れた実施記録を hook の 1 として出さない"
+  # (5) 実施記録が無い。hook は 2 HEAD。写さない
+  _rr_write 'feature/#8805-copy' $'1\teeeeeee5\t500' $'2\tfffffff6\t501'
+  MOUT="$(_metrics 8805 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=2" "13k: 実施記録が無くても hook の巡回数は 2"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 実施記録が無い Issue は hook の値を写さない"
+  out_lacks "$MOUT" "review_rounds_reported=2" "13k: hook の 2 を実施した巡として出さない"
+  out_lacks "$MOUT" "review_rounds_reported=0" "13k: 実施記録の不在を 0 と書かない"
+  # (6) ヘッダだけの実施記録は 0（欠測ではない）。書き手はヘッダだけを作らない
+  printf '%s\n' '# ff-review-conducted v1' > "$RCD_STORE/$(_rr_key 'feature/#8806-empty').tsv"
+  MOUT="$(_metrics 8806 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=0" "13k: 読める実施記録の HEAD が 0 件なら 0"
+  out_has "$MOUT" "review_rounds=(unmeasured)" "13k: ヘッダだけの実施記録は hook の巡回数を 0 にしない"
+  # (7) 記録口。同じ HEAD は増やさない。空コミットの次の HEAD は増やす。上限の置き場は作らない
+  _rcr() {
+    RCR_RC=0
+    RCR_OUT="$(bash "$RCR" --repo-dir "$REPO_A" "$@" 2>"$MTMP/rcr.err")" || RCR_RC=$?
+  }
+  _rcd_list() { find "$RCD_STORE" -type f -print 2>/dev/null | LC_ALL=C sort; }
+  git -C "$REPO_A" checkout -q -b 'feature/#8810-conducted' >/dev/null 2>&1
+  _rcr --source nope
+  [ "$RCR_RC" = "2" ] && ok "13k: 許さない source は exit 2" || bad "13k: 許さない source の exit が ${RCR_RC}"
+  _k8810="$(_rr_key 'feature/#8810-conducted')"
+  [ ! -e "$RCD_STORE/${_k8810}.tsv" ] && ok "13k: 失敗した記録は実施記録のファイルを作らない" \
+    || bad "13k: 失敗した記録がファイルを作った"
+  [ ! -e "$RR_STORE/${_k8810}.tsv" ] && ok "13k: 実施記録の入口は上限の記録を作らない" \
+    || bad "13k: 上限の記録が作られた"
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "0" ] && ok "13k: 最初の HEAD の記録は exit 0" || bad "13k: 最初の記録が exit ${RCR_RC}"
+  out_has "$RCR_OUT" "recorded=1" "13k: 最初の HEAD は recorded=1"
+  out_has "$RCR_OUT" "rounds=1" "13k: 最初の HEAD は rounds=1"
+  case "$RCR_OUT" in
+    *"file=${RCD_STORE}/${_k8810}.tsv"*) ok "13k: 記録先は ff-review-conducted のブランチ鍵" ;;
+    *) bad "13k: 記録先が期待と違う: [${RCR_OUT}]" ;;
+  esac
+  _rcr --source readonly
+  [ "$RCR_RC" = "0" ] && ok "13k: 同じ HEAD の再記録は exit 0" || bad "13k: 再記録が exit ${RCR_RC}"
+  out_has "$RCR_OUT" "recorded=0" "13k: 同じ HEAD の別出どころは recorded=0"
+  out_has "$RCR_OUT" "rounds=1" "13k: 同じ HEAD の再記録は rounds=1 のまま"
+  [ "$(awk 'END { print NR + 0 }' "$RCD_STORE/${_k8810}.tsv")" = "3" ] \
+    && ok "13k: 同じ HEAD の再記録は行を足さない" || bad "13k: 再記録で行が増えた"
+  git -C "$REPO_A" commit -q --allow-empty -m 'r2' >/dev/null 2>&1
+  _rcr --source counter
+  [ "$RCR_RC" = "0" ] && ok "13k: 新しい HEAD の記録は exit 0" || bad "13k: 2 巡目の記録が exit ${RCR_RC}"
+  out_has "$RCR_OUT" "recorded=1" "13k: 新しい HEAD は recorded=1"
+  out_has "$RCR_OUT" "rounds=2" "13k: 新しい HEAD は rounds=2"
+  git -C "$REPO_A" commit -q --allow-empty -m 'r3' >/dev/null 2>&1
+  RCR_RC=0
+  RCR_OUT="$(FF_REVIEW_ROUND_LIMIT=0 bash "$RCR" --repo-dir "$REPO_A" --source toolkit 2>"$MTMP/rcr.err")" || RCR_RC=$?
+  [ "$RCR_RC" = "0" ] && ok "13k: 巡回上限 0 でも記録は exit 0" || bad "13k: 上限 0 の記録が exit ${RCR_RC}"
+  out_has "$RCR_OUT" "recorded=1" "13k: 巡回上限 0 でも新しい HEAD は recorded=1"
+  out_has "$RCR_OUT" "rounds=3" "13k: 巡回上限 0 でも rounds=3"
+  [ ! -e "$RR_STORE/${_k8810}.tsv" ] && ok "13k: 記録後も上限の置き場にファイルを作らない" \
+    || bad "13k: 上限の記録が後から作られた"
+  MOUT="$(_metrics 8810 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=(unmeasured)" "13k: 記録口だけが書いた巡は hook の巡回数に入らない"
+  out_has "$MOUT" "review_rounds_reported=3" "13k: 記録口の 3 HEAD を実施した巡として読む"
+  # (8) develop / main / detached は記録しない。壊れたファイルと symlink は書き換えない
+  _before_files="$(_rcd_list)"
+  git -C "$REPO_A" checkout -q -b develop >/dev/null 2>&1
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "2" ] && [ ! -e "$RCD_STORE/develop.tsv" ] \
+    && ok "13k: develop では exit 2 で記録しない" || bad "13k: develop で記録した rc=${RCR_RC}"
+  git -C "$REPO_A" checkout -q -b main >/dev/null 2>&1
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "2" ] && [ ! -e "$RCD_STORE/main.tsv" ] \
+    && ok "13k: main では exit 2 で記録しない" || bad "13k: main で記録した rc=${RCR_RC}"
+  git -C "$REPO_A" checkout -q --detach >/dev/null 2>&1
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "2" ] && [ "$(_rcd_list)" = "$_before_files" ] \
+    && ok "13k: detached HEAD ではファイルを増やさない" || bad "13k: detached HEAD で記録した rc=${RCR_RC}"
+  git -C "$REPO_A" checkout -q -b 'feature/#8811-bad' >/dev/null 2>&1
+  _k8811="$(_rr_key 'feature/#8811-bad')"
+  printf 'not a header\n' > "$RCD_STORE/${_k8811}.tsv"
+  _ck="$(cksum "$RCD_STORE/${_k8811}.tsv" | awk '{ print $1 }')"
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "2" ] && [ "$(cksum "$RCD_STORE/${_k8811}.tsv" | awk '{ print $1 }')" = "$_ck" ] \
+    && ok "13k: 壊れた記録は exit 2 で書き換えない" || bad "13k: 壊れた記録を書き換えた rc=${RCR_RC}"
+  git -C "$REPO_A" checkout -q -b 'feature/#8812-link' >/dev/null 2>&1
+  _k8812="$(_rr_key 'feature/#8812-link')"
+  ln -s "$MTMP/conducted-link-target" "$RCD_STORE/${_k8812}.tsv"
+  _rcr --source other
+  { [ "$RCR_RC" = "2" ] && [ -L "$RCD_STORE/${_k8812}.tsv" ] && [ ! -e "$RCD_STORE/${_k8812}.tsv" ]; } \
+    && ok "13k: symlink の記録は exit 2 で辿って書かない" || bad "13k: symlink を書き換えた rc=${RCR_RC}"
+  # (9) Issue に紐づかないブランチ（fix/404-page）の記録を Issue 404 へ誤計上しない
+  git -C "$REPO_A" checkout -q -b 'fix/404-page' >/dev/null 2>&1
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "0" ] && ok "13k: 番号なしブランチでも記録自体は成功する" || bad "13k: 番号なしブランチで失敗 rc=${RCR_RC}"
+  MOUT="$(_metrics 404 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: fix/404-page の記録を Issue 404 へ誤計上しない"
+  out_lacks "$MOUT" "review_rounds_reported=1" "13k: fix/404-page の巡を Issue 404 の 1 として出さない"
+  # (10) 実施記録が正常・上限側が破損の逆パターン → (unmeasured)
+  _rcd_write 'feature/#8813-revbad' '# ff-review-conducted v1' '# issue=8813' $'aaaaaaa1\tcodex-cli\t100'
+  printf 'broken header\n' > "$RR_STORE/$(_rr_key 'feature/#8813-revbad').tsv"
+  MOUT="$(_metrics 8813 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=(unmeasured)" "13k: 上限側破損で hook 巡回数は (unmeasured)"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 実施側正常でも上限側破損なら和集合を出さず (unmeasured)"
+  # (11) 読み取り側の symlink 拒否（実施側 symlink・dangling symlink・上限側 symlink・ディレクトリ symlink）
+  _rcd_write 'feature/#8814-sym' '# ff-review-conducted v1' '# issue=8814' $'aaaaaaa1\tcodex-cli\t100'
+  ln -s "$MTMP/dangling-target" "$RCD_STORE/$(_rr_key 'feature/#8814-dangling').tsv"
+  MOUT="$(_metrics 8814 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 同一 Issue に dangling symlink が併存すれば (unmeasured)"
+  _rcd_write 'feature/#8815-rrsym' '# ff-review-conducted v1' '# issue=8815' $'aaaaaaa1\tcodex-cli\t100'
+  _rr_write 'feature/#8815-real' $'1\tbbbbbbb2\t200'
+  ln -s "$RR_STORE/$(_rr_key 'feature/#8815-real').tsv" "$RR_STORE/$(_rr_key 'feature/#8815-rrsym').tsv"
+  MOUT="$(_metrics 8815 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 上限側記録が symlink なら読み取り側が拒否して (unmeasured)"
+  _rcd_real_dir="$MTMP/rcd-real-dir"
+  mv "$RCD_STORE" "$_rcd_real_dir"
+  ln -s "$_rcd_real_dir" "$RCD_STORE"
+  MOUT="$(_metrics 8801 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 実施記録の置き場が symlink ディレクトリなら (unmeasured)"
+  rm -f "$RCD_STORE"
+  mv "$_rcd_real_dir" "$RCD_STORE"
+  # (12) --head の短縮 SHA 解決・空値/不正値 exit 2・末尾改行なしファイルへの追記非破壊
+  git -C "$REPO_A" checkout -q -b 'feature/#8816-head' >/dev/null 2>&1
+  _h8816_1="$(git -C "$REPO_A" rev-parse --short HEAD)"
+  git -C "$REPO_A" commit -q --allow-empty -m 'h2' >/dev/null 2>&1
+  _h8816_2="$(git -C "$REPO_A" rev-parse HEAD)"
+  _rcr --source codex-cli --head ""
+  [ "$RCR_RC" = "2" ] && ok "13k: --head 空文字列は exit 2（現在 HEAD にフォールバックしない）" || bad "13k: --head 空文字列の rc=${RCR_RC}"
+  _rcr --source codex-cli --head "not-a-commit"
+  [ "$RCR_RC" = "2" ] && ok "13k: --head 不正 SHA は exit 2" || bad "13k: --head 不正 SHA の rc=${RCR_RC}"
+  _rcr --source codex-cli --head "$_h8816_1"
+  [ "$RCR_RC" = "0" ] && out_has "$RCR_OUT" "recorded=1" "13k: --head 短縮 SHA を 40 桁解決して記録できる"
+  _k8816="$(_rr_key 'feature/#8816-head')"
+  # 末尾改行を落とした有効 TSV へ追記しても破損しないこと
+  python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_bytes(p.read_bytes().rstrip(b"\n"))' "$RCD_STORE/${_k8816}.tsv"
+  _rcr --source readonly --head "$_h8816_2"
+  [ "$RCR_RC" = "0" ] && out_has "$RCR_OUT" "rounds=2" "13k: 末尾改行なし既存ファイルへの追記で破損せず rounds=2"
+  # (13) 並列初回記録で 2 つの異なる HEAD が欠落せず両方残る
+  git -C "$REPO_A" checkout -q -b 'feature/#8817-race' >/dev/null 2>&1
+  _h8817_1="$(git -C "$REPO_A" rev-parse HEAD)"
+  git -C "$REPO_A" commit -q --allow-empty -m 'race2' >/dev/null 2>&1
+  _h8817_2="$(git -C "$REPO_A" rev-parse HEAD)"
+  bash "$RCR" --repo-dir "$REPO_A" --source codex-cli --head "$_h8817_1" >"$MTMP/race1.out" 2>"$MTMP/race1.err" &
+  _p1=$!
+  bash "$RCR" --repo-dir "$REPO_A" --source readonly --head "$_h8817_2" >"$MTMP/race2.out" 2>"$MTMP/race2.err" &
+  _p2=$!
+  _rc1=0; _rc2=0
+  wait "$_p1" || _rc1=$?
+  wait "$_p2" || _rc2=$?
+  MOUT="$(_metrics 8817 "$MTMP/m" "$REPO_A")"
+  if [ "$_rc1" = "0" ] && [ "$_rc2" = "0" ]; then
+    out_has "$MOUT" "review_rounds_reported=2" "13k: 同時初回記録で両 HEAD が欠落せず 2 巡残る"
+  else
+    bad "13k: 同時初回記録で子プロセスが失敗した（rc1=${_rc1}, rc2=${_rc2}）"
+  fi
+  # (13b) fix/404-page の上限側記録と fix/#404-docs の実施記録が併存しても Issue 404 の和集合へ混ぜない
+  _rr_write 'fix/404-page' $'1\t11111111\t100'
+  _rcd_write 'fix/#404-docs' '# ff-review-conducted v1' '# issue=404' $'22222222\tcodex-cli\t200'
+  MOUT="$(_metrics 404 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=1" "13k: fix/404-page の上限側記録を Issue 404 の実施した巡へ混ぜない"
+  out_lacks "$MOUT" "review_rounds_reported=2" "13k: fix/404-page の HEAD を足して 2 巡にしない"
+  # (13c) 削除済みブランチ相当の .tsv がディレクトリへ置き換わったら (unmeasured)、旧系列は別名 symlink を二重計上しない
+  _rcd_write 'feature/#8819-ok' '# ff-review-conducted v1' '# issue=8819' $'33333333\tcodex-cli\t300'
+  mkdir -p "$RCD_STORE/feature8819-dir.tsv"
+  MOUT="$(_metrics 8819 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=(unmeasured)" "13k: 削除済みブランチの .tsv がディレクトリなら fail-closed で (unmeasured)"
+  _rr_write 'feature/#8820-orig' $'1\t44444444\t400'
+  ln -s "$RR_STORE/$(_rr_key 'feature/#8820-orig').tsv" "$RR_STORE/feature8820-alias.tsv"
+  MOUT="$(_metrics 8820 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds=1" "13k: 旧系列は ff-review-rounds の別名 symlink を二重計上しない"
+  out_lacks "$MOUT" "review_rounds=2" "13k: 旧系列で別名 symlink による 2 巡の二重計上を起こさない"
+  # (14) 複数ブランチ（削除済みブランチ含む）の和集合と重複 HEAD の 1 巡化、およびリモート既定ブランチ trunk での exit 2
+  git -C "$REPO_A" checkout -q -b 'feature/#8818-b1' >/dev/null 2>&1
+  _h8818_shared="$(git -C "$REPO_A" rev-parse HEAD)"
+  _rcr --source codex-cli --head "$_h8818_shared"
+  git -C "$REPO_A" checkout -q -b 'feature/#8818-b2' >/dev/null 2>&1
+  _rcr --source readonly --head "$_h8818_shared"
+  git -C "$REPO_A" commit -q --allow-empty -m 'b2-new' >/dev/null 2>&1
+  _rcr --source counter
+  git -C "$REPO_A" checkout -q 'fix/#91-reflog' >/dev/null 2>&1
+  git -C "$REPO_A" branch -D 'feature/#8818-b1' 'feature/#8818-b2' >/dev/null 2>&1
+  MOUT="$(_metrics 8818 "$MTMP/m" "$REPO_A")"
+  out_has "$MOUT" "review_rounds_reported=2" "13k: 削除済み含む複数ブランチで共有 HEAD は 1 巡・和集合 2 巡"
+  git -C "$REPO_A" checkout -q -b trunk >/dev/null 2>&1
+  git -C "$REPO_A" remote add origin "https://example.invalid/repo.git" >/dev/null 2>&1 || true
+  git -C "$REPO_A" update-ref refs/remotes/origin/trunk "$(git -C "$REPO_A" rev-parse HEAD)" >/dev/null 2>&1
+  git -C "$REPO_A" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk >/dev/null 2>&1
+  _rcr --source codex-cli
+  [ "$RCR_RC" = "2" ] && [ ! -e "$RCD_STORE/trunk.tsv" ] \
+    && ok "13k: リモート既定ブランチ（trunk）では exit 2 で記録しない" || bad "13k: trunk で記録した rc=${RCR_RC}"
+  git -C "$REPO_A" checkout -q 'fix/#91-reflog' >/dev/null 2>&1
 else
   skip "13i: 巡回カウンタのライブラリが無い（${RR_LIB}）"
 fi
@@ -1428,6 +1744,7 @@ contains "$FINISH" "--issue-metrics" "close-issue 5a が hook の記録の読み
 contains "$CLOSE" "effort_wallclock_actual" "close-issue 5a が wall-clock を書き戻す"
 contains "$CLOSE" "effort_instruction_bytes" "close-issue 5a が読み込みバイトを書き戻す"
 contains "$CLOSE" "effort_review_rounds" "close-issue 5a がレビュー巡回数を書き戻す"
+contains "$CLOSE" "effort_review_rounds_reported" "close-issue 5a が実施した巡を書き戻す"
 contains "$CLOSE" "effort_gate_minutes" "close-issue 5a がゲート分を書き戻す"
 contains "$CLOSE" "(unmeasured)" "close-issue 5a が記録なしを (unmeasured) と書く（0 と書かない）"
 # 14i: ゲート分の記録器（tests/run-all.sh が終了時に呼ぶ）。Issue 番号付きブランチでだけ 1 行書き、

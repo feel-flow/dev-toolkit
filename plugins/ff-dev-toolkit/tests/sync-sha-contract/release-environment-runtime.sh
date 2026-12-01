@@ -29,7 +29,7 @@ fi
 [[ "$*" == '-I -' ]] || { echo "unexpected Python arguments: $*" >&2; exit 64; }
 cat >/dev/null
 echo capability >>"$RELEASE_RT_STATE/python.log"
-if [[ -f "$RELEASE_RT_STATE/python.old" ]]; then echo "TypeError: write_text() got an unexpected keyword argument 'newline'" >&2; exit 1; fi
+if [[ -f "$RELEASE_RT_STATE/python.broken" ]]; then echo "Path.write_bytes UTF-8 LF round-trip returned unexpected bytes" >&2; exit 1; fi
 [[ ! -f "$RELEASE_RT_STATE/python.empty" ]] || exit 0
 echo RELEASE_PYTHON_CAPABILITY=ok
 STUB
@@ -90,7 +90,7 @@ release_environment_real_probe_case() {
     && "$(cat "$STATE/suites.log" 2>/dev/null || true)" == "$before_suites" ]]; then
     ok 'real Python and Node execute the helper probe programs without prepare or suites'
   else
-    bad "real-runtime prerequisite control failed (rc=$rc); use an invocation-local PATH with node and Python supporting Path.write_text(newline=...)"
+    bad "real-runtime prerequisite control failed (rc=$rc); use an invocation-local PATH with node and Python supporting isolated UTF-8 LF Path.write_bytes round-trip"
     printf '%s\n' "$output" >&2
   fi
 }
@@ -138,7 +138,7 @@ release_environment_failure_cases() {
       ok "${mode} environment helper stops before prepare or any suite"
     else bad "${mode} environment helper did not fail closed before side effects"; dump; fi
   done
-  for mode in missing-python python.unknown python.old python.empty missing-npm missing-media-tsc media.broken media.empty temp-fail temp-empty temp-file temp-symlink temp-outside temp-nonempty; do
+  for mode in missing-python python.unknown python.broken python.empty missing-npm missing-media-tsc media.broken media.empty temp-fail temp-empty temp-file temp-symlink temp-outside temp-nonempty; do
     case "$mode" in
       missing-python) PATH="$TMP/no-python-bin" run_orch --dry-run ;;
       missing-npm) PATH="$TMP/no-npm-bin" run_orch --dry-run ;;
@@ -228,8 +228,10 @@ STUB
     case "$mode" in
       missing-python|python.unknown)
         if has '判定不能' && has 'PATH='; then ok "${mode}: unavailable path/version has invocation-local recovery"; else bad "${mode}: missing diagnostic/recovery"; dump; fi ;;
-      python.old|python.empty)
-        if has 'Path.write_text(newline=...)' && has 'Python 3.11.9' && has 'PATH='; then ok "${mode}: reports resolved runtime and missing capability"; else bad "${mode}: missing capability diagnostic"; dump; fi ;;
+      python.broken)
+        if has 'Path.write_bytes' && has 'unexpected bytes' && has 'Python 3.11.9' && has 'PATH='; then ok "${mode}: reports resolved runtime and missing capability"; else bad "${mode}: missing capability diagnostic"; dump; fi ;;
+      python.empty)
+        if has 'Path.write_bytes' && has '判定不能' && has 'Python 3.11.9' && has 'PATH='; then ok "${mode}: reports resolved runtime and missing capability"; else bad "${mode}: missing capability diagnostic"; dump; fi ;;
       missing-npm)
         if has 'npm が PATH に無い' && has '判定不能'; then ok 'missing-npm: reports the absent dependency inspector'; else bad 'missing-npm: missing diagnostic'; dump; fi ;;
       temp-fail|temp-empty)

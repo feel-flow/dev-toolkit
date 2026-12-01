@@ -140,6 +140,8 @@ MCP: 取得値: MCPでIssue body/updatedAt（REST updated_at）。形式: 原本
 
 ### 6. 完了報告コメントの投稿
 
+計測区間の予定秒を事前に記録した Issue では、[CLI 区間の予実比較](references/report.md#cli-区間の予実比較)を完了報告に添える。
+
 **日本語**で `--body-file` 投稿する（`<!-- close-issue-report:PR-<PR番号> -->` があれば更新、5b の W の実値を再利用し固定名再構築・mktemp も再実行しない）:
 
 ```bash

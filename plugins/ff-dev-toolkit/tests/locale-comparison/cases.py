@@ -202,7 +202,7 @@ class LocaleComparison(unittest.TestCase):
             wanted, other = "/repo/承認/.git", "/repo/記録/.git"
             (root / "wallclock.tsv").write_text(f"777\tstart\t100\tstart\ts1\tbranch\t{wanted}\n777\tend\t200\tend\ts1\tbranch\t{wanted}\n777\tstart\t10\twrong\ts2\tbranch\t{other}\n777\tend\t4000\twrong\ts2\tbranch\t{other}\n", encoding='utf-8')
             (root / "instruction-bytes.tsv").write_text(f"777\ts1\t11\tiso\tx\t{wanted}\n777\ts2\t99\tiso\tx\t{other}\n", encoding='utf-8')
-            helpers = 'metrics_repo_key() { printf "%s" "$1"; }; metrics_reflog_start() { :; }; metrics_review_rounds() { :; }; metrics_gate_minutes() { :; };\n'
+            helpers = 'metrics_repo_key() { printf "%s" "$1"; }; metrics_reflog_start() { :; }; metrics_review_rounds() { :; }; metrics_review_rounds_reported() { :; }; metrics_gate_minutes() { :; };\n'
             body = helpers + function("scripts/effort-report.sh", "metrics_issue_report") + '\nmetrics_issue_report "$@"'
             expected = f"issue=777\nmetrics_dir={root}\nrepo={wanted}\nwallclock_source=hook\nwallclock_start=start\nwallclock_end=end\nwallclock_actual_h=0.0\ninstruction_bytes=11\n"
             self.each(body, ["777", root, wanted], expected=expected)
