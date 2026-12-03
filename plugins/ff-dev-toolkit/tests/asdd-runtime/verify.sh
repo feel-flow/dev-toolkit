@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 空振り検出: 不完全/欠落検索・未信頼marker・検索0件の一覧省略・raw stderr漏洩・workテスト本体の無効化を変異で赤、無害コメントを緑と実測。必須3ケースの成功出力が無い回も赤。
+# 空振り検出: 不完全/欠落検索・未信頼marker・検索0件の一覧省略・raw stderr漏洩・workテスト本体の無効化を変異で赤、無害コメントを緑と実測。必須ケースの成功出力が無い回も赤。
+# 空振り検出: 既存Issueの紐付け（信頼できない作成者・別taskIdの印・別Issueに記録済み・読み戻し）と起票ラベル（実在照合・照会失敗をunverified・既存Issueのラベル不変、再試行で前回の報告を引き継ぐ条件の名前照合・本文に今回のevent、labelsを外した再試行で前回の報告を捨てる、今回Issueを記録していない失敗で報告を返さない、最新の本文に印があれば追記しない）の判定を1つずつ外す変異12件と、issue/labelsをeventへ含める変異1件、印の早期returnを信頼判定より前へ動かす変異1件、Issue確定の判定を前回から引き継いだIssueで代用する変異1件の計15件を、それぞれ対応するworkテストの赤として実測（2026-12-03）。
 # 空振り検出: generate.mjs の probeMultiReview が MULTI_AGENT_LANE_PRECHECK=off を渡さないと、--check が codex app-server を呼んだとして 1 件赤になる（2026-11-25 実測）。
 set -euo pipefail
 test_root="$(cd "$(dirname "$0")" && pwd)"
@@ -11,7 +12,7 @@ marker="$(mktemp "${TMPDIR:-/tmp}/asdd-skip.XXXXXX")"
 output="$(mktemp "${TMPDIR:-/tmp}/asdd-output.XXXXXX")"
 trap 'rm -f "$marker" "$output"' EXIT HUP INT TERM
 rc=0
-# 必須3ケースの成功行を照合するため reporter を固定する。既定 reporter は
+# 必須ケースの成功行を照合するため reporter を固定する。既定 reporter は
 # stdout が TTY かどうかと Node の版で動き、手元と CI で結果が変わる。
 # 起動側へ一律 pin するのが横断ガードの契約
 # （tests/lib/node-test-reporter.sh）。下の marker 経由の skip 受け渡しは reporter に
@@ -23,7 +24,16 @@ cat "$output" || rc=1
 for required in \
   'large history reuses a closed trusted task with one search and one current Issue read' \
   'search indexing delay falls back to bounded pages and finds historical records before creating' \
-  'the real child-process adapter redacts authentication errors for record and status CLI'; do
+  'the real child-process adapter redacts authentication errors for record and status CLI' \
+  'records that name no Issue or labels keep the event, calls and create argv unchanged' \
+  'a named existing Issue is linked once and later records and status find it without naming it' \
+  'linking refuses pull requests, other repositories, untrusted openers, other tasks and a task recorded elsewhere before any write' \
+  'labels are verified across pages and only existing names reach the create argv' \
+  'a lost link response is reconciled by its marker without editing again' \
+  'a failed or malformed label lookup files the Issue without labels and reports them unverified' \
+  'a lost creation response keeps the labels report of the filing that happened' \
+  'a filing that truly failed is never reported as labels applied to the Issue used afterwards' \
+  'issue and labels values are validated before any GitHub call'; do
   if ! grep -F "✔ ${required} (" "$output" >/dev/null; then
     echo "✗ ASDD recording case was not successfully executed: ${required}" >&2
     rc=1

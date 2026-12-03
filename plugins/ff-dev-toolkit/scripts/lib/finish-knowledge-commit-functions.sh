@@ -372,11 +372,11 @@ kc_pr() {
 # `add --ace-playbook <PLAYBOOK>`: /ace-curate のコミット手順がスキル本文の fence で組み立てていた記録パスと
 # claim の有無をここで決める（Issue `#2454`）。fence で lib/playbook-changelog-functions.sh を source すると、
 # Bash ツールの対話シェルが zsh の回は BASH_SOURCE が空になり、隣の reader を探せず止まる。記録するのは
-# PLAYBOOK・選択した Changelog（PLAYBOOK と別のファイルで、変更か未追跡のとき）・同階層 playbook/ の変更と
-# 未追跡・PENDING_CANDIDATES.md（在るとき）。PLAYBOOK が HEAD から変わったときだけ同じ文書の --claim を足す
+# PLAYBOOK・選択した Changelog（PLAYBOOK と別のファイルで、変更か未追跡のとき）・同階層 playbook/ の変更（stage
+# 済みを含む）と未追跡（削除・rename は記録できないので止める）・PENDING_CANDIDATES.md（在るとき）。PLAYBOOK が HEAD から変わったときだけ同じ文書の --claim を足す
 # （保留候補だけの回は claim を再生成しない）。kc_add の local（pathspecs / claim_docs）へ追記する
 kc_ace_playbook_collect() { # <PLAYBOOK>
-  local book="$1" book_abs book_dir book_top book_prefix book_rel changelog changelog_rel rc doc listing kpath
+  local book="$1" book_abs book_dir book_top book_prefix book_rel changelog changelog_rel rc doc listing kpath gone gone_seen
   [[ -n "$book" ]] || die_env "--ace-playbook の PLAYBOOK パスが空です" "解決済みの PLAYBOOK パスを渡す"
   need_bundled lib/abs-path.sh
   need_bundled lib/git-literal-pathspec.sh
@@ -411,12 +411,29 @@ kc_ace_playbook_collect() { # <PLAYBOOK>
     esac
   fi
   if [[ -d "$book_dir/playbook" ]]; then
+    # playbook/ は HEAD・索引・作業ツリーのどれか 2 つが食い違うパスと未追跡をすべて列挙する（HEAD と索引の差 +
+    # 索引と作業ツリーの差 + 未追跡）。`ls-files -m` だけでは stage 済みで作業ツリーと一致したカテゴリ本文
+    # （discard 後の add し直し）が落ちていた（Issue `#3154`）。--no-renames は rename 元を落とさないため
     listing="$(mktemp)" || die_env "一時ファイルを作れません" "TMPDIR を書ける場所へ向けて再実行する"
-    if ! ff_git_literal "$repo_root" ls-files -z -mo --exclude-standard -- "${book_prefix}playbook" >"$listing"; then
+    if ! ff_git_literal "$repo_root" diff --cached --name-only -z --no-renames HEAD -- "${book_prefix}playbook" >"$listing" \
+      || ! ff_git_literal "$repo_root" ls-files -z -mo --exclude-standard -- "${book_prefix}playbook" >>"$listing"; then
       rm -f -- "$listing"; die_env "playbook/ の変更を列挙できません: ${book_prefix}playbook" "git の状態（HEAD の有無・GIT_ICASE_PATHSPECS）を確かめて再実行する"
     fi
-    while IFS= read -r -d '' kpath; do pathspecs+=("$repo_root/$kpath"); done <"$listing"
+    gone=""; gone_seen=$'\n'
+    while IFS= read -r -d '' kpath; do
+      if [[ -e "$repo_root/$kpath" ]]; then
+        pathspecs+=("$repo_root/$kpath")
+      elif [[ "$gone_seen" != *$'\n'"$kpath"$'\n'* ]]; then
+        # 索引にだけ在るパスは diff --cached と ls-files -m の両方に出るので、名指しは 1 回にする
+        gone_seen+="${kpath}"$'\n'; gone="${gone:+${gone} }${kpath}"
+      fi
+    done <"$listing"
     rm -f -- "$listing"
+    # 作業ツリーに無いパス（削除・rename の元・stage 後に消した新規）は書き込み口が記録できない（実在と内容の
+    # hash を前提にする）。黙って外すとそのパスだけがコミットから漏れるので、claim の再生成と stage より前に止める。
+    # 戻し方は状態で違う。索引に残っているパスへ `restore --staged` を案内すると、stage した内容が HEAD へ戻って消える
+    [[ -z "$gone" ]] || die_env "--ace-playbook は playbook/ の削除・rename を記録できません: ${gone}（stage も保留記録も変えていません）" \
+      "リポジトリのルートで git status --short -- ${book_prefix}playbook を見て戻してから再実行する。2 文字目が D（AD・MD・「 D」）は索引に残っているので git restore --worktree -- <path>、「D 」（stage 済みの削除）は git restore --staged --worktree -- <path> か削除だけを先に別のコミットに、「R 」（rename）は git mv で元の名前へ戻すか rename だけを先に別のコミットにする"
   fi
   [[ ! -f "$book_dir/PENDING_CANDIDATES.md" ]] || pathspecs+=("$repo_root/${book_prefix}PENDING_CANDIDATES.md")
   rc=0; ff_git_literal "$repo_root" diff --quiet HEAD -- "$book_rel" || rc=$?

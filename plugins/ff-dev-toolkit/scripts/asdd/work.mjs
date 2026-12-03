@@ -188,6 +188,7 @@ function searchedIssues(repository, taskId, command) {
   }
 }
 const marker = task => `<!-- asdd-task:${task} -->`;
+const taskMarkers = body => [...String(body ?? '').matchAll(/<!-- asdd-task:([a-zA-Z0-9][a-zA-Z0-9_-]{0,79}) -->/g)].map(match => match[1]);
 const eventMarker = event => `<!-- asdd-event:${event} -->`;
 const listText = items => items.length ? items.map(item => `- ${item}`).join('\n') : 'なし';
 const saveState = (root, state) => {
@@ -201,10 +202,31 @@ function readState(root) {
   const file = projectPath(root, '.asdd/local/work.json');
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { schemaVersion: 1, tasks: {} };
 }
+// The content fields are the record's identity (its event). `issue` and `labels` only steer
+// where and how the record is filed, so naming them or not never changes the event: a retry
+// that drops them after linking or filing reuses the same comment instead of duplicating it.
+const RECORD_FIELDS = ['taskId', 'title', 'summary', 'doneWhen', 'decisions', 'openItems', 'nextSteps', 'files'];
+const FILING_FIELDS = ['issue', 'labels'];
+const recordContent = record => Object.fromEntries(RECORD_FIELDS.map(field => [field, record[field]]));
+// `gh --label` reads its value as CSV, so a comma or double quote would split or rewrite the
+// name before it reaches GitHub. Length is not capped here: a name the repository does not
+// have is reported as absent by the exact-match check.
+function validateLabels(labels) {
+  if (!Array.isArray(labels)) throw new Error('labels must be an array of label names');
+  const seen = new Set();
+  for (const label of labels) {
+    if (typeof label !== 'string' || !label.trim() || label !== label.trim()
+      || /[,"\x00-\x1f\x7f]/.test(label)) throw new Error('Each label must be a GitHub label name without commas, double quotes or control characters');
+    // GitHub treats label names case-insensitively.
+    if (seen.has(label.toLowerCase())) throw new Error('Duplicate label');
+    seen.add(label.toLowerCase());
+  }
+}
 export function validateRecord(record) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Record must be an object');
-  const fields = ['taskId', 'title', 'summary', 'doneWhen', 'decisions', 'openItems', 'nextSteps', 'files'];
-  if (Object.keys(record).some(key => !fields.includes(key))) throw new Error('Unknown record field');
+  if (Object.keys(record).some(key => !RECORD_FIELDS.includes(key) && !FILING_FIELDS.includes(key))) throw new Error('Unknown record field');
+  if (Object.hasOwn(record, 'issue') && (!Number.isSafeInteger(record.issue) || record.issue <= 0)) throw new Error('issue must be a positive Issue number');
+  if (Object.hasOwn(record, 'labels')) validateLabels(record.labels);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(record.taskId ?? '')) throw new Error('Use a stable taskId (letters, numbers, hyphen, underscore)');
   for (const field of ['title', 'summary']) if (typeof record[field] !== 'string' || !record[field].trim()) throw new Error(`${field} is required`);
   for (const field of ['doneWhen', 'decisions', 'openItems', 'nextSteps', 'files']) {
@@ -215,7 +237,7 @@ export function validateRecord(record) {
   record.files.forEach(relativePath);
   // JSON key order can change when another conversation recreates the same
   // record. Identity follows the field values, not the serializer's ordering.
-  return Object.fromEntries(fields.map(field => [field, record[field]]));
+  return { ...recordContent(record), ...Object.fromEntries(FILING_FIELDS.filter(field => Object.hasOwn(record, field)).map(field => [field, record[field]])) };
 }
 function settings(root) {
   const config = loadConfig(root);
@@ -229,15 +251,19 @@ function recordingActor(command) {
   if (!Number.isSafeInteger(actor?.id) || actor.id <= 0) throw new Error('Cannot verify the GitHub recording account');
   return actor;
 }
+// Whether a current Issue read is one a trusted account opened in the agreed repository.
+// Lookup and linking share this predicate: a link stamps only Issues that lookup will accept
+// afterwards, so the next record finds the linked Issue instead of filing a duplicate.
+function recordable(repository, issue, actor) {
+  if (!Number.isSafeInteger(issue?.number) || issue.number <= 0 || !Object.hasOwn(issue, 'body')
+    || (issue.body !== null && typeof issue.body !== 'string')) throw new Error('GitHub Issue is invalid; lookup is unconfirmed');
+  if (issue.pull_request) return false;
+  if (typeof issue.html_url !== 'string' || issue.html_url.toLowerCase() !== `https://github.com/${repository}/issues/${issue.number}`.toLowerCase()) throw new Error('GitHub Issue destination differs; lookup is unconfirmed');
+  return trustedRecord(issue, actor);
+}
 function issueFor(repository, taskId, command, actor, verifyUnique = false) {
   const matches = [];
-  const accepts = issue => {
-    if (!Number.isSafeInteger(issue?.number) || issue.number <= 0 || !Object.hasOwn(issue, 'body')
-      || (issue.body !== null && typeof issue.body !== 'string')) throw new Error('GitHub Issue is invalid; lookup is unconfirmed');
-    if (issue.pull_request) return false;
-    if (typeof issue.html_url !== 'string' || issue.html_url.toLowerCase() !== `https://github.com/${repository}/issues/${issue.number}`.toLowerCase()) throw new Error('GitHub Issue destination differs; lookup is unconfirmed');
-    return trustedRecord(issue, actor) && issue.body?.includes(marker(taskId));
-  };
+  const accepts = issue => recordable(repository, issue, actor) && issue.body?.includes(marker(taskId));
   const add = issue => {
     if (accepts(issue)) matches.push(issue);
     if (matches.length > 1) throw new Error('Duplicate task records: reconcile the existing issues before continuing');
@@ -256,6 +282,42 @@ function issueFor(repository, taskId, command, actor, verifyUnique = false) {
 }
 function commentsFor(repository, number, command) {
   return [...listedEntries(`repos/${repository}/issues/${number}/comments`, command)];
+}
+// Adopt an Issue that was filed before recording (by hand, by create-issue, or before the
+// recording settings existed). Every check runs on a fresh read before the only write, which
+// appends the task marker and keeps the rest of the body as written.
+function linkIssue(repository, taskId, number, command, actor) {
+  const read = () => apiJSON(command, [`repos/${repository}/issues/${number}`]);
+  const issue = read();
+  if (issue?.number !== number) throw new Error('GitHub Issue identity differs; lookup is unconfirmed');
+  const trusted = recordable(repository, issue, actor);
+  if (issue.pull_request) throw new Error(`Issue ${number} is a pull request; link an Issue instead`);
+  if (!trusted) throw new Error(`Issue ${number} was not opened by the recording account or a repository owner, member or collaborator; it cannot be linked`);
+  if (taskMarkers(issue.body).some(task => task !== taskId)) throw new Error(`Issue ${number} already records another task; link a different Issue`);
+  // A listing that lags behind the fresh read can miss a marker already appended; never append it twice.
+  if (issue.body?.includes(marker(taskId))) return issue;
+  command('gh', ['issue', 'edit', String(number), '--repo', repository, '--body-file', '-'], issue.body ? `${issue.body}\n\n${marker(taskId)}\n` : `${marker(taskId)}\n`);
+  const linked = read();
+  if (linked?.number !== number || !recordable(repository, linked, actor) || !linked.body?.includes(marker(taskId))) {
+    throw new Error('Issue link was not confirmed; inspect the Issue before retrying');
+  }
+  return linked;
+}
+// verify-then-skip: name only labels the repository has, so one missing label cannot fail the
+// whole filing. A lookup that fails is "unverified", never "absent" — reporting absence would
+// invite recreating labels that already exist.
+function existingLabels(repository, requested, command) {
+  const names = new Set();
+  try {
+    for (const entry of listedEntries(`repos/${repository}/labels`, command)) {
+      if (typeof entry?.name !== 'string') throw new Error('GitHub label is invalid');
+      names.add(entry.name);
+    }
+  } catch {
+    return { applied: [], skipped: requested.map(name => ({ name, reason: 'unverified' })) };
+  }
+  return { applied: requested.filter(name => names.has(name)),
+    skipped: requested.filter(name => !names.has(name)).map(name => ({ name, reason: 'absent' })) };
 }
 function historyCommit(event, command) {
   const candidates = command('git', ['log', '--no-show-signature', '--format=%H', '--fixed-strings', `--grep=ASDD event ${event}`, 'HEAD']).split('\n').filter(Boolean);
@@ -315,7 +377,7 @@ function preflight(root, record, github, command) {
     if (!fs.statSync(target).isFile()) throw new Error(`Artifact is not a file: ${file}`);
     fileHashes[file] = hash(fs.readFileSync(target));
   }
-  const event = hash(JSON.stringify({ record, fileHashes, repository: github.repository }));
+  const event = hash(JSON.stringify({ record: recordContent(record), fileHashes, repository: github.repository }));
   if (github.saveHistory && record.files.length) {
     const origin = command('git', ['remote', 'get-url', 'origin']);
     const repository = origin.replace(/^git@github\.com:/, '').replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
@@ -343,24 +405,53 @@ export function recordWork(root, record, { apply = false, command = (cmd, args, 
   const github = settings(root);
   const event = preflight(root, record, github, command);
   const body = `${marker(record.taskId)}\n${eventMarker(event)}\n\n## 現在地\n\n${record.summary}\n\n## 完成条件\n\n${listText(record.doneWhen)}\n\n## 決定\n\n${listText(record.decisions)}\n\n## 未決事項\n\n${listText(record.openItems)}\n\n## 成果物\n\n${listText(record.files)}\n\n## 次の作業\n\n${listText(record.nextSteps)}\n`;
-  if (!apply) return { repository: github.repository, event, body, files: record.files, saveHistory: github.saveHistory, applied: false };
+  const requested = Object.fromEntries(FILING_FIELDS.filter(field => Object.hasOwn(record, field)).map(field => [field, record[field]]));
+  if (!apply) return { repository: github.repository, event, body, files: record.files, saveHistory: github.saveHistory, applied: false,
+    ...(Object.keys(requested).length ? { requested } : {}) };
   const lock = projectPath(root, '.asdd/work.lock');
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   const fd = fs.openSync(lock, 'wx');
-  let state, progress, phase = 'recording-account';
+  let state, progress, phase = 'recording-account', recordedNow = false;
   try {
     state = readState(root);
     const prior = state.tasks[record.taskId];
     progress = { issue: null, commit: null, pushed: false, ...(prior?.event === event ? prior : {}),
       event, status: 'pending', checkedAt: new Date().toISOString() };
+    // Labels are not part of the event, so a retry that drops them must not inherit the last report.
+    if (!record.labels?.length) delete progress.labels;
     state.tasks[record.taskId] = progress;
     saveState(root, state);
     const actor = recordingActor(command);
     phase = 'issue-lookup';
     let issue = issueFor(github.repository, record.taskId, command, actor, true);
+    if (record.issue !== undefined) {
+      // A named Issue never leads to filing a new one: it is reused, linked, or refused.
+      if (issue && issue.number !== record.issue) throw new Error(`This task is already recorded in Issue ${issue.number}; record there or choose another taskId`);
+      if (!issue) {
+        phase = 'issue-link';
+        issue = linkIssue(github.repository, record.taskId, record.issue, command, actor);
+        progress.linked = true;
+      }
+    }
+    // Labels are chosen when filing. An existing Issue keeps the labels people gave it. A retry
+    // of this event may keep the report of a filing whose response was lost, but only when the
+    // Issue in hand is that filing — its body carries this event, which only the filing writes
+    // (linking appends the task marker alone, and other records carry their own event) — and the
+    // report covers the names requested now. A filing that truly failed is never reported as
+    // labels applied to whichever Issue is used afterwards.
+    if (issue && record.labels?.length) {
+      const reported = progress.labels;
+      const carried = issue.body?.includes(eventMarker(event)) && Array.isArray(reported?.applied) && Array.isArray(reported?.skipped)
+        && [...reported.applied, ...reported.skipped.map(entry => entry?.name)].sort().join('\n') === [...record.labels].sort().join('\n');
+      if (!carried) progress.labels = { applied: [], skipped: record.labels.map(name => ({ name, reason: 'existing-issue' })) };
+    }
     if (!issue) {
       phase = 'issue-create';
-      const url = command('gh', ['issue', 'create', '--repo', github.repository, '--title', record.title, '--body-file', '-'], body);
+      const labels = record.labels?.length ? existingLabels(github.repository, record.labels, command) : null;
+      if (labels) { progress.labels = labels; saveState(root, state); }
+      // Verified names ride on the create argv itself, so the Issue and its labels appear together.
+      const url = command('gh', ['issue', 'create', '--repo', github.repository, '--title', record.title,
+        ...(labels?.applied ?? []).flatMap(name => ['--label', name]), '--body-file', '-'], body);
       const match = url.match(new RegExp(`^https://github\\.com/${github.repository.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/issues/(\\d+)$`, 'i'));
       if (!match) throw new Error('Issue creation result is uncertain; inspect existing records before retry');
       issue = { number: Number(match[1]), html_url: url, body };
@@ -371,7 +462,7 @@ export function recordWork(root, record, { apply = false, command = (cmd, args, 
         command('gh', ['issue', 'comment', String(issue.number), '--repo', github.repository, '--body-file', '-'], body);
       }
     }
-    progress.issue = issue.html_url; progress.status = 'issue-recorded'; saveState(root, state);
+    progress.issue = issue.html_url; progress.status = 'issue-recorded'; saveState(root, state); recordedNow = true;
     if (github.saveHistory && record.files.length) {
       phase = 'history-save';
       // Include only explicitly selected paths; never stage the whole working tree.
@@ -428,7 +519,12 @@ export function recordWork(root, record, { apply = false, command = (cmd, args, 
     // Child-process stderr can contain credentials. Report stage and exit status, not raw command output.
     const kind = error.kind ?? (error.status !== undefined || error.code ? externalKind(error) : 'validation');
     const reason = kind === 'validation' ? error.message : `External operation failed (${kind}; ${phase})`;
-    return { ...progress, status: 'unsynced', error: reason, failure: { kind, phase, outcome: 'unconfirmed' } };
+    // Labels are applied only together with an Issue; unless this run recorded one, report none
+    // (an Issue kept from an earlier run says nothing about the labels asked for now). The saved
+    // report stays, so a retry can still recover a filing whose response was lost.
+    const result = { ...progress };
+    if (!recordedNow) delete result.labels;
+    return { ...result, status: 'unsynced', error: reason, failure: { kind, phase, outcome: 'unconfirmed' } };
   } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
 }
 export function workStatus(root, taskId, { command = (cmd, args, input) => run(root, cmd, args, input) } = {}) {

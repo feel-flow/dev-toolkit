@@ -276,7 +276,7 @@ MCP: 取得値: MCP でpush した SHA の run status / conclusion / workflowNam
 git checkout -b "$ACE_BRANCH"
 commit_type="knowledge"
 if [[ "$ACE_MODE" == sources ]]; then origin=(--issue "${ISSUE_NUMBER:?}"); else origin=(--pr "${PR_NUMBER:?}"); fi
-# 記録パス（PLAYBOOK・選択した Changelog・playbook/ 配下の変更と追加・保留候補）と claim の有無は --ace-playbook が決める
+# 記録パス（PLAYBOOK・選択した Changelog・playbook/ 配下の HEAD からの変更（stage 済みを含む）と追加・保留候補）と claim の有無は --ace-playbook が決める
 # 既定配置の例。独自配置なら解決済みの ACE_PLAYBOOK_REL を --ace-playbook へ渡す。
 FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/scripts/finish.sh" knowledge-commit add --ace-playbook docs/08-knowledge/PLAYBOOK.md --source ace --id "${ACE_ID}" --summary "${ACE_SUMMARY}" ${origin[@]+"${origin[@]}"} --category "<category[, category...]>" --type "${commit_type}" || exit 1
 # この新規専用 PR 経路は /retrospective へ合流させず、ここで即 commit する
@@ -286,7 +286,7 @@ FF_DEV_TOOLKIT_ROOT="${FF_DEV_TOOLKIT_ROOT}" bash "${FF_DEV_TOOLKIT_ROOT}/script
 # レビュー後 squash merge → /merge-cleanup
 ```
 
-<!--7aebd30a1aeba368-->
+<!--71ae10a886522705-->
 MCP: 取得値: MCP でPLAN と一致する作成後 PR の head / base / title / body / SHA を取得。形式: knowledge fixture の fresh raw JSON を同じ index に保存。渡し先: knowledge-commit pr --github-input /absolute/index.json へ渡す。PLAN の原文を既存 create_pull_request で実 write 後に再実行する。不足時: 必須の MCP 能力 / 値が欠ければ操作名と項目を示して停止。
 
 > `knowledge:` 付き PLAYBOOK 単独コミットの `<default-branch>` 直 push は意図的フローであり、通常のコード変更に対する「統合ブランチへの直 push 禁止」ルールとは別物として扱う。ただし default branch が保護されているリポジトリではこの経路に到達できない — その場合は保護判定に従い「PR 経由」（必須）を使う。

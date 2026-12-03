@@ -370,7 +370,7 @@ make_real_root() { # $1: ルートパス
   done
   make_stub "$root/scripts/release-dev-toolkit.sh" ""
   mkdir -p "$root/scripts/lib"
-  cp "$REPO_ROOT/scripts/lib/release-hook-functions.sh" "$root/scripts/lib/"
+  cp "$REPO_ROOT/scripts/lib/release-hook-functions.sh" "$REPO_ROOT/scripts/lib/release-hook-launch.mjs" "$root/scripts/lib/"
   make_stub "$root/scripts/check-public-dependabot-health.sh" "GRAPH_MANIFESTS=1
 OPEN_ALERTS=0
 GHOST_ALERTS=0"
@@ -415,8 +415,15 @@ markers_for() { # $1: hook 名
 
 # 未実行の marker を空白区切りで返す（空 = 全て実行された）
 missing_markers() { # $1: ルート / $2: hook 名
-  local m out=""
+  local m attempt out=""
   for m in $(markers_for "$2"); do
+    if [ "$m" = scripts/release-dev-toolkit.sh ]; then
+      # The worker can create the execution marker after the hook returns.
+      for ((attempt = 0; attempt < 50; attempt++)); do
+        [ ! -f "$1/$m.ran" ] || break
+        sleep 0.1
+      done
+    fi
     [ -f "$1/$m.ran" ] || out="${out} $m"
   done
   printf '%s' "$out"

@@ -38,6 +38,7 @@ STUB
 case "${1:-}" in
   -p) echo 22; exit 0 ;;
   -e) echo manifest >>"$RELEASE_RT_STATE/node.log"; exit 0 ;;
+  */scripts/lib/release-hook-launch.mjs) exec "$RELEASE_RT_REAL_NODE" "$@" ;;
 esac
 echo "unexpected node arguments: $*" >&2
 exit 64

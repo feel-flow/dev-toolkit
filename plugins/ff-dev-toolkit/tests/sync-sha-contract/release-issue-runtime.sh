@@ -27,7 +27,7 @@ PUBLIC_URL=https://github.com/feel-flow/ff-dev-toolkit
 ISSUE_RUNNING='{"number":7,"data":{"owner":{"token":"probe-token"}}}'
 issue_lock() { :; }
 issue_load() { :; }
-issue_unlock() { RELEASE_ISSUE_LOCK=""; }
+issue_unlock() { RELEASE_ISSUE_UNLOCK_COMMIT=""; }
 issue_comment() { printf 'COMMENT=%s\n' "$2"; }
 issue_api() { printf '%s\n' '{"state":"closed"}'; }
 case "${3:-}" in
@@ -254,6 +254,15 @@ PROBE
     printf '    | %s\n' "$out" >&2
   fi
 }
+wait_release_hook_result() {
+  local attempt
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ ! -f "$SSOT/.git/ff-release-hook-result" ]] || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 release_issue_cases() {
   echo "-- release: private Issue handoff and fixed HEAD --"
   local issue_db="$STATE/release-issues.json" approved version before pub_before saved first second private_repo dry_plan forged pinned other tail_before notice_order crlf_dry_rc
@@ -469,11 +478,16 @@ STUB
     cp "$HOOK" "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh"
     cp "$REPO_ROOT/.claude/hooks/session-start-sync-drift.sh" "$SSOT/.claude/hooks/"
     printf '%s\n' plugins/ff-dev-toolkit/skills/demo/SKILL.md changelog.d/2649.fixed.release-issue.md >"$STATE/pr-files"
-    OUT="$(printf '%s' '{"tool_input":{"command":"gh pr merge 77 --squash"}}' | bash "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh" 2>&1)"
-    if has "issues/2 RELEASE_DUE=" && ! has "しますか"; then ok "PostToolUse は受付 URL と時期だけ通知"; else bad "PostToolUse の受付通知"; dump; fi
+    local merge_event='{"tool_input":{"command":"gh pr merge 77 --squash"}}'
+    OUT="$(bash "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh" <<<"$merge_event" 2>&1)"
+    if ! wait_release_hook_result; then bad "PostToolUse の受付更新が完了しない"; dump; return; fi
     : >"$STATE/drift.stale"
     OUT="$(bash "$SSOT/.claude/hooks/session-start-sync-drift.sh" </dev/null 2>&1)"
+    if has "issues/2 RELEASE_DUE=" && ! has "しますか"; then ok "SessionStart は前回の受付 URL と時期だけ通知"; else bad "前回の受付通知"; dump; fi
+    if ! wait_release_hook_result; then bad "SessionStart の受付失敗が記録されない"; dump; return; fi
     rm "$STATE/drift.stale"
-    if has "最新の未同期件数を確かめられない" && ! has "しますか"; then ok "SessionStart の受付失敗は理由だけ通知"; else bad "SessionStart の失敗通知"; dump; fi
+    OUT="$(bash "$SSOT/.claude/hooks/post-merge-dev-toolkit-sync.sh" <<<"$merge_event" 2>&1)"
+    if has "最新の未同期件数を確かめられない" && ! has "しますか"; then ok "PostToolUse は前回の受付失敗の理由だけ通知"; else bad "前回の受付失敗の通知"; dump; fi
+    wait_release_hook_result || bad "PostToolUse の再更新が完了しない"
   fi
 }

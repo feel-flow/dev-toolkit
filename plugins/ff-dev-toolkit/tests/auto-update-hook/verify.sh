@@ -10,10 +10,11 @@
 #   - 引数なしの marketplace update（登録名に依存しない）と、plugin list --json
 #     から解決した ff-dev-toolkit@<marketplace> に現れる marketplace 集合に属する
 #     導入済みプラグイン全体の本体 update（各 scope と非 TTY 必須の -y 付き）を発行する。
-#     別マーケットプレイスのプラグインや不正 ID は更新しない
+#     別マーケットプレイスのプラグイン・claude.ai 同期（scope=synced / @synced）・
+#     ビルトイン（@builtin）・不正 ID は更新しない
 #   - jq 不在時は plain の plugin list 出力から ff-dev-toolkit と同じマーケットプレイスの
-#     登録 ID をすべて拾い、`claude plugin update -y <ID>` を呼ぶ（別マーケットプレイスや
-#     Synced from claude.ai セクションは対象外）
+#     登録 ID をすべて拾い、`claude plugin update -y <ID>` を呼ぶ（別マーケットプレイス・
+#     Synced from claude.ai / Built-in plugins セクション・@synced / @builtin は対象外）
 #   - 同日 2 回目の実行は日付ゲートで間引かれ、claude を一切呼ばない
 #     （ゲートは noclobber の atomic create — 並行セッションの二重実行も防ぐ）
 #   - 日付が変われば再実行し、古いゲートファイルを掃除する
@@ -27,7 +28,7 @@
 #
 # bash 3.2 互換。ネットワークには触らない（claude は記録 stub）。
 #
-# 空振り検出: TARGET が不在なら冒頭で即 exit 1（赤）、plugin update を ff-dev-toolkit だけに絞る・別マーケットプレイスを含める・途中失敗で打ち切る変異を与えるとそれぞれケース 1 / 7 / 7b が赤になる。
+# 空振り検出: TARGET が不在なら冒頭で即 exit 1（赤）、plugin update を ff-dev-toolkit だけに絞る・別マーケットプレイスを含める・途中失敗で打ち切る・jq 経路の synced 除外を外す・plain 経路の Built-in plugins 除外を外す変異を与えるとそれぞれケース 1 / 2b / 7 / 7b が赤になる。
 # run-all-required: no — jq 不在での skip を許容する（一時領域依存 suite の必須判断で名簿へ載せなかった側）
 
 set -euo pipefail
@@ -79,36 +80,74 @@ if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
   if [ "\${3:-}" = "--json" ]; then
     if [ "\${STUB_BAD_JSON:-0}" = "1" ]; then
       printf '%s\n' "not-json"
+    elif [ "\${STUB_SYNCED_ONLY:-0}" = "1" ]; then
+      printf '%s\n' '[{"id":"ff-dev-toolkit@synced","scope":"synced","version":"unknown"},{"id":"org-only@synced","scope":"synced","version":"0.2.0"},{"id":"ff-dev-toolkit@builtin","scope":"user","version":"unknown"},{"id":"cc-plugin-agents-md@builtin","scope":"user","version":"unknown"}]'
     else
-      printf '%s\n' '[null,{"id":"early-plugin@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@marketplace-a","scope":"user"},{"id":"other-plugin@marketplace-a","scope":"user"},{"id":"shared-plugin@marketplace-a","scope":"project"},{"id":"shared-plugin@marketplace-a","scope":"project"},{"id":"noscp-plugin@marketplace-a"},{"id":"badscp-plugin@marketplace-a","scope":"user\n--evil"},{"id":"ok\n--evil@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@marketplace-b","scope":"project"},{"id":"second-plugin@marketplace-b","scope":"local"},{"id":"third-party@marketplace-x","scope":"user"},{"id":"other-extra@marketplace-a-extra","scope":"user"},{"id":"my-ff-dev-toolkit@marketplace-y","scope":"user"},{"id":"sibling-y@marketplace-y","scope":"user"},{"id":"--evil@marketplace-a","scope":"user"}]'
+      printf '%s\n' '[null,{"id":"early-plugin@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@marketplace-a","scope":"user"},{"id":"other-plugin@marketplace-a","scope":"user"},{"id":"shared-plugin@marketplace-a","scope":"project"},{"id":"shared-plugin@marketplace-a","scope":"project"},{"id":"noscp-plugin@marketplace-a"},{"id":"badscp-plugin@marketplace-a","scope":"user\n--evil"},{"id":"ok\n--evil@marketplace-a","scope":"user"},{"id":"synced-scope@marketplace-a","scope":"synced"},{"id":"builtin-scope@marketplace-a","scope":"builtin"},{"id":"ff-dev-toolkit@marketplace-b","scope":"project"},{"id":"second-plugin@marketplace-b","scope":"local"},{"id":"third-party@marketplace-x","scope":"user"},{"id":"other-extra@marketplace-a-extra","scope":"user"},{"id":"my-ff-dev-toolkit@marketplace-y","scope":"user"},{"id":"sibling-y@marketplace-y","scope":"user"},{"id":"--evil@marketplace-a","scope":"user"},{"id":"ff-dev-toolkit@synced","scope":"synced","version":"unknown"},{"id":"org-only@synced","scope":"synced","version":"0.2.0"},{"id":"ff-dev-toolkit@builtin","scope":"user","version":"unknown"},{"id":"cc-plugin-agents-md@builtin","scope":"user","version":"unknown"}]'
     fi
   else
-    printf '%s\r\n' \
-      "Installed plugins:" \
-      "" \
-      "  ❯ early-plugin@marketplace-a (v0.9.0)" \
-      "  ❯ ff-dev-toolkit@marketplace-a (v0.1.0)" \
-      "  ❯ other-plugin@marketplace-a (v1.0.0)" \
-      "  ❯ other-plugin@marketplace-a (v1.0.0)" \
-      "simple-plugin@marketplace-a (v0.2.0)" \
-      "  ❯ [bracket@marketplace-a]:" \
-      "  ❯ --evil@marketplace-a" \
-      "  ❯ ff-dev-toolkit@my.org" \
-      "  ❯ dot-sibling@my.org" \
-      "  ❯ dot-miss@myXorg" \
-      "  ❯ other-extra@marketplace-a-extra" \
-      "  ❯ my-ff-dev-toolkit@marketplace-y" \
-      "  ❯ sibling-y@marketplace-y" \
-      "  ❯ third-party@marketplace-x (v2.0.0)" \
-      "  ❯ third-party@marketplace-z (v2.0.0)" \
-      '  ⚠ "ff-dev-toolkit@marketplace-x" could not be loaded' \
-      "    Path: /opt/my dir/ ff-dev-toolkit@marketplace-x /plugin" \
-      "    Note: mentions ff-dev-toolkit@marketplace-z" \
-      "" \
-      "Synced from claude.ai:" \
-      "" \
-      '  ⚠ "ff-dev-toolkit@synced" from claude.ai not loaded' \
-      "  ❯ org-only@synced"
+    if [ "\${STUB_SYNCED_ONLY:-0}" = "1" ]; then
+      printf '%s\r\n' \
+        "Installed plugins:" \
+        "" \
+        "Synced from claude.ai:" \
+        "" \
+        "  • ff-dev-toolkit@synced" \
+        "  • org-only@synced" \
+        "" \
+        "Built-in plugins:" \
+        "" \
+        "  • ff-dev-toolkit@builtin" \
+        "  • cc-plugin-agents-md@builtin"
+    elif [ "\${STUB_PLAIN_BUILTIN_ONLY:-0}" = "1" ]; then
+      printf '%s\r\n' \
+        "Installed plugins:" \
+        "" \
+        "  • ff-dev-toolkit@marketplace-a" \
+        "  • other-plugin@marketplace-a" \
+        "  • stray-sync@synced" \
+        "  • ff-dev-toolkit@synced" \
+        "  • stray-builtin@builtin" \
+        "  • ff-dev-toolkit@builtin" \
+        "" \
+        "Built-in plugins:" \
+        "" \
+        "  • ff-dev-toolkit@builtin" \
+        "  • cc-plugin-agents-md@builtin" \
+        "  • hidden-after-builtin@marketplace-a"
+    else
+      printf '%s\r\n' \
+        "Installed plugins:" \
+        "" \
+        "  ❯ early-plugin@marketplace-a (v0.9.0)" \
+        "  ❯ ff-dev-toolkit@marketplace-a (v0.1.0)" \
+        "  ❯ other-plugin@marketplace-a (v1.0.0)" \
+        "  ❯ other-plugin@marketplace-a (v1.0.0)" \
+        "simple-plugin@marketplace-a (v0.2.0)" \
+        "  ❯ [bracket@marketplace-a]:" \
+        "  ❯ --evil@marketplace-a" \
+        "  ❯ ff-dev-toolkit@my.org" \
+        "  ❯ dot-sibling@my.org" \
+        "  ❯ dot-miss@myXorg" \
+        "  ❯ other-extra@marketplace-a-extra" \
+        "  ❯ my-ff-dev-toolkit@marketplace-y" \
+        "  ❯ sibling-y@marketplace-y" \
+        "  ❯ third-party@marketplace-x (v2.0.0)" \
+        "  ❯ third-party@marketplace-z (v2.0.0)" \
+        '  ⚠ "ff-dev-toolkit@marketplace-x" could not be loaded' \
+        "    Path: /opt/my dir/ ff-dev-toolkit@marketplace-x /plugin" \
+        "    Note: mentions ff-dev-toolkit@marketplace-z" \
+        "" \
+        "Synced from claude.ai:" \
+        "" \
+        '  ⚠ "ff-dev-toolkit@synced" from claude.ai not loaded' \
+        "  ❯ org-only@synced" \
+        "" \
+        "Built-in plugins:" \
+        "" \
+        "  • ff-dev-toolkit@builtin" \
+        "  • cc-plugin-agents-md@builtin"
+    fi
   fi
 fi
 if [ "\$1" = "plugin" ] && [ "\$2" = "update" ] && [ -n "\${STUB_FAIL_TARGET:-}" ]; then
@@ -162,8 +201,12 @@ if [[ "$RC" -eq 0 && -z "$OUT" ]] \
   && ! grep -q "plugin update.*third-party@marketplace-x" "$CALLS" \
   && ! grep -q "plugin update.*other-extra@marketplace-a-extra" "$CALLS" \
   && ! grep -q "plugin update.*marketplace-y" "$CALLS" \
-  && ! grep -q "plugin update.*--evil" "$CALLS"; then
-  ok "初回実行: ff-dev-toolkit を優先しつつ同じマーケットプレイスの導入済みプラグイン全体を各 scope で重複なく更新し、別 marketplace・改行/不正 ID は除外（無出力 / exit 0）"
+  && ! grep -q "plugin update.*--evil" "$CALLS" \
+  && ! grep -q "plugin update.*@synced" "$CALLS" \
+  && ! grep -q "plugin update.*@builtin" "$CALLS" \
+  && ! grep -q "plugin update.*synced-scope@marketplace-a" "$CALLS" \
+  && ! grep -q "plugin update.*builtin-scope@marketplace-a" "$CALLS"; then
+  ok "初回実行: ff-dev-toolkit を優先しつつ同じマーケットプレイスの導入済みプラグイン全体を各 scope で重複なく更新し、別 marketplace・@synced/scope=synced・@builtin/scope=builtin・改行/不正 ID は除外（無出力 / exit 0）"
 else
   bad "初回実行の発行内容が不正（rc=${RC} / updates=$(update_count) / self_line=${line_self_a:-none} / early_line=${line_early_a:-none} / calls: $(tr '\n' ';' < "$CALLS")）"
 fi
@@ -175,6 +218,21 @@ if [[ "$RC" -eq 0 && ! -s "$CALLS" ]]; then
   ok "同日 2 回目は日付ゲートで間引かれ claude を呼ばない（atomic create の take-or-skip）"
 else
   bad "間引きが効いていない（rc=${RC} / calls: $(tr '\n' ';' < "$CALLS")）"
+fi
+
+# ---- 2b. @synced / @builtin のみの環境では plugin update を 1 件も呼ばない --------
+: > "$CALLS"
+rm -f "$TMP/stamps"/*
+set +e
+OUT="$(STUB_SYNCED_ONLY=1 FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$STUB_BIN:$PATH" bash "$TARGET" 2>&1)"
+RC=$?
+set -e
+if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+  && grep -qx "plugin marketplace update" "$CALLS" \
+  && [[ "$(update_count)" -eq 0 ]]; then
+  ok "@synced / @builtin のみの環境では jq・plain 経路とも plugin update を 1 件も呼ばず exit 0"
+else
+  bad "@synced / @builtin のみの環境で不要な update が発行された（rc=${RC} / out=${OUT} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
 fi
 
 # ---- 3. 日付が変われば再実行し、古いゲートを掃除する ---------------------------
@@ -318,10 +376,43 @@ else
     && ! grep -q "plugin update.*marketplace-a-extra" "$CALLS" \
     && ! grep -q "plugin update.*marketplace-y" "$CALLS" \
     && ! grep -q "plugin update.*--evil" "$CALLS" \
-    && ! grep -q "plugin update.*@synced" "$CALLS"; then
-    ok "jq 不在時: plain の plugin list 出力から ff-dev-toolkit 優先で同じマーケットプレイスの全 ID を重複なく拾い、別マーケットプレイス・メタデータ行・Synced・不正 ID は除外する"
+    && ! grep -q "plugin update.*@synced" "$CALLS" \
+    && ! grep -q "plugin update.*@builtin" "$CALLS"; then
+    ok "jq 不在時: plain の plugin list 出力から ff-dev-toolkit 優先で同じマーケットプレイスの全 ID を重複なく拾い、別マーケットプレイス・メタデータ行・Synced/Built-in・不正 ID は除外する"
   else
     bad "jq 不在時の plain フォールバックが不正（rc=${RC} / out=${OUT} / updates=$(update_count) / self_line=${line_plain_self:-none} / early_line=${line_plain_early:-none} / calls: $(tr '\n' ';' < "$CALLS")）"
+  fi
+
+  : > "$CALLS"
+  rm -f "$TMP/stamps"/*
+  set +e
+  OUT="$(STUB_PLAIN_BUILTIN_ONLY=1 FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$NO_JQ_BIN" bash "$TARGET" 2>&1)"
+  RC=$?
+  set -e
+  if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+    && grep -qx -- "plugin update -y ff-dev-toolkit@marketplace-a" "$CALLS" \
+    && grep -qx -- "plugin update -y other-plugin@marketplace-a" "$CALLS" \
+    && [[ "$(update_count)" -eq 2 ]] \
+    && ! grep -q "plugin update.*@synced" "$CALLS" \
+    && ! grep -q "plugin update.*@builtin" "$CALLS" \
+    && ! grep -q "plugin update.*hidden-after-builtin" "$CALLS"; then
+    ok "jq 不在時: Synced セクションが無い Built-in plugins 併存出力でも @synced・@builtin・Built-in 以降の行を除外する"
+  else
+    bad "jq 不在時の Built-in 除外が不正（rc=${RC} / out=${OUT} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
+  fi
+
+  : > "$CALLS"
+  rm -f "$TMP/stamps"/*
+  set +e
+  OUT="$(STUB_SYNCED_ONLY=1 FF_DEV_TOOLKIT_AUTO_UPDATE_STAMP="$STAMP" PATH="$NO_JQ_BIN" bash "$TARGET" 2>&1)"
+  RC=$?
+  set -e
+  if [[ "$RC" -eq 0 && -z "$OUT" ]] \
+    && grep -qx "plugin marketplace update" "$CALLS" \
+    && [[ "$(update_count)" -eq 0 ]]; then
+    ok "jq 不在時: @synced / @builtin のみの環境では plugin update を 1 件も呼ばず exit 0"
+  else
+    bad "jq 不在時の @synced / @builtin のみ環境で不要な update が発行された（rc=${RC} / out=${OUT} / updates=$(update_count) / calls: $(tr '\n' ';' < "$CALLS")）"
   fi
 
   : > "$CALLS"

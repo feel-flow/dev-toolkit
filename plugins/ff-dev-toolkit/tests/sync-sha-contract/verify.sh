@@ -142,6 +142,7 @@
 # 変異検出: changelog.d の下位ディレクトリを断片に数える・CHANGELOG 本体の例外を外す・断片の要る範囲へ同期スクリプトを含める・メタ allowlist を無視する、のいずれも対応ケースが赤。
 # 変異検出: bot の判定から login の形（[bot] / app/）を外す、または author.is_bot を無視すると bot 案内のケースが赤。hook の allowlist へ 1 件足すと正本との一致が赤。
 # 空振り検出: hook を不在・空ファイルにすると changelog-fragment-runtime が赤（exit 1。skip へ倒さない）。allowlist の配列名を変える・正本を空にすると「allowlist を読めない」で赤（0 件を一致へ倒さない）。
+# 空振り検出: 受付更新の試験でフックからロック取得まで到達しないと held の確認が期限切れになり、赤になる。
 #
 # 変異検出（release-runtime の gate 走行中の develop の前進と中間版の Release。Issue `#2202`。2026-10-19 実測、判定と lib を写した検査用ツリーへ 1 件ずつ注入して変異 11 件すべて赤転 / SURVIVED 0 件）:
 # 変異検出: advance_scope が公開対象に触れる前進を neutral へ倒すと、--advance-check の public / 両方のケースと gate の public 前進のケースが赤。リリース機構（scripts/）に触れる前進を neutral へ倒すと --advance-check の tooling 2 ケース（同期スクリプト・lib）と gate の tooling 前進のケースが、changelog.d だけの前進を neutral へ倒すと --advance-check の changelog ケースと gate の changelog 前進のケースが赤。
@@ -155,7 +156,7 @@
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
 # run-all-depends: /.claude/skills/sync-dev-toolkit/SKILL.md
 # run-all-depends: /scripts/sync-dev-toolkit-to-public.sh /scripts/scan-unreachable-repo-refs.sh
-# run-all-depends: /scripts/release-dev-toolkit.sh /scripts/lib/release-*-functions.sh
+# run-all-depends: /scripts/release-dev-toolkit.sh /scripts/lib/release-*-functions.sh /scripts/lib/release-hook-launch.mjs
 # run-all-depends: /scripts/check-full-gate-reuse.sh /scripts/check-release-required.sh
 # run-all-depends: /.claude/hooks/post-merge-dev-toolkit-sync.sh /.claude/hooks/session-start-sync-drift.sh
 # run-all-depends: scripts/lib/commit-identity-functions*.sh scripts/lib/github-input*.sh scripts/lib/abs-path*.sh scripts/lib/stop-block*.sh

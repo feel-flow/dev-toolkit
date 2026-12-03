@@ -860,26 +860,31 @@ def main():
     try:
         fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=".extract-", suffix=".tmp")
         try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "wb") as f:
+            fchmod = getattr(os, "fchmod", None)
+            if fchmod is not None:
+                fchmod(fd, 0o600)
+            f = os.fdopen(fd, "wb")
+            fd = None
+            with f:
                 f.write(raw_out)
                 f.flush()
                 os.fsync(f.fileno())
-        except Exception:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         os.replace(tmp_name, output_path)
         tmp_name = None
     except OSError as exc:
-        if tmp_name and os.path.exists(tmp_name):
+        fail(f"cannot write extracted response to {output_path}: {exc}")
+    finally:
+        if tmp_name is not None:
             try:
                 os.unlink(tmp_name)
             except OSError:
                 pass
-        fail(f"cannot write extracted response to {output_path}: {exc}")
 
     if os.path.islink(output_path):
         fail(f"output path became a symlink after write: {output_path}")

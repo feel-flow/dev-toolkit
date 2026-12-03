@@ -154,6 +154,7 @@ MCP: 取得値: MCP で同じ repo の既存候補と label name を取得。形
 - 省略理由が「不在」のラベルがある場合は、`/setup-github-labels`（推奨ラベルの不足分だけを冪等に作成する）で整備できる旨を 1 行添える。「照会失敗」のときは添えない（重複ラベルを生やす側へ倒れる）
 - **省略した ISSUE_TEMPLATE 節**（pre-flight でテンプレートが見つかった場合のみ）を「省略した節: …」の形で列挙する
 - 非対話モードで推定した種別・優先度とその根拠、`--parent` の紐付け結果
+- 起票先が ASDD 2.0 の作業記録の対象（作業中のプロジェクトの `.asdd/config.json` で `github.repository` が起票先と同じで、`github.recordIssues` が `true`）なら、この Issue へ作業を記録するには asdd-work の最初の記録で `issue` にこの Issue 番号を指定する旨を 1 行添える。指定せずに記録すると、記録の印が無いこの Issue は使われず、別の Issue が新しく起票される
 
 ## 決定 Issue のテンプレ（triage:decision）
 

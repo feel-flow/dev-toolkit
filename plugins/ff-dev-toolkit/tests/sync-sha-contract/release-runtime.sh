@@ -89,6 +89,8 @@ PUB_ORIGIN="$TMP/public-origin.git"
 PUB="$TMP/public"
 STUB_BIN="$TMP/bin"
 mkdir -p "$STATE" "$STUB_BIN"
+export RELEASE_RT_REAL_NODE
+RELEASE_RT_REAL_NODE="$(command -v node)"
 
 # ── stub の生成 ──────────────────────────────────────────────────────────────
 write_stub() { # $1=path（中身は stdin）
@@ -438,7 +440,7 @@ cp "$REPO_ROOT/scripts/lib/release-in-flight-functions.sh" "$REPO_ROOT/scripts/l
   "$REPO_ROOT/scripts/lib/release-environment-functions.sh" "$REPO_ROOT/scripts/lib/release-partial-write-functions.sh" \
   "$REPO_ROOT/scripts/lib/release-prepare-functions.sh" "$REPO_ROOT/scripts/lib/release-publish-functions.sh" \
   "$REPO_ROOT/scripts/lib/release-issue-functions.sh" "$REPO_ROOT/scripts/lib/release-pinned-footer-functions.sh" \
-  "$REPO_ROOT/scripts/lib/release-hook-functions.sh" "$SSOT/scripts/lib/"
+  "$REPO_ROOT/scripts/lib/release-hook-functions.sh" "$REPO_ROOT/scripts/lib/release-hook-launch.mjs" "$SSOT/scripts/lib/"
 # Local stage regressions predate GitHub coordination. Restore the actual
 # coordinator below for the two-clone handoff and fixed-HEAD cases.
 mkdir -p "$SSOT/plugins/ff-dev-toolkit/tests/lib"
@@ -2307,7 +2309,7 @@ APPROVED_HEAD=0123456789abcdef0123456789abcdef01234567
 ISSUE_RUNNING='{"number":7,"data":{"owner":{"token":"probe-token"}}}'
 issue_lock() { :; }
 issue_load() { :; }
-issue_unlock() { RELEASE_ISSUE_LOCK=""; }
+issue_unlock() { RELEASE_ISSUE_UNLOCK_COMMIT=""; }
 issue_write() { :; }
 issue_comment() { printf '%s\n' "$2"; }
 is_semver3() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }

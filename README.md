@@ -191,7 +191,7 @@ Windows の Git Bash 上で Claude Code を使っていると、セッション�
 
 セッション開始時に、登録済みマーケットプレイスの更新（`claude plugin marketplace update` 引数なし）と、`ff-dev-toolkit` と同じマーケットプレイスに属する導入済みプラグイン全体の本体更新を、バックグラウンド（async）で自動実行します。サードパーティマーケットプレイスは既定では自動更新されないため、この hook を含む版へ一度更新すれば、以降は各自の `autoUpdate` 設定に依存せず同じマーケットプレイスのプラグイン一式が最新へ追従します。
 
-- 更新対象は、導入済みの `ff-dev-toolkit@<marketplace>` に現れるマーケットプレイス名の集合に属する導入済みプラグイン全体です。別のマーケットプレイスのプラグインは本体更新の対象外です
+- 更新対象は、導入済みの `ff-dev-toolkit@<marketplace>` に現れるマーケットプレイス名の集合に属する導入済みプラグイン全体です。別のマーケットプレイスのプラグインおよび claude.ai 同期（`scope=synced` / `@synced`）・ビルトイン（`@builtin`）のプラグインは本体更新の対象外です
 - 実行は 1 日 1 回に間引かれます。`claude` CLI が無い環境・オフライン・途中のプラグイン更新失敗でもセッション起動を妨げません（fail-silent）
 - Google Antigravity で `--repo` 指定の `sync-plugins.sh` と `sync-hooks.sh` を展開している場合も、`SessionStart` の `--async` シム経由で `scripts/antigravity/auto-update.sh --hook` が 1 日 1 回管理クローンを `--ff-only` 更新し、プラグインと既存の `hooks.json` を自動再同期します（次回セッションから反映）
 - 本体更新の登録 ID（`プラグイン名@marketplace名` 形式）と scope は `claude plugin list --json` から解決するため、導入経路によるマーケットプレイス登録名の違いを吸収します（`jq` 不在時は plain 出力から同じマーケットプレイスの ID を拾い既定 scope で更新します）

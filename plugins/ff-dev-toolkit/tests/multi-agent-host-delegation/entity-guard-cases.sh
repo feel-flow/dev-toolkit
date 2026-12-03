@@ -7,6 +7,11 @@ run_entity_guard_cases() {
   local prompt_f req_f resp_f canon_f report_f req_snap_dir entity_tag e_char
   local fixtures ext_rc ext_out ext_err out_file bad_out link_t link_dir link_out
   local out_sp sp_resp sp_canon out_par par_cr_resp par_bh_resp retry_cmd par_rc cwd_out desc_rc
+  local real_py sq esc is_posix_fchmod
+  local shim_no_fchmod out_no_fchmod_dir out_no_fchmod marker_no_fchmod
+  local out_mode_dir out_mode mode_rc
+  local shim_loose_mode out_loose_dir out_loose marker_loose
+  local shim_non_oserror out_non_oserror_dir out_non_oserror marker_non_oserror
   local -a eg_args mr_args par_args
   # shellcheck disable=SC2034 # run_ma reads this local variable from the caller scope
   local MA_ENTRY="$MULTI_AGENT"
@@ -793,6 +798,233 @@ EOF
     ok "AC4 prescan: multi-review.sh --description --output-file does not trigger extract guard (rc=0)"
   else
     bad "AC4 prescan: multi-review.sh --description --output-file misfired (rc=${desc_rc})"
+  fi
+
+  # Windows Python <=3.12 (no os.fchmod), POSIX 0600 mode, and non-OSError temp cleanup
+  real_py="$(PATH="$STUB_PATH" command -v python3 || command -v python3 || true)"
+  if [[ -z "$real_py" ]]; then
+    bad "AC4 (fchmod-compat): python3 not found for extract compatibility cases"
+  else
+    sq="'"
+    esc="'\\''"
+
+    # 1) os.fchmod absent (Windows Python <=3.12 simulation)
+    shim_no_fchmod="$area/py-shim-no-fchmod"
+    out_no_fchmod_dir="$area/out-no-fchmod"
+    out_no_fchmod="$out_no_fchmod_dir/resp.md"
+    marker_no_fchmod="$area/marker-no-fchmod"
+    mkdir -p "$shim_no_fchmod" "$out_no_fchmod_dir"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'set -euo pipefail\n'
+      printf "REAL_PY='%s'\n" "${real_py//$sq/$esc}"
+      printf "MARKER='%s'\n" "${marker_no_fchmod//$sq/$esc}"
+      cat <<'SHIM'
+if [[ "${1:-}" == "-I" && "${2:-}" == "-B" && "${3:-}" == "-" ]]; then
+  shift 3
+  exec "$REAL_PY" -I -B -c '
+import os, sys
+marker = sys.argv[1]
+rest = sys.argv[2:]
+src = sys.stdin.read()
+if hasattr(os, "fchmod"):
+    delattr(os, "fchmod")
+with open(marker, "w", encoding="utf-8", newline="\n") as mf:
+    mf.write("no-fchmod\n")
+sys.argv = ["<stdin>", *rest]
+exec(compile(src, "<extract-subagent-response>", "exec"), {"__name__": "__main__"})
+' "$MARKER" "$@"
+fi
+exec "$REAL_PY" "$@"
+SHIM
+    } > "$shim_no_fchmod/python3"
+    chmod +x "$shim_no_fchmod/python3"
+
+    OUT_N=$((OUT_N + 1))
+    ext_out="$TMP/out.${OUT_N}.no-fchmod"
+    ext_err="$TMP/err.${OUT_N}.no-fchmod"
+    ext_rc=0
+    run_isolated PATH="$shim_no_fchmod:$STUB_PATH" HOME="$TMP/home" \
+      FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" \
+      --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$out_no_fchmod" \
+      > "$ext_out" 2> "$ext_err" || ext_rc=$?
+    if [[ "$ext_rc" -eq 0 ]] \
+      && [[ -f "$marker_no_fchmod" ]] \
+      && [[ -f "$out_no_fchmod" ]] \
+      && cmp -s "$fixtures/claude.expected.md" "$out_no_fchmod" \
+      && ! compgen -G "$out_no_fchmod_dir/.extract-*.tmp" >/dev/null; then
+      ok "AC4 (no-fchmod): extracts Claude transcript with rc=0 and leaves no .extract-*.tmp"
+    else
+      bad "AC4 (no-fchmod): failed without os.fchmod (rc=${ext_rc}, err=$(cat "$ext_err"))"
+    fi
+
+    # 2) os.fchmod present on POSIX (Linux/macOS): verify 0600 mode (plain + permissive mkstemp)
+    is_posix_fchmod=0
+    if "$real_py" -I -B -c 'import os, sys; sys.exit(0 if os.name == "posix" and hasattr(os, "fchmod") else 1)'; then
+      is_posix_fchmod=1
+    fi
+    if [[ "$is_posix_fchmod" -eq 1 ]]; then
+      # 2a) plain python3 produces mode 0600
+      out_mode_dir="$area/out-fchmod-mode"
+      out_mode="$out_mode_dir/resp.md"
+      mkdir -p "$out_mode_dir"
+      OUT_N=$((OUT_N + 1))
+      ext_out="$TMP/out.${OUT_N}.fchmod-mode"
+      ext_err="$TMP/err.${OUT_N}.fchmod-mode"
+      ext_rc=0
+      run_isolated PATH="$STUB_PATH" HOME="$TMP/home" \
+        FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" \
+        --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$out_mode" \
+        > "$ext_out" 2> "$ext_err" || ext_rc=$?
+      mode_rc=1
+      if [[ -f "$out_mode" ]]; then
+        mode_rc=0
+        "$real_py" -I -B -c 'import os, stat, sys; sys.exit(0 if stat.S_IMODE(os.lstat(sys.argv[1]).st_mode) == 0o600 else 1)' "$out_mode" || mode_rc=$?
+      fi
+      if [[ "$ext_rc" -eq 0 ]] \
+        && [[ "$mode_rc" -eq 0 ]] \
+        && cmp -s "$fixtures/claude.expected.md" "$out_mode" \
+        && ! compgen -G "$out_mode_dir/.extract-*.tmp" >/dev/null; then
+        ok "AC4 (fchmod-0600): output file mode is 0600 on environment with os.fchmod"
+      else
+        bad "AC4 (fchmod-0600): expected rc=0 and mode 0600 (ext_rc=${ext_rc}, mode_rc=${mode_rc})"
+      fi
+
+      # 2b) Non-vacuous check: even if mkstemp yields 0644, os.fchmod narrows output mode to 0600
+      shim_loose_mode="$area/py-shim-loose-mode"
+      out_loose_dir="$area/out-loose-mode"
+      out_loose="$out_loose_dir/resp.md"
+      marker_loose="$area/marker-loose-mode"
+      mkdir -p "$shim_loose_mode" "$out_loose_dir"
+      {
+        printf '#!/usr/bin/env bash\n'
+        printf 'set -euo pipefail\n'
+        printf "REAL_PY='%s'\n" "${real_py//$sq/$esc}"
+        printf "MARKER='%s'\n" "${marker_loose//$sq/$esc}"
+        cat <<'SHIM'
+if [[ "${1:-}" == "-I" && "${2:-}" == "-B" && "${3:-}" == "-" ]]; then
+  shift 3
+  exec "$REAL_PY" -I -B -c '
+import os, sys, tempfile
+marker = sys.argv[1]
+rest = sys.argv[2:]
+src = sys.stdin.read()
+_orig_mkstemp = tempfile.mkstemp
+def _loose_mkstemp(*args, **kwargs):
+    fd, path = _orig_mkstemp(*args, **kwargs)
+    os.chmod(path, 0o644)
+    return fd, path
+tempfile.mkstemp = _loose_mkstemp
+with open(marker, "w", encoding="utf-8", newline="\n") as mf:
+    mf.write("loose-mode\n")
+sys.argv = ["<stdin>", *rest]
+exec(compile(src, "<extract-subagent-response>", "exec"), {"__name__": "__main__"})
+' "$MARKER" "$@"
+fi
+exec "$REAL_PY" "$@"
+SHIM
+      } > "$shim_loose_mode/python3"
+      chmod +x "$shim_loose_mode/python3"
+
+      OUT_N=$((OUT_N + 1))
+      ext_out="$TMP/out.${OUT_N}.loose-mode"
+      ext_err="$TMP/err.${OUT_N}.loose-mode"
+      ext_rc=0
+      run_isolated PATH="$shim_loose_mode:$STUB_PATH" HOME="$TMP/home" \
+        FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" \
+        --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$out_loose" \
+        > "$ext_out" 2> "$ext_err" || ext_rc=$?
+      mode_rc=1
+      if [[ -f "$out_loose" ]]; then
+        mode_rc=0
+        "$real_py" -I -B -c 'import os, stat, sys; sys.exit(0 if stat.S_IMODE(os.lstat(sys.argv[1]).st_mode) == 0o600 else 1)' "$out_loose" || mode_rc=$?
+      fi
+      if [[ "$ext_rc" -eq 0 ]] \
+        && [[ -f "$marker_loose" ]] \
+        && [[ "$mode_rc" -eq 0 ]] \
+        && cmp -s "$fixtures/claude.expected.md" "$out_loose" \
+        && ! compgen -G "$out_loose_dir/.extract-*.tmp" >/dev/null; then
+        ok "AC4 (fchmod-0600-enforced): narrows permissive mkstemp file mode (0644) to 0600 via os.fchmod"
+      else
+        bad "AC4 (fchmod-0600-enforced): os.fchmod did not narrow mode to 0600 (ext_rc=${ext_rc}, mode_rc=${mode_rc})"
+      fi
+    else
+      echo "  ○ skip: POSIX 以外では os.fchmod による 0600 絞り込みが成立しないため mode 検査を未実行"
+    fi
+
+    # 3) Non-OSError raised while writing temp file: exits non-zero, closes handle before unlink, and leaves no temp file
+    shim_non_oserror="$area/py-shim-non-oserror"
+    out_non_oserror_dir="$area/out-non-oserror"
+    out_non_oserror="$out_non_oserror_dir/resp.md"
+    marker_non_oserror="$area/marker-non-oserror"
+    mkdir -p "$shim_non_oserror" "$out_non_oserror_dir"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'set -euo pipefail\n'
+      printf "REAL_PY='%s'\n" "${real_py//$sq/$esc}"
+      printf "MARKER='%s'\n" "${marker_non_oserror//$sq/$esc}"
+      cat <<'SHIM'
+if [[ "${1:-}" == "-I" && "${2:-}" == "-B" && "${3:-}" == "-" ]]; then
+  shift 3
+  exec "$REAL_PY" -I -B -c '
+import os, sys
+marker = sys.argv[1]
+rest = sys.argv[2:]
+src = sys.stdin.read()
+_orig_fdopen = os.fdopen
+_orig_unlink = os.unlink
+_writers = []
+def _failing_fdopen(fd, mode="r", *args, **kwargs):
+    f = _orig_fdopen(fd, mode, *args, **kwargs)
+    if "w" in mode:
+        _writers.append(f)
+        class _FailingWriter:
+            def __init__(self, inner):
+                self._inner = inner
+            def __enter__(self):
+                return self
+            def __exit__(self, exc_type, exc, tb):
+                return self._inner.__exit__(exc_type, exc, tb)
+            def write(self, data):
+                raise RuntimeError("injected non-OSError during temp write")
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+        return _FailingWriter(f)
+    return f
+def _checked_unlink(path, *args, **kwargs):
+    if _writers and all(w.closed for w in _writers):
+        with open(marker, "w", encoding="utf-8", newline="\n") as mf:
+            mf.write("unlinked-after-close\n")
+    return _orig_unlink(path, *args, **kwargs)
+os.fdopen = _failing_fdopen
+os.unlink = _checked_unlink
+sys.argv = ["<stdin>", *rest]
+exec(compile(src, "<extract-subagent-response>", "exec"), {"__name__": "__main__"})
+' "$MARKER" "$@"
+fi
+exec "$REAL_PY" "$@"
+SHIM
+    } > "$shim_non_oserror/python3"
+    chmod +x "$shim_non_oserror/python3"
+
+    OUT_N=$((OUT_N + 1))
+    ext_out="$TMP/out.${OUT_N}.non-oserror"
+    ext_err="$TMP/err.${OUT_N}.non-oserror"
+    ext_rc=0
+    run_isolated PATH="$shim_non_oserror:$STUB_PATH" HOME="$TMP/home" \
+      FF_DEV_TOOLKIT_ROOT="$PLUGIN_ROOT" bash "$MULTI_AGENT" \
+      --extract-subagent-response "$fixtures/claude.jsonl" --output-file "$out_non_oserror" \
+      > "$ext_out" 2> "$ext_err" || ext_rc=$?
+    if [[ "$ext_rc" -ne 0 ]] \
+      && [[ -f "$marker_non_oserror" ]] \
+      && grep -qxF 'unlinked-after-close' "$marker_non_oserror" \
+      && grep -qF 'injected non-OSError during temp write' "$ext_err" \
+      && [[ ! -e "$out_non_oserror" ]] \
+      && ! compgen -G "$out_non_oserror_dir/.extract-*.tmp" >/dev/null; then
+      ok "AC4 (non-oserror-cleanup): exits non-zero, closes handle before unlink, and removes .extract-*.tmp on non-OSError during write"
+    else
+      bad "AC4 (non-oserror-cleanup): expected non-zero exit with closed-before-unlink cleanup (rc=${ext_rc})"
+    fi
   fi
 
   cd "$original" || return 1

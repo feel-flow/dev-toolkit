@@ -553,6 +553,7 @@ SCRIPT_EXPECT_RC=(
   "observation-refine.sh|3"
   "review-route.sh|3"
   "setup-multi-agent.sh|2"
+  "sweep-merged-branches.sh|1"
   "sweep-orphan-transcripts.sh|2"
   "update-version-claim.sh|2"
   "workflow-doctor.sh|2"

@@ -163,3 +163,4 @@ repository docs/06-reference/DECISIONS.md が無い checkout のため ADR 相�
 L1・L2 は開発元のリポジトリ配置でだけ成立する検査のため未実行	stop	stop	stop	plugins/ff-dev-toolkit/tests/changed-select/verify.sh
 node が無いため MCP stdio 疎通は未検査	stop	stop	stop
 timeout / gtimeout 不在のため時間切れ境界は未検証	stop	stop	stop	plugins/ff-dev-toolkit/tests/guard-issue-assign/verify.sh
+^POSIX 以外では os.fchmod による 0600 絞り込みが成立しないため mode 検査を未実行	allow	stop	stop	plugins/ff-dev-toolkit/tests/multi-agent-host-delegation/entity-guard-cases.sh

@@ -17,7 +17,7 @@ function fixture(t, history = false) {
     workflow: 'simple', decisions: [], github: { repository: 'example/project', recordIssues: true,
       saveHistory: history, allowedPaths: ['output'], branchPolicy: 'direct' } });
   fs.mkdirSync(path.join(root, 'output')); fs.writeFileSync(path.join(root, 'output/notice.md'), 'お知らせ');
-  const issues = [], comments = [], calls = [];
+  const issues = [], comments = [], calls = [], labels = [];
   const command = (cmd, args, input) => {
     calls.push({ cmd, args, input });
     if (cmd !== 'gh') throw new Error('Unexpected command');
@@ -31,21 +31,27 @@ function fixture(t, history = false) {
       }
       const number = args[1].match(/\/issues\/(\d+)$/);
       if (number) return JSON.stringify(issues.find(i => i.number === Number(number[1])));
-      const entries = args[1].includes('/comments?') ? comments : issues;
+      // Answer label reads explicitly: the list fallthrough below would hand back Issues.
+      const entries = args[1].startsWith('repos/example/project/labels?') ? labels : args[1].includes('/comments?') ? comments : issues;
       const page = Number(new URL(`https://api.github.com/${args[1]}`).searchParams.get('page'));
       return JSON.stringify(entries.slice((page - 1) * 100, page * 100));
     }
     if (args[0] === 'repo') return JSON.stringify({ isPrivate: true, defaultBranchRef: { name: 'main' } });
     if (args[1] === 'create') {
-      issues.push({ number: 1, html_url: 'https://github.com/example/project/issues/1', body: input, state: 'open', title: 'お知らせ', user: { id: 42 } });
+      issues.push({ number: 1, html_url: 'https://github.com/example/project/issues/1', body: input, state: 'open', title: 'お知らせ', user: { id: 42 },
+        labels: args.flatMap((arg, n) => arg === '--label' ? [{ name: args[n + 1] }] : []) });
       return issues.at(-1).html_url;
+    }
+    if (args[1] === 'edit') {
+      const issue = issues.find(i => i.number === Number(args[2]));
+      issue.body = input; return issue.html_url;
     }
     if (args[1] === 'comment') { comments.push({ body: input, user: { id: 42 } }); return 'comment-url'; }
     throw new Error('Unexpected gh arguments');
   };
   const record = { taskId: 'notice-01', title: 'お知らせ', summary: '初稿を作成', doneWhen: ['事実と表現を確認する'],
     decisions: ['宛先は取引先'], openItems: ['送信前の確認'], nextSteps: ['文章レビュー'], files: ['output/notice.md'] };
-  return { root, issues, comments, calls, command, record };
+  return { root, issues, comments, calls, labels, command, record };
 }
 test('preview never writes remote or local work records; retries do not duplicate issues or comments', t => {
   const f = fixture(t);
@@ -532,4 +538,225 @@ test('the real child-process adapter redacts authentication errors for record an
     if (args[0] === '--record') assert.equal(JSON.parse(result.stdout).failure.kind, 'authentication');
     else assert.match(result.stderr, /authentication/);
   }
+});
+
+// Filing options: link an Issue filed before recording, and choose labels when filing.
+const isCall = (f, sub) => f.calls.some(c => c.args[1] === sub);
+const countCalls = (f, sub) => f.calls.filter(c => c.args[1] === sub).length;
+const labelReads = f => f.calls.filter(c => c.args[1]?.startsWith('repos/example/project/labels?')).length;
+const filedArgs = f => f.calls.find(c => c.args[1] === 'create').args;
+// The event of the fixture record and the calls of a first and a second record of it, pinned from
+// the runtime before `issue` and `labels` existed.
+const PINNED_EVENT = '1721eaa59408b85a386e5213b616caeaa0f5d253c3790ff54bd81c026d8b6e79';
+const PINNED_SEARCH = ['api', '--method', 'GET', 'search/issues', '-f', 'q=repo:example/project is:issue in:body "asdd-task:notice-01"', '-f', 'per_page=100', '-f', 'page=1'];
+const PINNED_CALLS = [
+  ['api', 'user'], PINNED_SEARCH, ['api', 'repos/example/project/issues?state=all&per_page=100&page=1'],
+  ['issue', 'create', '--repo', 'example/project', '--title', 'お知らせ', '--body-file', '-'],
+  ['api', 'user'], PINNED_SEARCH, ['api', 'repos/example/project/issues/1'], ['api', 'repos/example/project/issues?state=all&per_page=100&page=1'],
+  ['api', 'repos/example/project/issues/1/comments?per_page=100&page=1'], ['issue', 'comment', '1', '--repo', 'example/project', '--body-file', '-'],
+];
+test('records that name no Issue or labels keep the event, calls and create argv unchanged', t => {
+  for (const extra of [{}, { labels: [] }]) {
+    const f = fixture(t);
+    const preview = recordWork(f.root, { ...f.record, ...extra }, { command: f.command });
+    assert.equal(preview.event, PINNED_EVENT);
+    assert.equal(Object.hasOwn(preview, 'requested'), Object.keys(extra).length > 0);
+    const result = recordWork(f.root, { ...f.record, ...extra }, { command: f.command, apply: true });
+    assert.equal(result.status, 'synced', result.error);
+    assert.equal(Object.hasOwn(result, 'labels'), false); assert.equal(Object.hasOwn(result, 'linked'), false);
+    f.record.summary = 'レビュー済み';
+    assert.equal(recordWork(f.root, { ...f.record, ...extra }, { command: f.command, apply: true }).status, 'synced');
+    assert.deepEqual(f.calls.map(c => c.args), PINNED_CALLS);
+  }
+  // Naming the filing options leaves the record's identity alone.
+  const f = fixture(t);
+  assert.equal(recordWork(f.root, { ...f.record, issue: 7, labels: ['bug'] }, { command: f.command }).event, PINNED_EVENT);
+  assert.deepEqual(recordWork(f.root, { ...f.record, issue: 7, labels: ['bug'] }, { command: f.command }).requested, { issue: 7, labels: ['bug'] });
+  assert.equal(f.calls.length, 0);
+});
+test('a named existing Issue is linked once and later records and status find it without naming it', t => {
+  for (const opener of [{ user: { id: 42 }, body: '手で書いた計画' }, { user: { id: 43 }, author_association: 'COLLABORATOR', body: null }]) {
+    const f = fixture(t);
+    f.issues.push({ number: 5, html_url: 'https://github.com/example/project/issues/5', state: 'open', title: '既存', ...opener });
+    const first = recordWork(f.root, { ...f.record, issue: 5, labels: ['enhancement'] }, { command: f.command, apply: true });
+    assert.equal(first.status, 'synced', first.error); assert.equal(first.linked, true);
+    assert.equal(first.issue, 'https://github.com/example/project/issues/5');
+    assert.equal(f.issues[0].body, `${opener.body ? `${opener.body}\n\n` : ''}<!-- asdd-task:notice-01 -->\n`);
+    assert.equal(f.issues.length, 1); assert.equal(isCall(f, 'create'), false);
+    assert.equal(f.comments.length, 1); assert.match(f.comments[0].body, /初稿を作成/);
+    // An existing Issue keeps the labels people gave it.
+    assert.deepEqual(first.labels, { applied: [], skipped: [{ name: 'enhancement', reason: 'existing-issue' }] });
+    assert.equal(labelReads(f), 0);
+    // The same record without the number is the same event: no second edit or comment.
+    assert.equal(recordWork(f.root, f.record, { command: f.command, apply: true }).issue, 'https://github.com/example/project/issues/5');
+    assert.equal(f.comments.length, 1); assert.equal(countCalls(f, 'edit'), 1);
+    f.record.summary = 'レビュー済み';
+    assert.equal(recordWork(f.root, { ...f.record, issue: 5 }, { command: f.command, apply: true }).status, 'synced');
+    assert.equal(f.comments.length, 2); assert.equal(countCalls(f, 'edit'), 1); assert.equal(isCall(f, 'create'), false);
+    assert.equal(workStatus(f.root, f.record.taskId, { command: f.command }).issue.url, 'https://github.com/example/project/issues/5');
+  }
+});
+test('a lost link response is reconciled by its marker without editing again', t => {
+  const f = fixture(t); let loseResponse = true;
+  f.issues.push({ number: 5, html_url: 'https://github.com/example/project/issues/5', body: '計画', user: { id: 42 } });
+  const command = (cmd, args, input) => {
+    const out = f.command(cmd, args, input);
+    if (args[1] === 'edit' && loseResponse) { loseResponse = false; throw Object.assign(new Error('private'), { code: 'ETIMEDOUT' }); }
+    return out;
+  };
+  const record = { ...f.record, issue: 5 };
+  assert.deepEqual(recordWork(f.root, record, { command, apply: true }).failure, { kind: 'timeout', phase: 'issue-link', outcome: 'unconfirmed' });
+  assert.equal(f.comments.length, 0);
+  const retry = recordWork(f.root, record, { command, apply: true });
+  assert.equal(retry.status, 'synced', retry.error); assert.equal(retry.issue, 'https://github.com/example/project/issues/5');
+  assert.equal(countCalls(f, 'edit'), 1); assert.equal(f.comments.length, 1); assert.equal(f.issues.length, 1);
+  // A listing that lags behind the fresh read misses the marker; the fresh read still keeps it single.
+  const g = fixture(t);
+  g.issues.push({ number: 5, html_url: 'https://github.com/example/project/issues/5', body: '計画\n\n<!-- asdd-task:notice-01 -->\n', user: { id: 42 } });
+  const stale = (cmd, args, input) => {
+    if (args.includes('search/issues')) { g.calls.push({ cmd, args, input }); return emptySearch; }
+    if (args[1]?.startsWith('repos/example/project/issues?')) { g.calls.push({ cmd, args, input }); return JSON.stringify([{ ...g.issues[0], body: '計画' }]); }
+    return g.command(cmd, args, input);
+  };
+  const linked = recordWork(g.root, { ...g.record, issue: 5 }, { command: stale, apply: true });
+  assert.equal(linked.status, 'synced', linked.error); assert.equal(isCall(g, 'edit'), false);
+  assert.equal(g.issues[0].body, '計画\n\n<!-- asdd-task:notice-01 -->\n'); assert.equal(g.comments.length, 1);
+});
+test('linking refuses pull requests, other repositories, untrusted openers, other tasks and a task recorded elsewhere before any write', t => {
+  const named = { number: 5, html_url: 'https://github.com/example/project/issues/5', body: '計画', user: { id: 42 } };
+  const cases = [
+    ['pull request', { ...named, html_url: 'https://github.com/example/project/pull/5', pull_request: {} }, /pull request/, 'issue-link'],
+    ['untrusted opener', { ...named, user: { id: 999 }, author_association: 'CONTRIBUTOR' }, /cannot be linked/, 'issue-link'],
+    // A marker someone else wrote does not make their Issue a record of this task.
+    ['untrusted opener with this task', { ...named, user: { id: 999 }, author_association: 'CONTRIBUTOR', body: '計画\n<!-- asdd-task:notice-01 -->' }, /cannot be linked/, 'issue-link'],
+    ['another task', { ...named, body: '計画\n<!-- asdd-task:other-task -->' }, /another task/, 'issue-link'],
+    ['task recorded elsewhere', { ...named, number: 7, html_url: 'https://github.com/example/project/issues/7', body: `<!-- asdd-task:notice-01 -->` }, /already recorded in Issue 7/, 'issue-lookup'],
+  ];
+  for (const [label, issue, reason, phase] of cases) {
+    const f = fixture(t); f.issues.push(issue);
+    if (label === 'task recorded elsewhere') f.issues.push(named);
+    const result = recordWork(f.root, { ...f.record, issue: 5 }, { command: f.command, apply: true });
+    assert.equal(result.status, 'unsynced', label); assert.match(result.error, reason, label); assert.equal(result.failure.phase, phase, label);
+    assert.equal(['create', 'edit', 'comment'].some(sub => isCall(f, sub)), false, label);
+  }
+  // A transferred Issue answers from another repository; a missing one answers 404.
+  for (const [label, detail, check] of [
+    ['other repository', () => JSON.stringify({ ...named, html_url: 'https://github.com/other/project/issues/5' }), r => assert.match(r.error, /destination differs/)],
+    ['missing', () => { throw Object.assign(new Error('private-token'), { status: 1, stderr: 'HTTP 404 Not Found private-token' }); }, r => assert.equal(r.failure.kind, 'external')],
+    ['unconfirmed', null, r => assert.match(r.error, /not confirmed/)],
+  ]) {
+    const f = fixture(t); if (!detail) f.issues.push({ ...named });
+    const command = (cmd, args, input) => {
+      if (detail && args[1] === 'repos/example/project/issues/5') return detail();
+      if (args[1] === 'edit') { f.calls.push({ cmd, args, input }); return 'https://github.com/example/project/issues/5'; } // Accepted but never stored.
+      return f.command(cmd, args, input);
+    };
+    const result = recordWork(f.root, { ...f.record, issue: 5 }, { command, apply: true });
+    assert.equal(result.status, 'unsynced', label); assert.equal(result.failure.phase, 'issue-link', label); check(result);
+    assert.doesNotMatch(JSON.stringify(result), /private-token/);
+    assert.equal(['create', 'comment'].some(sub => isCall(f, sub)), false, label);
+    assert.equal(isCall(f, 'edit'), label === 'unconfirmed', label);
+  }
+});
+test('labels are verified across pages and only existing names reach the create argv', t => {
+  const f = fixture(t);
+  f.labels.push(...Array.from({ length: 120 }, (_, n) => ({ name: `area:${n}` })), { name: 'enhancement' }, { name: 'priority:medium' }, { name: 'bug' });
+  const result = recordWork(f.root, { ...f.record, labels: ['enhancement', 'priority:medium', 'Bug', 'missing'] }, { command: f.command, apply: true });
+  assert.equal(result.status, 'synced', result.error);
+  assert.deepEqual(filedArgs(f), ['issue', 'create', '--repo', 'example/project', '--title', 'お知らせ',
+    '--label', 'enhancement', '--label', 'priority:medium', '--body-file', '-']);
+  // Names match exactly, as create-issue matches them.
+  assert.deepEqual(result.labels, { applied: ['enhancement', 'priority:medium'],
+    skipped: [{ name: 'Bug', reason: 'absent' }, { name: 'missing', reason: 'absent' }] });
+  assert.equal(labelReads(f), 2); assert.deepEqual(f.issues[0].labels.map(label => label.name), ['enhancement', 'priority:medium']);
+  // Later records of the task leave the filed Issue's labels alone.
+  f.record.summary = '更新';
+  const next = recordWork(f.root, { ...f.record, labels: ['bug'] }, { command: f.command, apply: true });
+  assert.deepEqual(next.labels, { applied: [], skipped: [{ name: 'bug', reason: 'existing-issue' }] });
+  assert.equal(labelReads(f), 2); assert.equal(countCalls(f, 'create'), 1); assert.equal(isCall(f, 'edit'), false);
+});
+test('a failed or malformed label lookup files the Issue without labels and reports them unverified', t => {
+  for (const mode of ['error', 'malformed', 'not-a-list']) {
+    const f = fixture(t); f.labels.push({ name: 'enhancement' });
+    const command = (cmd, args, input) => {
+      if (args[1]?.startsWith('repos/example/project/labels?')) {
+        f.calls.push({ cmd, args, input });
+        if (mode === 'error') throw Object.assign(new Error('private-token'), { status: 1, stderr: 'HTTP 403 private-token' });
+        return mode === 'malformed' ? JSON.stringify([{ id: 1 }]) : JSON.stringify({ names: ['enhancement'] });
+      }
+      return f.command(cmd, args, input);
+    };
+    const result = recordWork(f.root, { ...f.record, labels: ['enhancement'] }, { command, apply: true });
+    assert.equal(result.status, 'synced', mode);
+    assert.deepEqual(result.labels, { applied: [], skipped: [{ name: 'enhancement', reason: 'unverified' }] }, mode);
+    assert.deepEqual(filedArgs(f), ['issue', 'create', '--repo', 'example/project', '--title', 'お知らせ', '--body-file', '-'], mode);
+    assert.doesNotMatch(JSON.stringify(result), /private-token/);
+  }
+});
+test('a lost creation response keeps the labels report of the filing that happened', t => {
+  const f = fixture(t); f.labels.push({ name: 'enhancement' }); let loseResponse = true;
+  const command = (cmd, args, input) => {
+    const out = f.command(cmd, args, input);
+    if (args[1] === 'create' && loseResponse) { loseResponse = false; throw Object.assign(new Error('private'), { code: 'ETIMEDOUT' }); }
+    return out;
+  };
+  const record = { ...f.record, labels: ['enhancement'] };
+  assert.equal(recordWork(f.root, record, { command, apply: true }).failure.phase, 'issue-create');
+  const retry = recordWork(f.root, record, { command, apply: true });
+  assert.equal(retry.status, 'synced', retry.error); assert.equal(f.issues.length, 1);
+  assert.deepEqual(retry.labels, { applied: ['enhancement'], skipped: [] }); assert.deepEqual(f.issues[0].labels, [{ name: 'enhancement' }]);
+  // Asking for other names on the same event does not reuse a report that never covered them.
+  const changed = recordWork(f.root, { ...f.record, labels: ['enhancement', 'bug'] }, { command, apply: true });
+  assert.deepEqual(changed.labels, { applied: [], skipped: [{ name: 'enhancement', reason: 'existing-issue' }, { name: 'bug', reason: 'existing-issue' }] });
+  assert.equal(countCalls(f, 'create'), 1); assert.equal(f.issues.length, 1);
+  // A failure before this run records the Issue reports no labels, though an earlier run kept one.
+  const failEarly = (cmd, args, input) => {
+    if (args[1] === 'user') throw Object.assign(new Error('private'), { code: 'ETIMEDOUT' });
+    return command(cmd, args, input);
+  };
+  const early = recordWork(f.root, { ...f.record, labels: ['bug'] }, { command: failEarly, apply: true });
+  assert.equal(early.status, 'unsynced'); assert.equal(early.issue, 'https://github.com/example/project/issues/1');
+  assert.equal(Object.hasOwn(early, 'labels'), false);
+});
+test('a filing that truly failed is never reported as labels applied to the Issue used afterwards', t => {
+  // Linked afterwards: the named Issue already carries the label, but this record did not apply it.
+  // Found afterwards: another trusted record of the task exists, with or without the label.
+  // A retry that drops `labels` is the same event, and reports no labels at all.
+  const existingLabel = { name: 'enhancement', reason: 'existing-issue' };
+  for (const [variant, existing, retryRecord, reported] of [
+    ['linked', { number: 5, body: '計画', labels: [{ name: 'enhancement' }] }, r => ({ ...r, issue: 5 }), { applied: [], skipped: [existingLabel] }],
+    ['found', { number: 7, body: '<!-- asdd-task:notice-01 -->', labels: [] }, r => r, { applied: [], skipped: [existingLabel] }],
+    ['found labeled', { number: 7, body: '<!-- asdd-task:notice-01 -->', labels: [{ name: 'enhancement' }] }, r => r, { applied: [], skipped: [existingLabel] }],
+    ['linked without labels', { number: 5, body: '計画', labels: [{ name: 'enhancement' }] }, (_, base) => ({ ...base, issue: 5 }), null],
+    ['filed without labels', null, (_, base) => base, null],
+  ]) {
+    const f = fixture(t); f.labels.push({ name: 'enhancement' });
+    const failFiling = (cmd, args, input) => {
+      if (args[1] === 'create') { f.calls.push({ cmd, args, input }); throw Object.assign(new Error('private'), { status: 1, stderr: 'HTTP 422 private' }); }
+      return f.command(cmd, args, input);
+    };
+    const record = { ...f.record, labels: ['enhancement'] };
+    const failed = recordWork(f.root, record, { command: failFiling, apply: true });
+    assert.equal(failed.failure.phase, 'issue-create', variant);
+    // No Issue was confirmed, so nothing was applied.
+    assert.equal(Object.hasOwn(failed, 'labels'), false, variant);
+    if (existing) f.issues.push({ html_url: `https://github.com/example/project/issues/${existing.number}`, user: { id: 42 }, ...existing });
+    const retry = recordWork(f.root, retryRecord(record, f.record), { command: f.command, apply: true });
+    assert.equal(retry.status, 'synced', retry.error);
+    assert.equal(retry.issue, `https://github.com/example/project/issues/${existing?.number ?? 1}`, variant);
+    if (reported) assert.deepEqual(retry.labels, reported, variant);
+    else assert.equal(Object.hasOwn(retry, 'labels'), false, variant);
+    if (!existing) assert.deepEqual(f.issues[0].labels, [], variant);
+  }
+});
+test('issue and labels values are validated before any GitHub call', t => {
+  const f = fixture(t);
+  for (const extra of [{ issue: 0 }, { issue: -1 }, { issue: '5' }, { issue: 1.5 }, { issue: null }, { labels: 'bug' }, { labels: [''] },
+    { labels: [' bug'] }, { labels: ['a,b'] }, { labels: ['say "hi"'] }, { labels: ['bug', 'Bug'] },
+    { labels: [1] }, { labels: ['line\nbreak'] }, { labels: null }]) {
+    assert.throws(() => recordWork(f.root, { ...f.record, ...extra }, { command: f.command, apply: true }), undefined, JSON.stringify(extra));
+  }
+  assert.equal(f.calls.length, 0); assert.equal(fs.existsSync(path.join(f.root, '.asdd/local')), false);
+  // Length is left to the exact-match check, which reports a name the repository lacks as absent.
+  assert.equal(recordWork(f.root, { ...f.record, labels: ['x'.repeat(80), 'ラベル'] }, { command: f.command }).requested.labels.length, 2);
 });

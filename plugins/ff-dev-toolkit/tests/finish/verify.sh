@@ -407,10 +407,10 @@ else
   ' "$TARGET" "$PRECHECK_TARGET" "$SECURITY_RECORD_LIB" "$KC_LIB")"
   launch_n="${launch_gaps%%$'\n'*}"
   launch_rest="${launch_gaps#*$'\n'}"
-  if [ "$launch_n" -eq 13 ] && [ "$launch_rest" = "$launch_n" ]; then
-    ok "S6: finish.sh と knowledge-commit 構成ファイルの同梱スクリプト起動 13 件は、直前 4 行以内に shebang 検査がある"
+  if [ "$launch_n" -eq 15 ] && [ "$launch_rest" = "$launch_n" ]; then
+    ok "S6: finish.sh と knowledge-commit 構成ファイルの同梱スクリプト起動 15 件は、直前 4 行以内に shebang 検査がある"
   else
-    bad "S6: finish.sh の起動が検査の直前に無い、または件数が 13 でない（件数=${launch_n} 欠落行=${launch_rest})"
+    bad "S6: finish.sh の起動が検査の直前に無い、または件数が 15 でない（件数=${launch_n} 欠落行=${launch_rest})"
   fi
   source_gaps="$(awk '
     index($0, ". \"$identity_lib\"") || index($0, ". \"$playbook_lib\"") {

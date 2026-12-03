@@ -5,6 +5,7 @@
 # 空振り検出: R2復帰回帰は22/0、修正前5a90c9a0では19/3へ赤転（非委譲full/fastのfresh案内）。full委譲のtemplate往復とfast拒否templateは保持し、非委譲2routeは案内されたfreshでrequest無しに完了する。追加関数不在・空集合は各rc1（2026-10-22 実測）。
 # 空振り検出: 実hook完了レーンの退避回帰は24/0。制御directoryの退避除外を外すと22/2、活動中・不正な完了記録の検査を外すと6/18へ赤転。別copyでcase呼出だけを空化すると24件の下限照合がrc1で停止する（2026-10-28実測、Issue `#2429`）。
 # 空振り検出: 委譲応答の実体参照ガードと transcript 抽出回帰は44/0（全体318/0）。実体参照検出無効化/allowバイパス/退避移動化/truncated検査外し/symlink検査外し/SIGPIPE早期exit化/本文破損/handoff案内削除/fast時allow拒否削除の9変異で各11/11/11/7/5/1/6/1/1件赤転、無害コメント変更の1対照は緑維持（SURVIVED 0、2026-11-15実測、Issue `#2781`）。entity-guard-cases不在・空・関数欠落・44件未満は下限照合でrc1停止。
+# 空振り検出: 抽出書き込みの Windows 互換と例外時一時ファイル回収の追加 4 件は、無変異で 4/0（entity-guard-cases 全 62 件）。fchmod ガード外し（無条件 os.fchmod）/ fchmod 呼び出し削除 / finally による非 OSError 時の一時ファイル削除の OSError 限定戻しの 3 単一変異で、それぞれ no-fchmod / fchmod-0600-enforced / non-oserror-cleanup の各 1 件が赤転（2026-12-02 実測、Issue `#3132`）。entity-guard-cases 下限（POSIX 62 件 / 非 POSIX 60 件）未満は rc1 停止。
 # git-path-isolation: 固定 PATH は実 CLI / yq / 更新 CLI の混入と不在検査の偽緑を防ぐ。
 # git の親ディレクトリ全体は追加しない（同居する CLI も露出するため）。Xcode 障害時は
 # DEVELOPER_DIR=/Library/Developer/CommandLineTools bash plugins/ff-dev-toolkit/tests/multi-agent-host-delegation/verify.sh
@@ -291,7 +292,12 @@ ENTITY_GUARD_CASES_FILE="$SCRIPT_DIR/entity-guard-cases.sh"
 [[ "$(type -t run_entity_guard_cases)" == function ]] || { echo '✗ entity guard case function missing' >&2; exit 1; }
 ENTITY_GUARD_BEFORE=$((PASS + FAIL))
 run_entity_guard_cases
-[[ $((PASS + FAIL - ENTITY_GUARD_BEFORE)) -ge 55 ]] || { echo '✗ entity guard assertion collection empty/incomplete' >&2; exit 1; }
+ENTITY_GUARD_MIN=62
+_eg_py="$(PATH="$STUB_PATH" command -v python3 || command -v python3 || true)"
+if [[ -n "$_eg_py" ]] && ! "$_eg_py" -I -B -c 'import os, sys; sys.exit(0 if os.name == "posix" and hasattr(os, "fchmod") else 1)'; then
+  ENTITY_GUARD_MIN=60
+fi
+[[ $((PASS + FAIL - ENTITY_GUARD_BEFORE)) -ge "$ENTITY_GUARD_MIN" ]] || { echo '✗ entity guard assertion collection empty/incomplete' >&2; exit 1; }
 # entity-guard-cases:end
 
 echo ""

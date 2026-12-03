@@ -9,6 +9,7 @@
 #   finish.sh security-record --body-file <パス> [--base <ref>]
 #   finish.sh clean-gate [--worktree-root <DIR>] [--gate-record <絶対パス>] [--pr <PR番号>] [--gate-cmd <コマンド>] [-- <ゲート引数...>]
 #   finish.sh cleanup [--dry-run] [--verbose] <PR番号>
+#   finish.sh cleanup --sweep [--dry-run | --apply] [--fetch] [--base <ブランチ>] [--prune-worktrees] [--remove-worktrees] [--recovery-log <パス>] [--verbose]
 #   finish.sh knowledge-commit add    [--claim <文書>] [--ace-playbook <PLAYBOOK>] [--pr <PR番号> | --issue <Issue番号>] <knowledge-commit.sh add の引数>
 #   finish.sh knowledge-commit commit [--pr <PR番号> | --issue <Issue番号>] [--type <type>] [--force]
 #   finish.sh knowledge-commit status | discard
@@ -208,7 +209,7 @@
 #   fixture identity ガード内蔵）を呼ぶ。`add --claim <文書>` は `.version-claims/` を持つリポジトリで
 #   claim を再生成し、記録パスへ claim を足してから検証（scripts/check-version-claims.sh）する。
 #   `add --ace-playbook <PLAYBOOK>` は /ace-curate の記録パス（PLAYBOOK・選択した Changelog・playbook/ の
-#   変更と未追跡・PENDING_CANDIDATES.md）を列挙し、PLAYBOOK が HEAD から変わっていれば --claim を足す
+#   変更（stage 済みを含む）と未追跡・PENDING_CANDIDATES.md）を列挙し、PLAYBOOK が HEAD から変わっていれば --claim を足す
 #   （スキル本文で bash 専用 lib を source させないため。Issue `#2454`）。
 #   probe は default branch の保護判定（`protection=protected|unprotected|unknown`。gh が無ければ API を
 #   呼ばず unknown。classic の保護は PR 必須・必須チェック・push 制限・署名必須・読み取り専用のどれかが
@@ -418,6 +419,7 @@ Usage: finish.sh precheck <PR番号> [--subject <件名> --body <本文>] [--gat
        finish.sh security-record --body-file <パス> [--base <ref>]
        finish.sh clean-gate [--worktree-root <DIR>] [--gate-record <絶対パス>] [--pr <PR番号>] [--gate-cmd <コマンド>] [-- <ゲート引数...>]
        finish.sh cleanup [--dry-run] [--verbose] <PR番号>
+       finish.sh cleanup --sweep [--dry-run | --apply] [--fetch] [--base <ブランチ>] [--prune-worktrees] [--remove-worktrees] [--recovery-log <パス>] [--verbose]
        finish.sh knowledge-commit add [--claim <文書>] [--ace-playbook <PLAYBOOK>] [--pr <PR番号> | --issue <Issue番号>] --source ace|obs --id <ID> --summary <要約> [--category <c>] [--type <t>] -- <path>...
        finish.sh knowledge-commit commit [--pr <PR番号> | --issue <Issue番号>] [--type <t>] [--force]
        finish.sh knowledge-commit status | discard | probe | push
@@ -645,9 +647,79 @@ pr_snapshot() { # stdin: gh pr view の JSON → stdout: 正規化した JSON
 
 # ── cleanup ────────────────────────────────────────────────────────────────────
 cmd_cleanup() {
-  local dry=() PR_NUMBER="" verbose=0
+  local dry=() PR_NUMBER="" verbose=0 sweep_mode=0 sweep_args=() arg=""
   # 委譲前の前提崩れ（未実行）を委譲先の PARTIAL（一部実行済み。rc 2）と重ねない
   DIE_ENV_RC=1
+  for arg in ${1+"$@"}; do
+    if [[ "$arg" == "--sweep" ]]; then
+      sweep_mode=1
+      break
+    fi
+  done
+  if [[ "$sweep_mode" -eq 1 ]]; then
+    local sweep_help=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --sweep) shift ;;
+        --verbose) verbose=1; shift ;;
+        --help|-h) sweep_help=1; shift ;;
+        --base|--recovery-log|--github-input)
+          if [[ $# -lt 2 ]]; then
+            sweep_args+=("$1")
+            shift
+          else
+            sweep_args+=("$1" "$2")
+            shift 2
+          fi
+          ;;
+        *) sweep_args+=("$1"); shift ;;
+      esac
+    done
+    need_bundled sweep-merged-branches.sh
+    if [[ "$sweep_help" -eq 1 ]]; then
+      assert_bundled_shebang_lf "${plugin_root}/scripts/sweep-merged-branches.sh"
+      FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${plugin_root}/scripts/sweep-merged-branches.sh" --help
+      return $?
+    fi
+    need_repo
+    local state_dir=""
+    if [[ -n ${FF_DEV_TOOLKIT_STATE_DIR:-} ]]; then
+      state_dir="${FF_DEV_TOOLKIT_STATE_DIR}"
+    elif [[ -n ${HOME:-} ]]; then
+      state_dir="${HOME}/.config/ff-dev-toolkit"
+    else
+      state_dir="${TMPDIR:-/tmp}/ff-dev-toolkit"
+    fi
+    local log_dir="${state_dir}/logs" log_phys="" log_file=""
+    if ! mkdir -p -- "$log_dir"; then
+      die_env "cleanup --sweep のログディレクトリを作成できません: ${log_dir}" "FF_DEV_TOOLKIT_STATE_DIR を書ける場所へ向けて再実行する"
+    fi
+    log_phys="$(CDPATH='' cd -P -- "$log_dir" && pwd -P)" || die_env "cleanup --sweep のログディレクトリを解決できません: ${log_dir}" "FF_DEV_TOOLKIT_STATE_DIR を実在するディレクトリへ向けて再実行する"
+    case "$log_phys" in
+      "$repo_root"|"$repo_root"/*)
+        die_env "cleanup --sweep のログがリポジトリ内です: ${log_phys}" "FF_DEV_TOOLKIT_STATE_DIR をリポジトリの外へ向けて再実行する"
+        ;;
+    esac
+    log_file="$(mktemp "${log_phys}/finish-cleanup-sweep.XXXXXX")" || die_env "cleanup --sweep のログファイルを作成できません: ${log_phys}" "FF_DEV_TOOLKIT_STATE_DIR を書ける場所へ向けて再実行する"
+    assert_bundled_shebang_lf "${plugin_root}/scripts/sweep-merged-branches.sh"
+    local rc=0
+    FF_DEV_TOOLKIT_ROOT="${plugin_root}" bash "${plugin_root}/scripts/sweep-merged-branches.sh" ${sweep_args[@]+"${sweep_args[@]}"} >"$log_file" 2>&1 || rc=$?
+    local summary_file="${log_file}.summary" show_full=0
+    if [[ "$verbose" -eq 1 || "$rc" -ne 0 ]]; then
+      show_full=1
+    elif ! awk 'index($0, "## ローカルブランチ・worktree 棚卸し結果") == 1 { found = 1 } found { print } END { exit found ? 0 : 1 }' "$log_file" >"$summary_file"; then
+      show_full=1
+    fi
+    if [[ "$show_full" -eq 1 ]]; then
+      cat "$log_file"
+    else
+      cat "$summary_file"
+    fi
+    rm -f -- "$summary_file"
+    echo "CLEANUP_LOG=${log_file}"
+    echo "CLEANUP_RC=${rc}"
+    return "$rc"
+  fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) dry=(--dry-run); shift ;;

@@ -1385,6 +1385,8 @@ else
     # 公開側の週次は EXCLUDED_SSOT_SUITES で外す。単独で約 45 秒。
     "$SCRIPT_DIR/scripts-node-tests/verify.sh"
     "$SCRIPT_DIR/merge-cleanup/verify.sh"
+    # PR 番号なしのローカルブランチ・worktree 棚卸し・整理（既定 dry-run / --apply 明示時のみ削除）。
+    "$SCRIPT_DIR/sweep-merged-branches/verify.sh"
     # 既存の孤児トランスクリプト sweep（実 ~/.claude は触らず隔離 tmp のみ）。
     # merge-cleanup の Step 5.5 と同じアーカイブ思想の別口。直後に置く。
     "$SCRIPT_DIR/sweep-orphan-transcripts/verify.sh"
@@ -1835,6 +1837,7 @@ REQUIRED_SUITES=(
   # 状態）へ戻る。同じ理由で名簿に載せ、改名・削除と将来の skip 経路を通さない。
   background-child-reclaim-contract
   review-wrapper-shim
+  sweep-merged-branches
   sweep-orphan-transcripts
   multi-agent-timeout
   # 実行中のリビジョン変化を検出する契約は、この suite 以外どこも守っていない。

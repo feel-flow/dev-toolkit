@@ -46,11 +46,12 @@ asdd_hook_enabled hooks || exit 0
 #   - プラグイン本体更新（claude plugin update）: 導入済みの `ff-dev-toolkit@<marketplace>`
 #     に現れる marketplace 名の集合を算出し、`ff-dev-toolkit` 自身を優先して先に更新した
 #     あと、同じマーケットプレイスに属する他の導入済みプラグインをそれぞれの scope で
-#     重複なく更新する（別のマーケットプレイスのプラグインは対象外）。登録 ID と scope は
-#     `claude plugin list --json` から解決する（jq 不在時または JSON 解決不能時は plain
-#     出力から同じマーケットプレイスの登録 ID をすべて拾い、既定 scope=user へ fallback
-#     — user 以外の導入は jq がある環境でのみ追従できる既知の限界）。非 TTY では `-y` が
-#     必須（無いと常に失敗する — CLI ヘルプで実測）
+#     重複なく更新する（別のマーケットプレイス・claude.ai 同期 `scope=synced` / `@synced`・
+#     ビルトイン `@builtin` は対象外）。登録 ID と scope は `claude plugin list --json` から
+#     解決する（jq 不在時または JSON 解決不能時は plain 出力から同じマーケットプレイスの
+#     登録 ID をすべて拾い、既定 scope=user へ fallback — user 以外の導入は jq がある
+#     環境でのみ追従できる既知の限界）。非 TTY では `-y` が必須（無いと常に失敗する —
+#     CLI ヘルプで実測）
 #   - 頻度制御 + 並行排他: 日付付きゲートファイルを noclobber の atomic create
 #     で取り、取れなければ（同日実行済み / 並行セッションが先行 / 書き込み
 #     不能）黙って exit 0。check-then-act の非アトミック競合と、書き込み不能
@@ -96,20 +97,38 @@ if command -v jq >/dev/null 2>&1; then
     | jq -r '
         if type == "array" then
           ([ .[]
-             | select(type == "object" and (.id? | type) == "string" and (.id | startswith("ff-dev-toolkit@")))
+             | select(
+                 type == "object"
+                 and (.id? | type) == "string"
+                 and (.id | startswith("ff-dev-toolkit@"))
+                 and (.scope? != "synced")
+                 and (.scope? != "builtin")
+               )
              | .id | split("@")
-             | select(length == 2 and (.[1] | test("\\A[A-Za-z0-9._-]+\\z")))
+             | select(
+                 length == 2
+                 and (.[1] | test("\\A[A-Za-z0-9._-]+\\z"))
+                 and (.[1] != "synced")
+                 and (.[1] != "builtin")
+               )
              | .[1]
            ] | unique) as $mps
           | if ($mps | length) == 0 then empty
             else
               ([ .[]
-                 | select(type == "object" and (.id? | type) == "string")
+                 | select(
+                     type == "object"
+                     and (.id? | type) == "string"
+                     and (.scope? != "synced")
+                     and (.scope? != "builtin")
+                   )
                  | (.id | split("@")) as $parts
                  | select(
                      ($parts | length) == 2
                      and ($parts[0] | test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z"))
                      and ($parts[1] | test("\\A[A-Za-z0-9._-]+\\z"))
+                     and ($parts[1] != "synced")
+                     and ($parts[1] != "builtin")
                      and ($mps | index($parts[1]) != null)
                    )
                  | (if (.scope? | type) == "string" and (.scope | test("\\A[A-Za-z0-9_][A-Za-z0-9._-]*\\z")) then .scope else "user" end) as $scope
@@ -137,9 +156,9 @@ if [ "$updated_any" -eq 0 ]; then
   # マーケットプレイスの登録 ID をすべて拾う（ff-dev-toolkit 優先・scope は既定 user）
   ids="$(claude plugin list </dev/null 2>/dev/null | LC_ALL=C awk '
     { sub(/\r$/, "") }
-    /^[[:space:]]*Synced from claude\.ai:/ { in_synced = 1; next }
-    /^[[:space:]]*Installed plugins:/ { in_synced = 0; next }
-    in_synced { next }
+    /^[[:space:]]*(Synced from claude\.ai|Built-in plugins):/ { in_non_installed = 1; next }
+    /^[[:space:]]*Installed plugins:/ { in_non_installed = 0; next }
+    in_non_installed { next }
     {
       if (NF == 0) next
       if ($1 == "❯" || $1 == "-" || $1 == "*" || $1 == ">" || $1 == "•") {
@@ -151,7 +170,7 @@ if [ "$updated_any" -eq 0 ]; then
       gsub(/^["\047([,;]+|[]"\047),;:]+$/, "", tok)
       if (tok ~ /^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9._-]+$/) {
         n = split(tok, parts, "@")
-        if (n == 2) {
+        if (n == 2 && parts[2] != "synced" && parts[2] != "builtin") {
           cands[++nc] = tok
           cand_mp[nc] = parts[2]
           if (parts[1] == "ff-dev-toolkit") {

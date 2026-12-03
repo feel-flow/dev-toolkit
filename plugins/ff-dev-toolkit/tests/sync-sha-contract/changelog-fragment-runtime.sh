@@ -11,18 +11,23 @@
 #   - 判定材料が取れない（変更ファイル取得・公開対象一覧・PR 照会の失敗）→「判定不能」と書き、
 #     欠落なしの側へ倒さない
 #   - hook のメタ allowlist が scripts/check-release-required.sh の META_ALLOWLIST と一致する
+#   - 両フックを起動したプロセス群を held の直後に強制終了しても、更新が完了して ref が free に戻る
 #
 # 引数: $1 = 検査対象の hook / $2 = check-release-required.sh（allowlist の正本）
 # 終了コード: 0 = 全件 pass / 1 = 退行（対象不在も 1。skip へ倒さない）
 # gh は stub でネットワークへ出ない。bash 3.2 互換。
 
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=../lib/git-fixture.sh
+. "$SCRIPT_DIR/../lib/git-fixture.sh"
 
 HOOK="${1:-}"
 CHECK="${2:-}"
 [[ -n "$HOOK" && -f "$HOOK" ]] || { echo "✗ 検査対象の hook がありません: ${HOOK:-<未指定>}" >&2; exit 1; }
 [[ -n "$CHECK" && -f "$CHECK" ]] || { echo "✗ allowlist の正本がありません: ${CHECK:-<未指定>}" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "✗ jq がありません（hook の前提）" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "✗ Node.js がありません（受付更新の起動に必要）" >&2; exit 1; }
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/changelog-fragment-runtime.XXXXXX")"
 REACHED_END=0
@@ -46,10 +51,13 @@ REPO="$TMP/repo"
 STATE="$TMP/state"
 STUB_BIN="$TMP/bin"
 mkdir -p "$REPO/.claude/hooks" "$REPO/scripts" "$STATE" "$STUB_BIN"
-git init -q "$REPO"
+ff_git_fixture_init "$REPO"
 cp "$HOOK" "$REPO/.claude/hooks/post-merge-dev-toolkit-sync.sh"
+SOURCE_ROOT="$(cd "$(dirname "$HOOK")/../.." && pwd -P)"
+cp "$SOURCE_ROOT/.claude/hooks/session-start-sync-drift.sh" "$REPO/.claude/hooks/"
 mkdir -p "$REPO/scripts/lib"
-cp "${HOOK%/.claude/hooks/*}/scripts/lib/release-hook-functions.sh" "$REPO/scripts/lib/"
+cp "$SOURCE_ROOT/scripts/lib/release-hook-functions.sh" "$SOURCE_ROOT/scripts/lib/release-hook-launch.mjs" \
+  "$SOURCE_ROOT/scripts/lib/release-issue-functions.sh" "$REPO/scripts/lib/"
 
 write_stub() { # $1=path（中身は stdin）
   cat >"$1"
@@ -67,6 +75,23 @@ STUB
 write_stub "$REPO/scripts/release-dev-toolkit.sh" <<'STUB'
 #!/usr/bin/env bash
 [[ "$*" == --update-release-issue ]] || exit 64
+if [[ -n "${CF_RT_TIMEOUT_CASE:-}" ]]; then
+  cd "$(dirname "$0")/.." || exit 1
+  . scripts/lib/release-issue-functions.sh || exit 1
+  TAKE_OVER=0
+  MARKER_TOKEN="$$.fixture"
+  RELEASE_ISSUE_GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)" || exit 1
+  issue_origin_url() { [[ "$1" == "$CF_RT_LOCAL_ORIGIN" ]]; }
+  trap issue_unlock EXIT
+  issue_lock || exit 1
+  : >"$CF_RT_TIMEOUT_CASE/held"
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    [[ ! -f "$CF_RT_TIMEOUT_CASE/continue" ]] || break
+    sleep 0.1
+  done
+  [[ -f "$CF_RT_TIMEOUT_CASE/continue" ]] || exit 1
+  issue_unlock || exit 1
+fi
 printf 'RELEASE_ISSUE_URL=%s/%s/%s%s/issues/1\n' 'https://github.com' 'feel-flow' 'feelflow-' 'plugins'
 echo "RELEASE_DUE=no"
 STUB
@@ -94,6 +119,22 @@ STUB
 HUMAN_VIEW='{"state":"MERGED","number":77,"author":{"login":"someone","is_bot":false}}'
 BOT_VIEW='{"state":"MERGED","number":77,"author":{"login":"app/dependabot","is_bot":true}}'
 
+git init -q --bare "$TMP/origin.git"
+git -C "$REPO" remote add origin "$TMP/origin.git"
+git -C "$REPO" add .claude scripts
+git -C "$REPO" commit -qm 'Release Hook Fixture'
+git -C "$REPO" worktree add -q --detach "$TMP/linked" HEAD
+CF_RT_LOCAL_ORIGIN="$(git -C "$REPO" remote get-url --push origin)"
+export CF_RT_LOCAL_ORIGIN
+printf '%s\n' "$HUMAN_VIEW" >"$STATE/pr-view.json"
+printf '%s\n' docs/notes.md >"$STATE/pr-files"
+if CF_RT_STATE="$STATE" PATH="$STUB_BIN:$PATH" node "$SCRIPT_DIR/release-hook-timeout-runtime.mjs" \
+  "$REPO" "$TMP/origin.git" "$STATE" "$TMP/linked"; then
+  ok "SessionStart と post-merge のプロセス群を打ち切っても、受付の更新が完了してロックを解放する"
+else
+  bad "フックの打ち切りから受付の更新を分離できない、またはロックが残った"
+fi
+
 OUT=""
 # $1=pr view の JSON、残り = 変更ファイル
 run_hook() {
@@ -101,6 +142,8 @@ run_hook() {
   shift
   printf '%s\n' "$view" >"$STATE/pr-view.json"
   if [[ $# -gt 0 ]]; then printf '%s\n' "$@" >"$STATE/pr-files"; else : >"$STATE/pr-files"; fi
+  printf '%s/%s/%s%s/issues/1 RELEASE_DUE=no\n' 'https://github.com' 'feel-flow' 'feelflow-' 'plugins' \
+    >"$REPO/.git/ff-release-hook-result"
   OUT="$(printf '%s' '{"tool_input":{"command":"gh pr merge 77 --squash"}}' \
     | CF_RT_STATE="$STATE" PATH="$STUB_BIN:$PATH" bash "$REPO/.claude/hooks/post-merge-dev-toolkit-sync.sh" 2>&1)" || true
   # 通知は JSON の additionalContext。読めなければ生の出力のまま照合する（壊れた出力は下の針で赤になる）
@@ -112,7 +155,7 @@ run_hook() {
 has() { [[ "$OUT" == *"$1"* ]]; }
 dump() { printf '%s\n' "$OUT" | sed 's/^/    | /' >&2; }
 # 「hook が最後まで走って同期提案を出した」ことの確認（断片の通知が出ないケースの空振り除け）
-reached_proposal() { has "issues/1 RELEASE_DUE=no"; }
+reached_proposal() { has "前回の受付更新結果:" && has "issues/1 RELEASE_DUE=no"; }
 
 echo "-- changelog 断片の欠落通知 --"
 

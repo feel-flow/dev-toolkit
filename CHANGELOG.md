@@ -20,6 +20,22 @@
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-04
+
+### 追加
+
+- `/merge-cleanup --sweep`（実体: `scripts/sweep-merged-branches.sh`、`finish.sh cleanup --sweep` 経由）を追加し、PR 番号なしで溜まったマージ済みローカルブランチと残存 worktree を既定 dry-run・`--apply` 明示時のみ削除で安全に棚卸し・整理できるようにした（保護ブランチ除外、`[gone]`、worktree 未使用、OPEN PR なし、MERGED PR OID 一致または既定ベースブランチ祖先確認の 5 条件と、ツリー外 `FF_DEV_TOOLKIT_STATE_DIR` 配下への復帰ログ記録、`--prune-worktrees` / `--remove-worktrees` 明示オプション、`gh` 利用不可時の fail-closed 保護を実装）
+- asdd-work の作業記録（`scripts/asdd/work.mjs` に渡す記録 JSON）へ任意の `issue` を追加。記録の印が無い既存 Issue（create-issue や手作業で作ったもの、記録の設定より前に作業を追っていたもの）を番号で指定すると、設定したリポジトリの Issue で PR ではないこと、作成者がログイン中のアカウントまたは所有者・組織メンバー・共同作業者であること、別の作業の印が無いことを確かめてから、本文の末尾へ印を追記して紐付ける。これまでは、印の無い既存 Issue があっても、その作業の最初の記録で別の Issue が新規作成されていた
+- 記録 JSON へ任意の `labels` を追加。新しく起票するときは、リポジトリに実在するラベルだけを起票と同時に付ける。実在しない名前と、一覧を確認できなかった回のラベルは、理由付きで省いて結果に返す（起票は止めない）。既存 Issue のラベルは変えない
+- `issue` / `labels` を指定しない記録の動作と、記録の識別（再試行時の重複防止に使う値）は変わらない。asdd-init には、初期構築の Issue を設定より前に起票し、設定後の最初の記録で紐付ける手順を追記した。create-issue の完了報告には、作業記録の対象のリポジトリへ起票したとき、最初の記録で `issue` にその番号を指定する案内を足した
+
+### 修正
+
+- `scripts/lib/multi-agent-delegation-state.sh` の `--extract-subagent-response` で `os.fchmod` が存在しない Python 環境（Windows Python 3.12 以下など）でも応答を抽出できるようにし、一時ファイル書き込み中の非 `OSError` 例外でも一時ファイル（`.extract-*.tmp`）を確実に削除するよう修正した
+- `hooks/auto-update-marketplace.sh` の `jq` 経路と `plain` フォールバック経路で、claude.ai 同期プラグイン（`scope: "synced"` / `@synced`）およびビルトインプラグイン（`@builtin`、`Built-in plugins:` セクション）を自動更新対象から除外した（`ff-dev-toolkit@synced` が存在する環境で全 `*@synced` プラグインへ不要な `claude plugin update -y --scope synced` が発行される不具合を修正）
+- `knowledge-commit add --ace-playbook` が `playbook/` のカテゴリ本文を、stage 済みで作業ツリーと git の索引が一致している回も記録するよう修正した。`knowledge-commit discard` の後に add し直した回などにカテゴリ本文が保留記録とコミットから落ち、PLAYBOOK の索引行だけが入った知見コミットができていた。列挙は HEAD と索引の差・索引と作業ツリーの差・未追跡の和になった
+- `knowledge-commit add --ace-playbook` は、`playbook/` 内の削除と rename（元のパスが作業ツリーから消えるもの）を見つけたら、claim の再生成と stage より前に該当パスを名指しして止まり、状態ごとの戻し方（索引に残っているパスは `git restore --worktree`、stage 済みの削除は `git restore --staged --worktree`、rename は `git mv`）を案内するようにした。以前は stage 済みの削除と rename の元が黙ってコミットから外れていた。`playbook/` ディレクトリごと無い回は従来どおり列挙の対象外
+
 ## [2.7.0] - 2026-12-01
 
 ### 追加

@@ -178,6 +178,7 @@ skill-references-existence	10
 skip-line-contract	89
 stop-block-contract	10
 stop-reason-evidence	195
+sweep-merged-branches	36
 sweep-orphan-transcripts	36
 sync-forbidden-patterns	107
 sync-sha-contract	404
