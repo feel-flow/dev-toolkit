@@ -137,6 +137,7 @@ Bash 専用の18実体は `hooks/run-bash-hooks.sh` が同一イベント内で�
 
 - `hooks/asdd-feature.mjs`
 - `hooks/asdd-hook-gate.sh`
+- `hooks/hooks.codex.json`
 - `hooks/retrospective-chain-tail.mjs`
 - `hooks/private-session-log.py`
 

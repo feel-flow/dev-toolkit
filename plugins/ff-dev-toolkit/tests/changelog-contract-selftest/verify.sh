@@ -211,8 +211,11 @@ echo "== C. 変異注入（前置ガードを旧実装へ戻す）=="
 MUT_TREE="$TMP/mutrepo"
 MUT_DIR="$MUT_TREE/plugins/ff-dev-toolkit/tests/changelog-contract"
 mkdir -p "$MUT_DIR" "$MUT_TREE/oss/ff-dev-toolkit" \
-  "$MUT_TREE/plugins/ff-dev-toolkit/.claude-plugin" "$MUT_TREE/plugins/ff-dev-toolkit/scripts"
+  "$MUT_TREE/plugins/ff-dev-toolkit/.claude-plugin" \
+  "$MUT_TREE/plugins/ff-dev-toolkit/.codex-plugin" \
+  "$MUT_TREE/plugins/ff-dev-toolkit/scripts"
 cp "$TESTS_DIR/../.claude-plugin/plugin.json" "$MUT_TREE/plugins/ff-dev-toolkit/.claude-plugin/plugin.json"
+cp "$TESTS_DIR/../.codex-plugin/plugin.json" "$MUT_TREE/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
 cp "$TESTS_DIR/../scripts/agent-config.yaml" "$MUT_TREE/plugins/ff-dev-toolkit/scripts/agent-config.yaml"
 cp "$TESTS_DIR/../../../oss/ff-dev-toolkit/CHANGELOG.md" "$MUT_TREE/oss/ff-dev-toolkit/CHANGELOG.md"
 MUTANT="$MUT_DIR/verify.sh"
@@ -272,6 +275,12 @@ perl -0pi -e 's/toolkit_version: "[0-9]+\.[0-9]+\.[0-9]+"/toolkit_version: "98.9
   "$MUT_TREE/plugins/ff-dev-toolkit/scripts/agent-config.yaml"
 ver_case "agent-config.yaml と plugin.json の不一致を検出" 1 "agent-config.yaml="
 cp "$TESTS_DIR/../scripts/agent-config.yaml" "$MUT_TREE/plugins/ff-dev-toolkit/scripts/agent-config.yaml"
+
+# (2b) .codex-plugin/plugin.json ↔ .claude-plugin/plugin.json の不一致
+perl -0pi -e 's/"version": "[0-9]+\.[0-9]+\.[0-9]+"/"version": "97.97.97"/' \
+  "$MUT_TREE/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
+ver_case ".codex-plugin/plugin.json と plugin.json の不一致を検出" 1 ".codex-plugin/plugin.json="
+cp "$TESTS_DIR/../.codex-plugin/plugin.json" "$MUT_TREE/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
 
 # (3) 日付つき版見出しが 1 つも無い CHANGELOG
 perl -0pi -e 's/^## \[[0-9]+\.[0-9]+\.[0-9]+[^\]]*\]\s*-.*$/## [Unreleased]/mg' \

@@ -396,6 +396,8 @@ STUB
   printf '%s\n' 'outside approval' >"$other/plugins/ff-dev-toolkit/scripts/unapproved.txt"
   jq --arg version "$version" '.version = $version' "$other/plugins/ff-dev-toolkit/.claude-plugin/plugin.json" >"$STATE/forged-version.json"
   cp "$STATE/forged-version.json" "$other/plugins/ff-dev-toolkit/.claude-plugin/plugin.json"
+  jq --arg version "$version" '.version = $version' "$other/plugins/ff-dev-toolkit/.codex-plugin/plugin.json" >"$STATE/forged-codex-version.json"
+  cp "$STATE/forged-codex-version.json" "$other/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
   awk -v v="$version" '/^## \[Unreleased\]$/ {print; print ""; print "## [" v "] - 2026-11-06"; print ""; print "### 修正"; print ""; print "- Unapproved payload."; next} {print}' \
     "$other/oss/ff-dev-toolkit/CHANGELOG.md" >"$STATE/forged-changelog.md"
   cp "$STATE/forged-changelog.md" "$other/oss/ff-dev-toolkit/CHANGELOG.md"

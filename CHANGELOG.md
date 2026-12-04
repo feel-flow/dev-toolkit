@@ -20,6 +20,13 @@
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-04
+
+### 修正
+
+- Codex CLI 向けに `.codex-plugin/plugin.json` と `hooks/hooks.codex.json` を追加し、`onFailure: "block"` を外した fail-open 構成へ分離した（プラグイン更新後のフック信頼ハッシュ失効や起動失敗で全シェルコマンドが遮断される不具合を修正しつつ、信頼済み状態での通常ガード判定と Claude Code / Antigravity 側の fail-closed 保護は維持する）
+- `/create-issue` の Issue 雛形から、Definition of Done の既定行「markdownlint エラーなし（該当する場合）」を削除しました。markdownlint の設定やゲートが無いリポジトリでもこの行が定型のまま残り、`/close-issue` の受け入れ条件照合で未達として止まっていたためです。markdownlint のゲートがあるリポジトリでは、DoD へ名指しで行を追加してください。
+
 ## [2.8.0] - 2026-12-04
 
 ### 追加

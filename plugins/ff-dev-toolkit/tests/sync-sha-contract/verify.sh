@@ -185,6 +185,7 @@
 # run-all-not-depends: /oss/ff-dev-toolkit/README.md hook へ渡す変更ファイル名
 # run-all-not-depends: /oss/ff-dev-toolkit/USING_WITH_VSCODE_COPILOT.md hook へ渡す変更ファイル名
 # run-all-not-depends: .claude-plugin/plugin.json fixture に書く版と hook へ渡す変更ファイル名
+# run-all-not-depends: .codex-plugin/plugin.json fixture に書く版
 # run-all-not-depends: scripts/agent-config.yaml fixture に書く構成
 # run-all-not-depends: docs-template/README.md fixture に書くファイル
 # run-all-not-depends: /README.md fixture のリポジトリへ書くファイル

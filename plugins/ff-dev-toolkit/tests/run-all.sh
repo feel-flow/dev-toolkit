@@ -973,6 +973,9 @@ else
     # Google Antigravity 向け hooks 展開・双方向シム・振り返り対応（scripts/antigravity/sync-hooks.sh、
     # hook-shim.sh、retrospective-chain-tail.mjs、Issue `#2786`）。
     "$SCRIPT_DIR/antigravity-hooks-sync/verify.sh"
+    # Codex CLI 向けマニフェスト（.codex-plugin/plugin.json）と fail-open フック派生
+    # （hooks/hooks.codex.json、Issue `#3150`）の整合・Codex 形式起動再現・変異検出。
+    "$SCRIPT_DIR/codex-hooks-manifest/verify.sh"
     # PreToolUse（Bash）の cwd ガード（hooks/guard-background-cwd.sh）。linked worktree のある
     # repo で先頭が相対パスの cd を deny することと、deny の面を広げない線引き（絶対パス・
     # 置換・展開・オプション付きの cd、heredoc 本文）を stdin JSON fixture で固定する。

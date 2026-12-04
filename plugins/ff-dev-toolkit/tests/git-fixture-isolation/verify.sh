@@ -502,6 +502,7 @@ changelog-fragments/cases/parallel-branches.sh
 changelog-public-tags-selftest/verify.sh
 claude-hooks-path/verify.sh
 clean-gate/verify.sh
+codex-hooks-manifest/verify.sh
 decision-tree/verify.sh
 docs-gates-runtime/ci-example-cases.sh
 effort-contract/verify.sh

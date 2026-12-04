@@ -183,7 +183,6 @@ MCP: 取得値: MCP で open bundle の number/title/body/state と子 Issue の
 ### Definition of Done
 
 - [ ] [機械的完了条件]
-- [ ] markdownlint エラーなし（該当する場合）
 
 ## 関連
 

@@ -431,7 +431,7 @@ STUB
 }
 
 # ── fixture: 疑似 SSOT ───────────────────────────────────────────────────────
-mkdir -p "$SSOT/scripts/lib" "$SSOT/plugins/ff-dev-toolkit/.claude-plugin" "$SSOT/plugins/ff-dev-toolkit/scripts/lib" \
+mkdir -p "$SSOT/scripts/lib" "$SSOT/plugins/ff-dev-toolkit/.claude-plugin" "$SSOT/plugins/ff-dev-toolkit/.codex-plugin" "$SSOT/plugins/ff-dev-toolkit/scripts/lib" \
   "$SSOT/plugins/ff-dev-toolkit/skills/demo" "$SSOT/plugins/ff-dev-toolkit/docs-template" "$SSOT/oss/ff-dev-toolkit" "$SSOT/changelog.d"
 cp "$ORCH" "$SSOT/scripts/release-dev-toolkit.sh"
 cp "$REPO_ROOT/scripts/check-full-gate-reuse.sh" "$SSOT/scripts/"
@@ -458,6 +458,8 @@ build_ssot_stubs "$SSOT"
 build_release_environment_fixture
 printf '{\n  "name": "ff-dev-toolkit",\n  "version": "0.31.0",\n  "description": "fixture"\n}\n' \
   >"$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json"
+printf '{\n  "name": "ff-dev-toolkit",\n  "version": "0.31.0",\n  "description": "fixture"\n}\n' \
+  >"$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
 printf '%s\n' '# config' 'toolkit_version: "0.31.0"' >"$SSOT/plugins/ff-dev-toolkit/scripts/agent-config.yaml"
 printf '%s\n' '---' 'name: demo' 'description: demo skill' '---' '' '# demo' >"$SSOT/plugins/ff-dev-toolkit/skills/demo/SKILL.md"
 printf '%s\n' '# template' >"$SSOT/plugins/ff-dev-toolkit/docs-template/README.md"
@@ -486,8 +488,9 @@ git -C "$SSOT" branch -q --set-upstream-to=origin/develop develop
 git -C "$SSOT" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
 
 # ── fixture: 疑似公開 clone ───────────────────────────────────────────────────
-mkdir -p "$PUB_SEED/plugins/ff-dev-toolkit/.claude-plugin"
+mkdir -p "$PUB_SEED/plugins/ff-dev-toolkit/.claude-plugin" "$PUB_SEED/plugins/ff-dev-toolkit/.codex-plugin"
 cp "$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json" "$PUB_SEED/plugins/ff-dev-toolkit/.claude-plugin/plugin.json"
+cp "$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json" "$PUB_SEED/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
 cp "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md" "$PUB_SEED/CHANGELOG.md"
 ff_git_fixture_init "$PUB_SEED" "$ID_NAME" "$ID_MAIL"
 git -C "$PUB_SEED" add -A
@@ -640,6 +643,7 @@ else
 fi
 if ! grep -q '^pr create' "$STATE/gh.log" 2>/dev/null; then ok "PR を作らない（gh pr create を呼ばない）"; else bad "gh pr create を呼んだ"; fi
 if [[ "$(jq -r .version "$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json")" == 0.32.0 ]] \
+  && [[ "$(jq -r .version "$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json")" == 0.32.0 ]] \
   && grep -qx 'toolkit_version: "0.32.0"' "$SSOT/plugins/ff-dev-toolkit/scripts/agent-config.yaml" \
   && grep -qx "## \[0.32.0\] - $(date +%F)" "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md" \
   && [[ ! -f "$SSOT/changelog.d/101.added.demo.md" ]] \
@@ -1024,7 +1028,7 @@ if [[ "$RC" -eq 1 ]] && has "NG: [prepare]"; then
 else
   bad "準備段の途中失敗が再現しない (rc=$RC)"; dump
 fi
-git -C "$SSOT" checkout -q -- oss/ff-dev-toolkit/CHANGELOG.md plugins/ff-dev-toolkit/.claude-plugin/plugin.json plugins/ff-dev-toolkit/scripts/agent-config.yaml changelog.d
+git -C "$SSOT" checkout -q -- oss/ff-dev-toolkit/CHANGELOG.md plugins/ff-dev-toolkit/.claude-plugin/plugin.json plugins/ff-dev-toolkit/.codex-plugin/plugin.json plugins/ff-dev-toolkit/scripts/agent-config.yaml changelog.d
 rm -f "$SSOT/.git/ff-release-writing"
 : >"$STATE/sync.fail-after-write-once"
 run_orch
@@ -1279,6 +1283,8 @@ awk -v n="$NEWV" -v a="$IV2" -v b="$IV1" '
   }' "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md" >"$TMP/cl" && mv "$TMP/cl" "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md"
 jq --arg v "$NEWV" '.version = $v' "$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json" >"$TMP/pj" \
   && mv "$TMP/pj" "$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json"
+jq --arg v "$NEWV" '.version = $v' "$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json" >"$TMP/cpj" \
+  && mv "$TMP/cpj" "$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
 printf '%s\n' '# config' "toolkit_version: \"$NEWV\"" >"$SSOT/plugins/ff-dev-toolkit/scripts/agent-config.yaml"
 commit_push "release: intermediate versions"
 run_orch --dry-run
@@ -1325,6 +1331,8 @@ awk -v n="$NEWV2" -v a="$IV3" '
   }' "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md" >"$TMP/cl" && mv "$TMP/cl" "$SSOT/oss/ff-dev-toolkit/CHANGELOG.md"
 jq --arg v "$NEWV2" '.version = $v' "$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json" >"$TMP/pj" \
   && mv "$TMP/pj" "$SSOT/plugins/ff-dev-toolkit/.claude-plugin/plugin.json"
+jq --arg v "$NEWV2" '.version = $v' "$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json" >"$TMP/cpj" \
+  && mv "$TMP/cpj" "$SSOT/plugins/ff-dev-toolkit/.codex-plugin/plugin.json"
 printf '%s\n' '# config' "toolkit_version: \"$NEWV2\"" >"$SSOT/plugins/ff-dev-toolkit/scripts/agent-config.yaml"
 commit_push "release: intermediate version with summary"
 run_orch --summary "要約"

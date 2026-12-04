@@ -6,8 +6,8 @@
 # 持たず read-only 環境で完走する**ため、可用性条件が一致する（統合の前提。可用性条件が
 # 違う suite を混ぜると、片方の skip がもう片方の検査を道連れにする — ACE-927-3）。
 #
-#   1. 版の一致: plugin.json の version が CHANGELOG の最新の日付つき版見出しと
-#      agent-config.yaml の toolkit_version の両方と一致する（[Unreleased] は除く）
+#   1. 版の一致: .claude-plugin/plugin.json の version が CHANGELOG の最新の日付つき版見出し・
+#      .codex-plugin/plugin.json の version・agent-config.yaml の toolkit_version と一致する（[Unreleased] は除く）
 #   2. 参照の境界: 公開 CHANGELOG に、公開側から辿れない SSOT の Issue / PR 番号が
 #      残っていない
 #
@@ -43,6 +43,7 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 REPO_ROOT="$(cd "$PLUGIN_ROOT/../.." && pwd)"
 
 PLUGIN_JSON="$PLUGIN_ROOT/.claude-plugin/plugin.json"
+CODEX_PLUGIN_JSON="$PLUGIN_ROOT/.codex-plugin/plugin.json"
 AGENT_CONFIG="$PLUGIN_ROOT/scripts/agent-config.yaml"
 
 CONTRACT_FAIL=0
@@ -52,7 +53,7 @@ contract_fail() { echo "✗ $*" >&2; CONTRACT_FAIL=1; }
 # 実 CHANGELOG を解決する。参照境界の差し替えシームはここへ効かせない
 # （fixture を渡した実行でも、版の一致は実リポジトリに対して測る）。
 check_version_alignment() {
-  local real_changelog="" plugin_ver agent_ver changelog_ver
+  local real_changelog="" plugin_ver codex_ver agent_ver changelog_ver
   if [[ -f "$REPO_ROOT/oss/ff-dev-toolkit/CHANGELOG.md" ]]; then
     real_changelog="$REPO_ROOT/oss/ff-dev-toolkit/CHANGELOG.md"
   elif [[ -f "$REPO_ROOT/CHANGELOG.md" ]]; then
@@ -61,14 +62,23 @@ check_version_alignment() {
     contract_fail "CHANGELOG.md not found (looked under oss/ff-dev-toolkit/ and repo root)"
     return 0
   fi
-  [[ -f "$PLUGIN_JSON" ]]   || { contract_fail "plugin.json not found: $PLUGIN_JSON"; return 0; }
-  [[ -f "$AGENT_CONFIG" ]]  || { contract_fail "agent-config.yaml not found: $AGENT_CONFIG"; return 0; }
+  [[ -f "$PLUGIN_JSON" ]]       || { contract_fail "plugin.json not found: $PLUGIN_JSON"; return 0; }
+  [[ -f "$CODEX_PLUGIN_JSON" ]] || { contract_fail ".codex-plugin/plugin.json not found: $CODEX_PLUGIN_JSON"; return 0; }
+  [[ -f "$AGENT_CONFIG" ]]      || { contract_fail "agent-config.yaml not found: $AGENT_CONFIG"; return 0; }
   command -v jq >/dev/null 2>&1 || { contract_fail "jq is required for the version check"; return 0; }
 
   plugin_ver="$(jq -er '.version | strings | select(length > 0)' "$PLUGIN_JSON" 2>/dev/null)" \
     || { contract_fail "plugin.json の version を読み取れません: $PLUGIN_JSON"; return 0; }
   if [[ ! "$plugin_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$ ]]; then
     contract_fail "plugin.json version is not SemVer-like: $plugin_ver"
+    return 0
+  fi
+  codex_ver="$(jq -er '.version | strings | select(length > 0)' "$CODEX_PLUGIN_JSON" 2>/dev/null)" \
+    || { contract_fail ".codex-plugin/plugin.json の version を読み取れません: $CODEX_PLUGIN_JSON"; return 0; }
+  if [[ "$codex_ver" != "$plugin_ver" ]]; then
+    contract_fail "version mismatch: plugin.json=$plugin_ver .codex-plugin/plugin.json=${codex_ver:-missing}"
+    echo "  plugin.json:               $PLUGIN_JSON" >&2
+    echo "  .codex-plugin/plugin.json: $CODEX_PLUGIN_JSON" >&2
     return 0
   fi
   agent_ver="$(sed -nE 's/^toolkit_version:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' "$AGENT_CONFIG")"
@@ -101,6 +111,7 @@ check_version_alignment() {
     return 0
   fi
   echo "✓ plugin.json version ($plugin_ver) matches CHANGELOG newest release heading"
+  echo "✓ plugin.json version ($plugin_ver) matches .codex-plugin/plugin.json version"
   echo "✓ plugin.json version ($plugin_ver) matches agent-config.yaml toolkit_version"
 }
 check_version_alignment

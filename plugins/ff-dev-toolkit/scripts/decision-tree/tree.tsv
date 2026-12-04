@@ -40,7 +40,7 @@
 # 既定の rbac はパスの先頭・末尾または / _ . - を境界にする。
 node	root	choice	依頼の経路 — 変更ファイル一覧（または Issue 本文）から fast / full のどちらで回すか
 rule	root	docs-glob	*.md docs/* changelog.d/* .version-claims/*
-rule	root	contract-path	*/hooks/hooks.json *PUBLIC-SURFACE.md .claude-plugin/* */.claude-plugin/* skills/*/* */skills/*/* docs-template/* */docs-template/* CLAUDE.md AGENTS.md */scripts/decision-tree/* */scripts/jev/questions/* docs/06-reference/HOST-PARITY.md docs/06-reference/DECISIONS.md hooks/*.sh */hooks/*.sh .github/workflows/* */.github/workflows/* .github/actions/* */.github/actions/* package.json */package.json package-lock.json */package-lock.json
+rule	root	contract-path	hooks/hooks.json */hooks/hooks.json hooks/hooks.codex.json */hooks/hooks.codex.json *PUBLIC-SURFACE.md .claude-plugin/* */.claude-plugin/* .codex-plugin/* */.codex-plugin/* skills/*/* */skills/*/* docs-template/* */docs-template/* CLAUDE.md AGENTS.md */scripts/decision-tree/* */scripts/jev/questions/* docs/06-reference/HOST-PARITY.md docs/06-reference/DECISIONS.md hooks/*.sh */hooks/*.sh .github/workflows/* */.github/workflows/* .github/actions/* */.github/actions/* package.json */package.json package-lock.json */package-lock.json
 rule	root	fast-max-lines	10
 rule	root	security-glob	*auth* *login* *logout* *signin* *signup* *oauth* *oidc* *saml* *session* *token* *jwt* *csrf* *cors* *password* *passwd* *credential* *secret* *security* *permission* rbac rbac[/_.-]* *[/_.-]rbac *[/_.-]rbac[/_.-]* *middleware* *payment* *billing* *checkout* *stripe* *webhook* *upload* *crypt* *sanitiz* *fetch* *proxy* .env* */.env* *.sql *migration* *migrate*
 answer	root	fast	node:fast
