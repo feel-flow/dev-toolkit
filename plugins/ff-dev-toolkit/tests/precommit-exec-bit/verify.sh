@@ -113,6 +113,7 @@
 # run-all-depends: tests/lib/skill-byte-guard.sh tests/lib/precommit-skip-line.sh tests/lib/skip-line-contract.sh
 # run-all-depends: tests/lib/relay-skip-lines.* tests/lib/release-skip-profile*.sh scripts/lib/stop-block.*
 # run-all-depends: scripts/lib/changelog-attribution-functions.* /scripts/check-release-required.sh /scripts/release-dev-toolkit.sh
+# run-all-depends: .codex-plugin/plugin.json
 # run-all-depends: tests/finish/verify.sh tests/review-rejection-discipline/verify.sh
 # run-all-depends: tests/lib/precommit-suites.sh scripts/lib/wsl-notice.*
 # run-all-not-depends: /scripts/sync-dev-toolkit-to-public.sh fixture に書く同名の stub（--list-targets の代役）。実物は読まない
@@ -750,6 +751,7 @@ git -C "$R" update-ref refs/remotes/origin/develop HEAD
 git -C "$R" rm -q "$FRAG_PATH"
 stage_file "$R" 'oss/ff-dev-toolkit/CHANGELOG.md'
 stage_file "$R" 'plugins/ff-dev-toolkit/.claude-plugin/plugin.json'
+stage_file "$R" 'plugins/ff-dev-toolkit/.codex-plugin/plugin.json'
 run_frag "$R"
 if [ "$RC" -eq 0 ] && [ "$OUT" = "changelog-fragment: consumed 1" ]; then
   if has_text "$ERR" 'WARN changelog-fragment:'; then bad "F10a. 断片消費を後続WARNにした"; fi

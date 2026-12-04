@@ -33,7 +33,7 @@
 #          判定不能（rc=2）へ倒す
 #       5. リリース準備の定型コミット（断片の消費）: staged に断片の削除（D）があり、公開
 #          CHANGELOG が staged で、残りの公開パスが release-dev-toolkit.sh の準備対象
-#          （`PLUGIN_JSON=` / `AGENT_CONFIG=`）だけなら、断片を集約した回として対象外
+#          （`PLUGIN_JSON=` / `CODEX_PLUGIN_JSON=` / `AGENT_CONFIG=`）だけなら、断片を集約した回として対象外
 #          （`changelog-fragment: consumed <N>`）にする。準備対象を読めなければこの扱いをしない
 #       6. 3. で数えた断片の帰属照合（Issue `#2127` / OBS-221）: 断片の staged 内容（index）が
 #          backtick で参照する path を公開側最新タグと照合し、同一内容（今回変えていない path）なら
@@ -239,7 +239,7 @@ _changelog_fragment_recheck() {
 
 changelog_fragment_scan() {
   local repo="${1:-.}" root sync targets tmp rc=0 path t hit=0 first="" frag=0 consumed=0 oss_log=0
-  local default_ref="" base="" release_script changelog_path plugin_json agent_config allow skip
+  local default_ref="" base="" release_script changelog_path plugin_json codex_plugin_json agent_config allow skip
   local non_prep=0
   local -a spec=() allowlist=()
   if ! root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || [ -z "$root" ]; then
@@ -282,6 +282,7 @@ EOF
   release_script="$root/scripts/release-dev-toolkit.sh"
   changelog_path="$(_cfg_scalar "$release_script" CHANGELOG)"
   plugin_json="$(_cfg_scalar "$release_script" PLUGIN_JSON)"
+  codex_plugin_json="$(_cfg_scalar "$release_script" CODEX_PLUGIN_JSON)"
   agent_config="$(_cfg_scalar "$release_script" AGENT_CONFIG)"
   # 公開対象の staged パス。-z で引用符を避け、--no-relative で diff.relative の設定に左右されない。
   git -C "$root" diff --cached --name-only -z --no-relative --no-renames \
@@ -305,7 +306,7 @@ EOF
     hit=$((hit + 1))
     [ -n "$first" ] || first="$path"
     if [ -z "$plugin_json" ] || [ -z "$agent_config" ] \
-      || { [ "$path" != "$plugin_json" ] && [ "$path" != "$agent_config" ]; }; then
+      || { [ "$path" != "$plugin_json" ] && [ "$path" != "$codex_plugin_json" ] && [ "$path" != "$agent_config" ]; }; then
       non_prep=$((non_prep + 1))
     fi
   done <"$tmp/pub"

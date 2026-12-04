@@ -37240,6 +37240,7 @@ var buildDocsState = (projectRoot, authority = captureDocsAuthority(projectRoot)
 // src/index.ts
 var SERVER_NAME = "spec-docs";
 var SERVER_VERSION = "1.0.0";
+var READ_ONLY_ANNOTATIONS = { readOnlyHint: true };
 var PROJECT_ROOT = path3.resolve(process.env.SPEC_DOCS_PROJECT_ROOT || process.cwd());
 var DOCS_ROOT = path3.join(PROJECT_ROOT, "docs");
 var DOCS_AUTHORITY = captureDocsAuthority(PROJECT_ROOT, process.env.SPEC_DOCS_ALLOWED_DOCS_ROOT);
@@ -37277,6 +37278,7 @@ var server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 server.registerTool(
   "search",
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "Keyword search over the project docs/ tree (title-weighted). Returns file, section title, score, and excerpt.",
     inputSchema: {
       query: external_exports.string().min(1).describe("Keyword to search for (case-insensitive)"),
@@ -37300,6 +37302,7 @@ server.registerTool(
 server.registerTool(
   "extract_section",
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: 'Extract a level-2 markdown heading section from a docs file (path relative to the project root, e.g. "docs/MASTER.md"). Only .md files under docs/ are readable.',
     inputSchema: {
       file: external_exports.string().min(1).describe("Project-root-relative path of the markdown file (must be under docs/)"),
@@ -37333,6 +37336,7 @@ server.registerTool(
 server.registerTool(
   "glossary_lookup",
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "Look up a term in docs/06-reference/GLOSSARY.md (case-insensitive).",
     inputSchema: { term: external_exports.string().min(1).describe("Glossary term") }
   },
@@ -37344,6 +37348,7 @@ server.registerTool(
 server.registerTool(
   "list_docs",
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "List markdown file paths under the project docs/ tree (project-root-relative).",
     inputSchema: {
       prefix: external_exports.string().optional().describe('Filter: only paths starting with this prefix (e.g. "docs/02-design/")')
@@ -37357,6 +37362,7 @@ server.registerTool(
 server.registerTool(
   "spec_lookup",
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "Retrieve a spec document from docs/specs/ by its specId (frontmatter field).",
     inputSchema: { specId: external_exports.string().min(1).describe("Spec identifier") }
   },
@@ -37379,6 +37385,7 @@ server.registerTool(
 server.registerTool(
   "spec_search",
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "Substring search over spec title, tags, and summary in docs/specs/.",
     inputSchema: {
       query: external_exports.string().min(1).describe("Keyword to search for (case-insensitive)"),

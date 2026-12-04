@@ -36,7 +36,7 @@
 # 空振り検出: 隔離コピーへの 7 独立変異（manifest 不在 / version 不一致 / hooks パス改変 / hooks.codex.json への onFailure: "block" 混入 / hooks.codex.json timeout 改変ドリフト / 不正 JSON / hooks.json から onFailure: "block" 削除）がすべて赤（rc=1）になり、無変異対照は全件緑（2026-12-04 macOS 実測）。
 #
 # 依存の宣言（変更ベースの部分ゲートが、この suite を選ぶ変更）:
-# run-all-depends: .claude-plugin/plugin.json .codex-plugin/plugin.json .mcp.json hooks/hooks.json hooks/hooks.codex.json hooks/*.sh tests/lib/git-fixture.sh tests/lib/gate-in-flight.sh
+# run-all-depends: .claude-plugin/plugin.json .codex-plugin/plugin.json .mcp.codex.json hooks/hooks.json hooks/hooks.codex.json hooks/*.sh tests/lib/git-fixture.sh tests/lib/gate-in-flight.sh
 # run-all-not-depends: tests/run-all.sh 走行中ロック .meta の label 文字列（実体は実行しない）
 
 set -euo pipefail
@@ -287,7 +287,7 @@ make_copy() { # $1: dst
   mkdir -p "$1/.claude-plugin" "$1/.codex-plugin" "$1/hooks" "$1/skills"
   cp "$PLUGIN_ROOT/.claude-plugin/plugin.json" "$1/.claude-plugin/plugin.json"
   cp "$PLUGIN_ROOT/.codex-plugin/plugin.json" "$1/.codex-plugin/plugin.json"
-  cp "$PLUGIN_ROOT/.mcp.json" "$1/.mcp.json"
+  cp "$PLUGIN_ROOT/.mcp.codex.json" "$1/.mcp.codex.json"
   cp "$PLUGIN_ROOT/hooks/hooks.json" "$1/hooks/hooks.json"
   cp "$PLUGIN_ROOT/hooks/hooks.codex.json" "$1/hooks/hooks.codex.json"
 }

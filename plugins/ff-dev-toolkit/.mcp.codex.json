@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "spec-docs": {
+      "command": "node",
+      "args": ["./dist/index.js"],
+      "cwd": "./mcp",
+      "env_vars": ["SPEC_DOCS_PROJECT_ROOT", "SPEC_DOCS_ALLOWED_DOCS_ROOT"]
+    }
+  }
+}

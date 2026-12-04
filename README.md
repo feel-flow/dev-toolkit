@@ -98,6 +98,8 @@ Claude（Web / デスクトップ）の管理画面にある「GitHubから同�
 
 対象プロジェクトの `docs/` ツリーを検索・参照する 6 ツール: `search` / `extract_section` / `glossary_lookup` / `list_docs` / `spec_lookup` / `spec_search`
 
+Codex CLI で文書検索を使うには、対象プロジェクトのルートで `SPEC_DOCS_PROJECT_ROOT="$PWD" codex` を実行します。`codex exec` でも同じ環境変数を設定します。
+
 ### その他
 
 - `docs-template/` — コア7文書 + 拡張フォルダのテンプレート一式

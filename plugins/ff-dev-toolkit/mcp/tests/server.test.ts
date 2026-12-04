@@ -30,6 +30,45 @@ const connect = async (cwd: string, grant?: string, extraEnv: Record<string, str
   return client;
 };
 
+it('uses the packaged Codex stdio settings to launch the bundle and index the specified project', async () => {
+  const pluginRoot = path.resolve(__dirname, '../..');
+  const claude = JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin/plugin.json'), 'utf8'));
+  const codex = JSON.parse(fs.readFileSync(path.join(pluginRoot, '.codex-plugin/plugin.json'), 'utf8'));
+  expect(codex.name).toBe(claude.name);
+  expect(codex.version).toBe(claude.version);
+
+  expect(codex.mcpServers).toBe('./.mcp.codex.json');
+  const config = JSON.parse(fs.readFileSync(path.join(pluginRoot, codex.mcpServers), 'utf8'));
+  const launch = config.mcpServers['spec-docs'];
+  const cwd = path.resolve(pluginRoot, launch.cwd);
+  expect(cwd).toBe(path.join(pluginRoot, 'mcp'));
+  expect(launch.args).toEqual(['./dist/index.js']);
+  expect(path.resolve(cwd, launch.args[0])).toBe(DIST);
+  const hostEnv = {
+    SPEC_DOCS_PROJECT_ROOT: PROJECT_FIXTURE,
+    SPEC_DOCS_ALLOWED_DOCS_ROOT: path.join(PROJECT_FIXTURE, 'docs'),
+  };
+  expect(launch.env_vars).toEqual(Object.keys(hostEnv));
+  const forwardedEnv = Object.fromEntries(
+    launch.env_vars.map((name: keyof typeof hostEnv) => [name, hostEnv[name]]),
+  );
+  const client = new Client({ name: 'vitest', version: '0.0.0' });
+  const transport = new StdioClientTransport({
+    command: launch.command,
+    args: launch.args,
+    cwd,
+    env: { ...serverEnv(), ...forwardedEnv },
+  });
+  try {
+    await client.connect(transport);
+    const result = await client.callTool({ name: 'list_docs', arguments: { prefix: 'docs/02-design/' } });
+    expect(result.isError).toBeFalsy();
+    expect(parseText(result)).toEqual(['docs/02-design/ARCHITECTURE.md', 'docs/02-design/DOMAIN.md']);
+  } finally {
+    await client.close();
+  }
+});
+
 describe('spec-docs server over stdio (fixture project)', () => {
   let client: Client;
 
@@ -42,7 +81,7 @@ describe('spec-docs server over stdio (fixture project)', () => {
     await client.close();
   });
 
-  it('exposes exactly the 6 documented tools', async () => {
+  it('exposes exactly the 6 documented tools as read-only', async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       'extract_section',
@@ -52,6 +91,7 @@ describe('spec-docs server over stdio (fixture project)', () => {
       'spec_lookup',
       'spec_search',
     ]);
+    expect(tools.map((tool) => tool.annotations?.readOnlyHint)).toEqual(Array(6).fill(true));
   });
 
   it('search finds docs content', async () => {

@@ -34,6 +34,7 @@ import { buildDocsState, captureDocsAuthority, resolveDocsPath, projectRelative,
 
 const SERVER_NAME = 'spec-docs';
 const SERVER_VERSION = '1.0.0';
+const READ_ONLY_ANNOTATIONS = { readOnlyHint: true } as const;
 
 const PROJECT_ROOT = path.resolve(process.env.SPEC_DOCS_PROJECT_ROOT || process.cwd());
 const DOCS_ROOT = path.join(PROJECT_ROOT, 'docs');
@@ -85,6 +86,7 @@ const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 server.registerTool(
   'search',
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description:
       'Keyword search over the project docs/ tree (title-weighted). Returns file, section title, score, and excerpt.',
     inputSchema: {
@@ -117,6 +119,7 @@ server.registerTool(
 server.registerTool(
   'extract_section',
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description:
       'Extract a level-2 markdown heading section from a docs file (path relative to the project root, e.g. "docs/MASTER.md"). Only .md files under docs/ are readable.',
     inputSchema: {
@@ -152,6 +155,7 @@ server.registerTool(
 server.registerTool(
   'glossary_lookup',
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: 'Look up a term in docs/06-reference/GLOSSARY.md (case-insensitive).',
     inputSchema: { term: z.string().min(1).describe('Glossary term') },
   },
@@ -164,6 +168,7 @@ server.registerTool(
 server.registerTool(
   'list_docs',
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: 'List markdown file paths under the project docs/ tree (project-root-relative).',
     inputSchema: {
       prefix: z.string().optional().describe('Filter: only paths starting with this prefix (e.g. "docs/02-design/")'),
@@ -180,6 +185,7 @@ server.registerTool(
 server.registerTool(
   'spec_lookup',
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: 'Retrieve a spec document from docs/specs/ by its specId (frontmatter field).',
     inputSchema: { specId: z.string().min(1).describe('Spec identifier') },
   },
@@ -205,6 +211,7 @@ server.registerTool(
 server.registerTool(
   'spec_search',
   {
+    annotations: READ_ONLY_ANNOTATIONS,
     description: 'Substring search over spec title, tags, and summary in docs/specs/.',
     inputSchema: {
       query: z.string().min(1).describe('Keyword to search for (case-insensitive)'),
